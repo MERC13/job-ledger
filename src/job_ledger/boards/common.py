@@ -23,10 +23,17 @@ from datetime import UTC, datetime
 from typing import Any, Protocol
 from urllib.parse import quote
 
+from job_ledger.http import Page
 from job_ledger.models import BoardConfig, ErrorKind, FetchError, Posting
-from job_ledger.text import squash
+from job_ledger.text import HASH_VERSION, squash
 
 MAX_ID_LENGTH = 200
+
+# Raise this whenever an adapter starts reading a response differently. A
+# stored ETag is only sent back when it was stored under the same version, so
+# an unchanged board cannot keep postings read the old way.
+PARSE_VERSION = 1
+READ_VERSION = f"{HASH_VERSION}.{PARSE_VERSION}"
 
 
 class JsonClient(Protocol):
@@ -34,14 +41,41 @@ class JsonClient(Protocol):
 
     def get_json(self, url: str, params: Mapping[str, str] | None = None) -> Any: ...
 
+    def get_page(
+        self, url: str, params: Mapping[str, str] | None = None, *, etag: str | None = None
+    ) -> Page: ...
+
+
+@dataclass(frozen=True)
+class Validator:
+    """What lets the next read of a board ask "has this changed?" (HTTP 304).
+
+    It belongs to the board's latest complete read: ``etag`` is the ETag of
+    that read's first response, and ``items`` is how many postings that
+    response held, where the system needs it to prove a read complete.
+    """
+
+    etag: str
+    items: int | None = None
+    version: str = READ_VERSION
+
 
 @dataclass(frozen=True)
 class FetchResult:
-    """One complete read of a board."""
+    """One complete read of a board, or a note that it has not changed since the last one."""
 
     postings: tuple[Posting, ...]
     # The company's name as the vendor reports it, where the feed has one.
     company_name: str | None = None
+    # True when the server said the board is as it was at the latest complete
+    # read; ``postings`` is then empty and the stored postings stand.
+    not_modified: bool = False
+    # What the next read can send back; None when the server gave no ETag.
+    validator: Validator | None = None
+
+
+def _whole_board(board: BoardConfig) -> str:
+    return "/"
 
 
 @dataclass(frozen=True)
@@ -50,7 +84,16 @@ class Adapter:
 
     name: str
     api_host: Callable[[BoardConfig], str]
-    fetch: Callable[[JsonClient, BoardConfig], FetchResult]
+    fetch: Callable[[JsonClient, BoardConfig, Validator | None], FetchResult]
+    # The address of a board's main request, path and query, as robots.txt rules see it.
+    board_path: Callable[[BoardConfig], str] = _whole_board
+
+
+def etag_of(validator: Validator | None) -> str | None:
+    """The ETag to send back, if the validator was made by this version of the adapters."""
+    if validator is None or validator.version != READ_VERSION:
+        return None
+    return validator.etag
 
 
 def invalid(detail: str) -> FetchError:

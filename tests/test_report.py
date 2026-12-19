@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from typing import Any
 
 import scenario
 from fakes import CountingClient, FakeSource, MemoryStore, board, posting
 from job_ledger import report
-from job_ledger.boards import Adapter, FetchResult
+from job_ledger.boards import Adapter, FetchResult, Validator
 from job_ledger.discovery import RunReport, run_discovery
 from job_ledger.models import BoardConfig, ErrorKind, FetchError
 
@@ -26,11 +27,19 @@ def test_totals_come_from_the_board_records() -> None:
     assert data["boards"] == {
         "listed": 3,
         "checked": 1,
+        "recent": 0,
         "failed": 1,
         "skipped": 0,
         "not_covered": 1,
     }
-    assert sum(data["boards"][key] for key in ("checked", "failed", "skipped", "not_covered")) == 3
+    assert sum(data["boards"].values()) - data["boards"]["listed"] == 3
+    assert data["companies"] == {
+        "listed": 3,
+        "covered": 1,
+        "partial": 0,
+        "not_read": 1,
+        "not_covered": 1,
+    }
     assert data["postings"] == {
         "seen": 3,
         "new": 1,
@@ -100,6 +109,7 @@ def test_errors_warnings_and_uncovered_boards_are_listed() -> None:
             code_version="test",
             request_cap=26,
             adapters=adapters,
+            read_floor=timedelta(0),
         )
 
     source.boards["co2"] = FetchError(
@@ -152,7 +162,7 @@ def test_markdown_is_a_valid_table_even_with_odd_names() -> None:
 
 def test_json_report_can_be_written_and_read_back() -> None:
     data = json.loads(json.dumps(report.to_dict(stored_report())))
-    assert data["report_version"] == 1
+    assert data["report_version"] == 2
     assert data["requests"] == {"sent": 2, "cap": 26}
     assert data["started_at"].startswith("2026-01-06T13:17:00")
 
@@ -204,7 +214,7 @@ def test_a_system_name_outside_the_public_list_is_shown_as_other() -> None:
 def test_the_vendors_name_for_a_company_is_shown_only_with_names() -> None:
     item = board("greenhouse", "co1")
 
-    def fetch(client: Any, of: BoardConfig) -> FetchResult:
+    def fetch(client: Any, of: BoardConfig, validator: Validator | None) -> FetchResult:
         return FetchResult(postings=(posting(of, "1"),), company_name="Vendor Named Co")
 
     result = run_discovery(
@@ -227,3 +237,97 @@ def test_the_vendors_name_for_a_company_is_shown_only_with_names() -> None:
     shown = report.to_dict(result, show_names=True)
     assert shown["board_results"][0]["vendor_company_name"] == "Vendor Named Co"
     assert "Vendor Named Co" in report.board_line(result.records[0], 1, 1, show_names=True)
+
+
+def floor_report() -> RunReport:
+    """A run with a board unchanged since its last read (HTTP 304), one read
+    an hour earlier, and one whose request an hour earlier failed."""
+    unchanged = board("greenhouse", "co1", company="A | B", index=1)
+    recent = board("greenhouse", "co2", company="Recent Co", index=2)
+    failing = board("greenhouse", "co3", company="Failing Co", index=3)
+    source = FakeSource(
+        boards={
+            "co1": [posting(unchanged, "1")],
+            "co2": [posting(recent, "2")],
+            "co3": FetchError(ErrorKind.NETWORK, "the connection failed"),
+        },
+        etags={"co1": '"v1"'},
+    )
+    store = MemoryStore()
+
+    def run(boards: list[BoardConfig], hours: float) -> RunReport:
+        return run_discovery(
+            boards,
+            client=CountingClient(),
+            store=store,
+            now=lambda: scenario.START + timedelta(hours=hours),
+            triggered_by="test",
+            code_version="test",
+            request_cap=22,
+            adapters={"greenhouse": source.adapter()},
+            read_floor=timedelta(hours=6),
+        )
+
+    run([unchanged], 0)
+    run([recent, failing], 7)
+    return run([unchanged, recent, failing], 8)
+
+
+def test_unchanged_recent_and_held_back_boards_are_reported() -> None:
+    result = floor_report()
+    first, second, third = result.records
+    assert report.board_line(first, 1, 3) == (
+        "[1/3] greenhouse #1: ok, 1 postings, unchanged since the last read (HTTP 304)"
+    )
+    assert report.board_line(second, 2, 3) == (
+        "[2/3] greenhouse #2: recent, read 1.0 hours ago, and that read stands; "
+        "a board is requested at most once every 6 hours"
+    )
+    assert report.board_line(third, 3, 3) == (
+        "[3/3] greenhouse #3: skipped, too_soon: not requested: its last request, "
+        "1.0 hours ago, did not end in a complete read, and a board is requested at "
+        "most once every 6 hours"
+    )
+    text = report.to_text(result)
+    assert "3 listed, 1 checked (1 unchanged), 1 recently read, 0 failed, 1 skipped" in text
+    assert "2 covered, 0 partly covered, 1 not read" in text
+    markdown = report.to_markdown(result)
+    assert "| greenhouse #1 | ok (unchanged) | 1 |" in markdown
+    assert "| greenhouse #2 | recent |" in markdown
+    assert result.status == "complete_with_errors"
+
+
+def test_the_companies_table_appears_only_with_names_and_escapes_them() -> None:
+    result = floor_report()
+    hidden = report.to_markdown(result)
+    assert "### Companies" not in hidden
+    for name in ("A | B", "A \\| B", "Recent Co", "Failing Co"):
+        assert name not in hidden
+    shown = report.to_markdown(result, show_names=True)
+    table = shown.split("### Companies", 1)[1].strip().splitlines()
+    assert table[2:] == [
+        "| A \\| B | covered |",
+        "| Recent Co | covered |",
+        "| Failing Co | not read |",
+    ]
+    data = report.to_dict(result, show_names=True)
+    assert [row["company"] for row in data["board_results"]] == ["A | B", "Recent Co", "Failing Co"]
+
+
+def test_a_partly_covered_company_is_named_as_the_counts_table_names_it() -> None:
+    read = board("greenhouse", "co1", company="Example Co", index=1)
+    missing = board("greenhouse", "co2", company="Example Co", index=2)
+    source = FakeSource(boards={"co1": [posting(read, "1")]})
+    result = run_discovery(
+        [read, missing],
+        client=CountingClient(),
+        store=MemoryStore(),
+        now=lambda: scenario.START,
+        triggered_by="test",
+        code_version="test",
+        request_cap=22,
+        adapters={"greenhouse": source.adapter()},
+    )
+    shown = report.to_markdown(result, show_names=True)
+    assert "| Partly covered | 1 |" in shown
+    assert "| Example Co | partly covered |" in shown

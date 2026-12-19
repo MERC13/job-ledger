@@ -15,10 +15,12 @@ from urllib.parse import urlsplit
 from job_ledger.boards.common import (
     FetchResult,
     JsonClient,
+    Validator,
     as_dict,
     as_list,
     bool_or_none,
     dict_or_none,
+    etag_of,
     external_id,
     invalid,
     list_or_empty,
@@ -47,11 +49,24 @@ def api_host(board: BoardConfig) -> str:
     return API_HOST
 
 
-def fetch(client: JsonClient, board: BoardConfig) -> FetchResult:
+def board_path(board: BoardConfig) -> str:
+    return f"/posting-api/job-board/{path_part(board.token)}?includeCompensation=true"
+
+
+def fetch(
+    client: JsonClient, board: BoardConfig, validator: Validator | None = None
+) -> FetchResult:
     url = f"https://{API_HOST}/posting-api/job-board/{path_part(board.token)}"
-    data = as_dict(client.get_json(url, {"includeCompensation": "true"}), "the response")
+    page = client.get_page(url, {"includeCompensation": "true"}, etag=etag_of(validator))
+    if page.not_modified:
+        # The whole board is one response, so an unchanged response is an unchanged board.
+        return FetchResult(postings=(), not_modified=True, validator=validator)
+    data = as_dict(page.data, "the response")
     jobs = as_list(data.get("jobs"), "the list of jobs")
-    return FetchResult(postings=tuple(_posting(board, as_dict(job, "a job")) for job in jobs))
+    return FetchResult(
+        postings=tuple(_posting(board, as_dict(job, "a job")) for job in jobs),
+        validator=Validator(page.etag) if page.etag else None,
+    )
 
 
 def _posting(board: BoardConfig, job: dict[str, Any]) -> Posting:

@@ -1,9 +1,8 @@
 name: Discovery dry run
 
-# Milestone 1. Reads the boards in the placeholder company list from
-# GitHub's network and reports coverage. Nothing is stored and no secret is
-# used. The scheduled run that writes to the database arrives with
-# milestone 2 (SPEC.md, section 7).
+# Reads the boards in the placeholder company list from GitHub's network and
+# reports coverage. Nothing is stored and no secret is used. The run that
+# reads the private list and writes to the database is daily.yml.
 
 on:
   workflow_dispatch:
@@ -17,6 +16,7 @@ on:
       - "src/job_ledger/discovery.py"
       - "src/job_ledger/http.py"
       - "src/job_ledger/models.py"
+      - "src/job_ledger/robots.py"
       - "src/job_ledger/boards/**"
       - "config/companies.example.toml"
       - "pyproject.toml"

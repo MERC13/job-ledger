@@ -1,4 +1,4 @@
-"""Command line: ``python -m job_ledger discover`` and ``python -m job_ledger migrate``.
+"""Command line: ``discover``, ``migrate`` and ``add-board``, run as ``python -m job_ledger``.
 
 Settings come from environment variables. This program does not read ``.env``.
 
@@ -24,11 +24,13 @@ from typing import Any
 import psycopg
 
 from job_ledger import __version__, report
-from job_ledger.config import ConfigError, load_boards
-from job_ledger.discovery import run_discovery
+from job_ledger.config import ConfigError, load_boards, parse_list_text, read_list_text
+from job_ledger.discovery import READ_FLOOR, run_discovery
 from job_ledger.http import DEFAULT_USER_AGENT, Limits, PoliteClient, request_cap_for
+from job_ledger.links import board_from_link, entry_text
 from job_ledger.migrate import MigrationError, migrate, pending_migrations
 from job_ledger.models import BoardRecord
+from job_ledger.robots import product_token
 from job_ledger.store import PgStore, RunLockError, connect
 
 EXIT_OK, EXIT_RUN_FAILED, EXIT_USAGE, EXIT_DATABASE, EXIT_INTERNAL = 0, 1, 2, 3, 4
@@ -107,6 +109,25 @@ def build_parser() -> argparse.ArgumentParser:
     migrate_command.add_argument(
         "--verbose", action="store_true", help="log details of unexpected errors"
     )
+
+    add_board = commands.add_parser(
+        "add-board",
+        help="turn a job-board or job-posting link into a company-list entry (nothing is requested)",
+    )
+    add_board.add_argument("link", help="the address of a company's job board or of one posting")
+    add_board.add_argument(
+        "--company",
+        metavar="NAME",
+        help="your name for the company (default: the board's name in the link)",
+    )
+    add_board.add_argument(
+        "--to",
+        metavar="PATH",
+        help="append the entry to this company list, after checking that it is not there already",
+    )
+    add_board.add_argument(
+        "--verbose", action="store_true", help="log details of unexpected errors"
+    )
     return parser
 
 
@@ -126,6 +147,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.command == "migrate":
             return _migrate()
+        if args.command == "add-board":
+            return _add_board(args)
         return _discover(args)
     except ConfigError as error:
         print(f"error: {error}", file=sys.stderr)
@@ -228,6 +251,39 @@ def _migrate() -> int:
     return EXIT_OK
 
 
+def _add_board(args: argparse.Namespace) -> int:
+    link = board_from_link(args.link)
+    company = args.company.strip() if args.company is not None else link.token
+    entry = entry_text(link, company)
+    if not args.to:
+        sys.stdout.write(entry)
+        return EXIT_OK
+    path = Path(args.to)
+    text = read_list_text(path) if path.exists() else ""
+    eol = "\r\n" if "\r\n" in text else "\n"
+    addition = ("\n" if text and not text.endswith("\n") else "") + ("\n" if text.strip() else "")
+    addition += entry
+    # The whole list must still be valid: no repeated board, no unknown key.
+    try:
+        boards = parse_list_text(text + addition)
+    except ConfigError as error:
+        raise ConfigError(f"nothing was added: {error}") from None
+    if not _write_output(lambda: _append(path, addition.replace("\n", eol)), "company list"):
+        return EXIT_USAGE
+    sys.stdout.write(entry)
+    print(
+        f"added to {path}, which now lists {len(boards)} enabled boards. Nothing was "
+        "requested: a dry run of discover shows whether the board can be read.",
+        file=sys.stderr,
+    )
+    return EXIT_OK
+
+
+def _append(path: Path, text: str) -> None:
+    with open(path, "a", encoding="utf-8", newline="") as handle:
+        handle.write(text)
+
+
 def _discover(args: argparse.Namespace) -> int:
     if not 0 <= args.max_unread_share <= 1:
         raise ConfigError("--max-unread-share must be between 0 and 1")
@@ -256,6 +312,8 @@ def _discover(args: argparse.Namespace) -> int:
                 code_version=_code_version(),
                 request_cap=request_cap,
                 on_record=progress,
+                read_floor=READ_FLOOR,
+                robots_agent=product_token(user_agent),
             )
         sys.stdout.write(report.to_text(result, show_names=args.show_names))
         written = True

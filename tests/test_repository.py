@@ -238,3 +238,66 @@ def test_test_data_is_small_and_invented(tracked: list[Path]) -> None:
     for path in tests:
         assert path.stat().st_size < MAX_TEST_FILE_BYTES, path.name
         assert path.suffix == ".py", f"{path.name}: test data lives in code, not in data files"
+
+
+def _workflow(name: str) -> str:
+    return (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+
+
+def test_no_workflow_that_reads_a_secret_shows_names() -> None:
+    # Names would reach logs, step summaries and reports that are kept.
+    for path in workflows():
+        text = "\n".join(without_comments(path.read_text(encoding="utf-8")))
+        if "secrets." in text:
+            assert "--show-names" not in text, f"{path.name} shows names next to a secret"
+
+
+def test_secrets_are_handed_to_single_steps_only() -> None:
+    for path in workflows():
+        lines = without_comments(path.read_text(encoding="utf-8"))
+        for number, line in enumerate(lines):
+            if "secrets." not in line:
+                continue
+            # The nearest "env:" above must be indented as a step's, under "- name:".
+            above = [item for item in lines[:number] if item.strip() == "env:"]
+            assert above, f"{path.name}: a secret outside an env block"
+            assert above[-1].startswith(" " * 8), f"{path.name}: a secret in job or workflow env"
+
+
+def test_the_schedule_does_nothing_until_it_is_turned_on() -> None:
+    text = _workflow("daily.yml")
+    assert "schedule:" in text
+    assert (
+        "      && (github.event_name == 'workflow_dispatch' || vars.DAILY_RUN_ENABLED == 'true')"
+        in text
+    )
+    assert "--dry-run" not in text
+
+
+@pytest.mark.parametrize("name", ["daily.yml", "migrate.yml"])
+def test_only_mains_code_writes_to_the_database(name: str) -> None:
+    assert "github.ref == 'refs/heads/main'" in _workflow(name)
+
+
+@pytest.mark.parametrize("name", ["daily.yml", "migrate.yml"])
+def test_writers_to_the_database_wait_for_each_other(name: str) -> None:
+    # Set on the job, not the workflow: GitHub keeps one waiting run per
+    # group, so a skipped scheduled run at workflow level could cancel a
+    # waiting migration.
+    lines = [line.rstrip() for line in without_comments(_workflow(name))]
+    assert "concurrency:" not in lines, "concurrency is set for the whole workflow"
+    assert "    concurrency:" in lines
+    assert "      group: database" in lines
+    assert "      cancel-in-progress: false" in lines
+
+
+def test_the_daily_run_applies_waiting_migrations_first() -> None:
+    text = _workflow("daily.yml")
+    assert text.index("python -m job_ledger migrate") < text.index("python -m job_ledger discover")
+
+
+def test_the_company_list_secret_is_written_privately_and_removed() -> None:
+    text = _workflow("daily.yml")
+    assert "umask 077" in text
+    assert '"$RUNNER_TEMP/companies.toml"' in text
+    assert 'rm -f "$RUNNER_TEMP/companies.toml"' in text

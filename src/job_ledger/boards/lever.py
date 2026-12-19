@@ -14,9 +14,11 @@ from typing import Any
 from job_ledger.boards.common import (
     FetchResult,
     JsonClient,
+    Validator,
     as_dict,
     as_list,
     dict_or_none,
+    etag_of,
     external_id,
     extra,
     invalid,
@@ -41,10 +43,30 @@ def api_host(board: BoardConfig) -> str:
     return API_HOSTS[board.region]
 
 
-def fetch(client: JsonClient, board: BoardConfig) -> FetchResult:
+def board_path(board: BoardConfig) -> str:
+    return f"/v0/postings/{path_part(board.token)}?mode=json"
+
+
+def fetch(
+    client: JsonClient, board: BoardConfig, validator: Validator | None = None
+) -> FetchResult:
     # Site names are case-sensitive, so the token is used exactly as listed.
     url = f"https://{api_host(board)}/v0/postings/{path_part(board.token)}"
-    items = as_list(client.get_json(url, {"mode": "json"}), "the response")
+    etag = etag_of(validator) if validator is not None and validator.items is not None else None
+    page = client.get_page(url, {"mode": "json"}, etag=etag)
+    if page.not_modified:
+        assert validator is not None and validator.items is not None
+        # The first response is as it was. Completeness is proved the usual
+        # way: nothing may follow it. If something does, the board is read
+        # again in full.
+        more = as_list(
+            client.get_json(url, {"mode": "json", "skip": str(validator.items)}), "the response"
+        )
+        if not more:
+            return FetchResult(postings=(), not_modified=True, validator=validator)
+        page = client.get_page(url, {"mode": "json"})
+    items = as_list(page.data, "the response")
+    first_response = len(items)
     if items:
         known = {_key(item) for item in items}
         received = len(items)
@@ -79,8 +101,14 @@ def fetch(client: JsonClient, board: BoardConfig) -> FetchResult:
                 f"the board kept returning postings after {MAX_FOLLOW_UPS} follow-up requests",
                 http_status=200,
             )
+    # A 304 vouches for the first response only. The follow-up after it
+    # proves nothing was added after that response, but not that later pages
+    # are unchanged, so an ETag is kept only when the first response held the
+    # whole board.
+    whole = len(items) == first_response
     return FetchResult(
-        postings=tuple(_posting(board, as_dict(item, "a posting")) for item in items)
+        postings=tuple(_posting(board, as_dict(item, "a posting")) for item in items),
+        validator=Validator(page.etag, items=first_response) if page.etag and whole else None,
     )
 
 

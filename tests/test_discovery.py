@@ -2,15 +2,23 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
 import scenario
 from fakes import START, CountingClient, FakeSource, MemoryStore, board, not_found, posting
-from job_ledger.boards import Adapter
-from job_ledger.discovery import PAUSE_AFTER, RunReport, run_discovery
+from job_ledger.boards import Adapter, Validator
+from job_ledger.discovery import (
+    MAX_CRAWL_DELAY_S,
+    PAUSE_AFTER,
+    READ_FLOOR,
+    RunReport,
+    company_coverage,
+    run_discovery,
+)
+from job_ledger.http import RobotsFile
 from job_ledger.models import BoardConfig, BoardRecord, ErrorKind, FetchError, Outcome
 
 
@@ -22,7 +30,9 @@ def run(
     client: CountingClient | None = None,
     now: datetime = START,
     on_record: Callable[[BoardRecord], None] | None = None,
+    read_floor: timedelta = timedelta(0),
 ) -> RunReport:
+    # No floor unless a test asks for one: most tests run twice at one moment.
     return run_discovery(
         boards,
         client=client or CountingClient(),
@@ -33,6 +43,7 @@ def run(
         request_cap=2 * len(boards) + 20,
         adapters=adapters,
         on_record=on_record,
+        read_floor=read_floor,
     )
 
 
@@ -374,3 +385,378 @@ def test_more_than_a_fifth_unread_fails_the_run() -> None:
     assert one_in_five.succeeded(0.2) is True
     one_in_four = report_with([Outcome.OK] * 3 + [Outcome.ERROR])
     assert one_in_four.succeeded(0.2) is False
+
+
+# --- The floor: a board is requested at most once every 6 hours ----------------
+
+
+def test_the_floor_is_six_hours() -> None:
+    # SPEC.md, section 2.1: change both together.
+    assert timedelta(hours=6) == READ_FLOOR
+
+
+def test_a_board_requested_less_than_the_floor_ago_is_not_requested_again() -> None:
+    source = FakeSource()
+    boards = boards_on(source, 2)
+    store = MemoryStore()
+    floor = timedelta(hours=6)
+    run(boards, {"greenhouse": source.adapter()}, store, read_floor=floor)
+    client = CountingClient()
+    again = run(
+        boards,
+        {"greenhouse": source.adapter()},
+        store,
+        client=client,
+        now=START + timedelta(hours=5, minutes=57),
+        read_floor=floor,
+    )
+    assert [record.outcome for record in again.records] == [Outcome.RECENT, Outcome.RECENT]
+    assert again.records[0].error_detail.startswith("read 5.9 hours ago, and that read stands")
+    assert (client.requests_sent, client.robots_asked) == (0, [])
+    assert again.status == "complete"
+    assert again.succeeded(0.0)
+    assert again.unread_share == 0.0
+    assert again.total("postings_seen") is None, "a recent board's counts stand in the earlier run"
+    assert again.company_coverage() == {"Example Co": "covered"}
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        error(ErrorKind.NETWORK),
+        error(ErrorKind.HTTP_ERROR, 503),
+        not_found(),
+        error(ErrorKind.REQUEST_CAP),
+    ],
+)
+def test_a_board_whose_last_request_failed_is_held_back_but_not_counted_as_read(
+    failure: FetchError,
+) -> None:
+    # The floor protects the host whatever came of the request, but there is
+    # no read to stand in for this run, so the board counts as not read.
+    source = FakeSource()
+    (item,) = boards_on(source, 1)
+    store = MemoryStore()
+    source.boards["co1"] = failure
+    floor = timedelta(hours=6)
+    run([item], {"greenhouse": source.adapter()}, store, read_floor=floor)
+    client = CountingClient()
+    later = run(
+        [item],
+        {"greenhouse": source.adapter()},
+        store,
+        client=client,
+        now=START + timedelta(hours=1),
+        read_floor=floor,
+    )
+    record = later.records[0]
+    assert (record.outcome, record.error_kind) == (Outcome.SKIPPED, ErrorKind.TOO_SOON)
+    assert record.error_detail.startswith("not requested: its last request, 1.0 hours ago,")
+    assert client.requests_sent == 0
+    assert later.status == "failed"
+    assert later.company_coverage() == {"Example Co": "not_read"}
+    assert not later.succeeded(1.0)
+
+
+def test_a_failed_request_after_a_good_read_is_what_the_floor_looks_at() -> None:
+    source = FakeSource()
+    (item,) = boards_on(source, 1)
+    store = MemoryStore()
+    run([item], {"greenhouse": source.adapter()}, store, read_floor=timedelta(hours=6))
+    source.boards["co1"] = error(ErrorKind.NETWORK)
+    run(
+        [item],
+        {"greenhouse": source.adapter()},
+        store,
+        now=START + timedelta(hours=7),
+        read_floor=timedelta(hours=6),
+    )
+    later = run(
+        [item],
+        {"greenhouse": source.adapter()},
+        store,
+        now=START + timedelta(hours=8),
+        read_floor=timedelta(hours=6),
+    )
+    assert later.records[0].error_kind is ErrorKind.TOO_SOON
+
+
+def test_a_recent_board_is_not_reported_as_paused_by_failures_before_it() -> None:
+    source = FakeSource()
+    old = board("greenhouse", "old", index=4)
+    source.boards["old"] = [posting(old, "1")]
+    store = MemoryStore()
+    run([old], {"greenhouse": source.adapter()}, store, read_floor=timedelta(hours=6))
+    failing = [board("greenhouse", f"new{n}", index=n) for n in range(1, 4)]
+    for item in failing:
+        source.boards[item.token] = error(ErrorKind.NETWORK)
+    later = run(
+        [*failing, old],
+        {"greenhouse": source.adapter()},
+        store,
+        now=START + timedelta(hours=1),
+        read_floor=timedelta(hours=6),
+    )
+    assert later.records[-1].outcome is Outcome.RECENT
+
+
+def test_a_board_never_requested_is_not_held_back_by_the_floor() -> None:
+    source = FakeSource()
+    boards = boards_on(source, 2)
+    boards[1] = board("icims", "co2", index=2)
+    store = MemoryStore()
+    run(boards, {"greenhouse": source.adapter()}, store, read_floor=timedelta(hours=6))
+    # The unsupported board had no request, so nothing holds the next run back.
+    later = run(
+        [boards[0], board("greenhouse", "co3", index=3)],
+        {"greenhouse": FakeSource(boards={"co1": [], "co3": []}).adapter()},
+        store,
+        now=START + timedelta(hours=1),
+        read_floor=timedelta(hours=6),
+    )
+    assert [record.outcome for record in later.records] == [Outcome.RECENT, Outcome.OK_EMPTY]
+
+
+def test_a_dry_run_has_no_floor() -> None:
+    source = FakeSource()
+    boards = boards_on(source, 1)
+    run(boards, {"greenhouse": source.adapter()}, read_floor=timedelta(hours=6))
+    again = run(boards, {"greenhouse": source.adapter()}, read_floor=timedelta(hours=6))
+    assert again.records[0].outcome is Outcome.OK
+
+
+# --- robots.txt ----------------------------------------------------------------
+
+
+def robots_client(text: str | None = None, status: int = 200, **more: Any) -> CountingClient:
+    return CountingClient({"boards.test": RobotsFile(status, text)}, **more)
+
+
+def test_robots_txt_is_read_once_per_host_per_run() -> None:
+    source = FakeSource()
+    boards = boards_on(source, 3)
+    client = robots_client("User-agent: *\nAllow: /\n", count_robots=True)
+    result = run(boards, {"greenhouse": source.adapter()}, client=client)
+    assert client.robots_asked == ["boards.test"]
+    assert result.boards_checked == 3
+    assert result.requests_sent == 4, "the robots.txt request counts against the cap"
+    assert [record.requests_sent for record in result.records] == [1, 1, 1]
+
+
+def test_a_board_that_robots_txt_disallows_is_skipped_and_never_requested() -> None:
+    source = FakeSource(path="/boards/")
+    boards = boards_on(source, 2)
+    client = robots_client("User-agent: *\nDisallow: /boards/co2\n")
+    result = run(boards, {"greenhouse": source.adapter()}, client=client)
+    allowed, refused = result.records
+    assert allowed.outcome is Outcome.OK
+    assert (refused.outcome, refused.error_kind, refused.requests_sent) == (
+        Outcome.SKIPPED,
+        ErrorKind.ROBOTS,
+        0,
+    )
+    assert "robots.txt disallows" in refused.error_detail
+    assert client.requests_sent == 1
+    assert result.status == "complete_with_errors"
+
+
+def test_a_group_for_this_client_is_honoured() -> None:
+    source = FakeSource()
+    boards = boards_on(source, 1)
+    client = robots_client("User-agent: job-board-reader\nDisallow: /\n\nUser-agent: *\nAllow: /\n")
+    result = run(boards, {"greenhouse": source.adapter()}, client=client)
+    assert result.records[0].error_kind is ErrorKind.ROBOTS
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_a_host_without_robots_txt_is_read(status: int) -> None:
+    source = FakeSource()
+    boards = boards_on(source, 1)
+    result = run(boards, {"greenhouse": source.adapter()}, client=robots_client(None, status))
+    assert result.records[0].outcome is Outcome.OK
+
+
+def test_a_host_whose_robots_txt_cannot_be_read_is_skipped_for_the_run() -> None:
+    source = FakeSource()
+    boards = boards_on(source, 3)
+    client = CountingClient(
+        {"boards.test": FetchError(ErrorKind.HTTP_ERROR, "HTTP 503 after every attempt", 503)}
+    )
+    result = run(boards, {"greenhouse": source.adapter()}, client=client)
+    assert [record.outcome for record in result.records] == [Outcome.SKIPPED] * 3
+    assert {record.error_kind for record in result.records} == {ErrorKind.ROBOTS}
+    assert result.records[0].http_status == 503
+    assert "could not be read (HTTP 503" in result.records[0].error_detail
+    assert client.robots_asked == ["boards.test"], "asked once, not once per board"
+    assert result.status == "failed"
+
+
+def test_a_cap_that_stops_the_robots_request_is_not_taken_as_the_hosts_answer() -> None:
+    source = FakeSource()
+    boards = boards_on(source, 2)
+    capped = FetchError(ErrorKind.REQUEST_CAP, "the run's request cap was reached")
+
+    class OnceCapped(CountingClient):
+        def get_robots_txt(self, host: str) -> RobotsFile:
+            if not self.robots_asked:
+                self.robots_asked.append(host)
+                raise capped
+            return super().get_robots_txt(host)
+
+    client = OnceCapped()
+    result = run(boards, {"greenhouse": source.adapter()}, client=client)
+    first, second = result.records
+    assert (first.outcome, first.error_kind) == (Outcome.SKIPPED, ErrorKind.REQUEST_CAP)
+    assert second.outcome is Outcome.OK
+    assert client.robots_asked == ["boards.test", "boards.test"]
+
+
+def test_a_crawl_delay_spaces_requests_to_its_host() -> None:
+    source = FakeSource()
+    boards = boards_on(source, 1)
+    client = robots_client("User-agent: *\nCrawl-delay: 4\n")
+    run(boards, {"greenhouse": source.adapter()}, client=client)
+    assert client.intervals == {"boards.test": 4.0}
+
+
+def test_a_crawl_delay_too_long_for_one_run_skips_the_host() -> None:
+    source = FakeSource()
+    boards = boards_on(source, 2)
+    client = robots_client(f"User-agent: *\nCrawl-delay: {MAX_CRAWL_DELAY_S + 1:g}\n")
+    result = run(boards, {"greenhouse": source.adapter()}, client=client)
+    assert {record.error_kind for record in result.records} == {ErrorKind.ROBOTS}
+    assert client.requests_sent == 0
+    assert client.intervals == {}
+
+
+def test_robots_txt_is_not_asked_for_a_board_that_is_not_read() -> None:
+    source = FakeSource()
+    store = MemoryStore()
+    boards = boards_on(source, 1)
+    run(boards, {"greenhouse": source.adapter()}, store)
+    client = CountingClient()
+    run(
+        [*boards, board("workday", "w1", index=2)],
+        {"greenhouse": source.adapter()},
+        store,
+        client=client,
+        now=START + timedelta(hours=1),
+        read_floor=timedelta(hours=6),
+    )
+    assert client.robots_asked == []
+
+
+# --- Conditional reads ------------------------------------------------------------
+
+
+def test_an_unchanged_board_counts_every_open_posting_as_seen() -> None:
+    source = FakeSource(etags={"co1": '"v1"'})
+    (item,) = boards_on(source, 1)
+    source.boards["co1"] = [posting(item, "1"), posting(item, "2")]
+    store = MemoryStore()
+    run([item], {"greenhouse": source.adapter()}, store)
+    later = run([item], {"greenhouse": source.adapter()}, store, now=START + timedelta(days=1))
+    (record,) = later.records
+    assert record.not_modified
+    assert record.outcome is Outcome.OK
+    assert (record.postings_seen, record.postings_new, record.postings_closed) == (2, 0, 0)
+    assert later.boards_not_modified == 1
+    assert store.open_ids() == {"greenhouse:co1:1", "greenhouse:co1:2"}
+
+
+def test_an_unchanged_empty_board_is_ok_empty() -> None:
+    source = FakeSource(boards={"co1": []}, etags={"co1": '"v1"'})
+    item = board("greenhouse", "co1")
+    store = MemoryStore()
+    run([item], {"greenhouse": source.adapter()}, store)
+    later = run([item], {"greenhouse": source.adapter()}, store, now=START + timedelta(days=1))
+    assert (later.records[0].outcome, later.records[0].not_modified) == (Outcome.OK_EMPTY, True)
+
+
+def test_a_board_on_its_first_read_sends_no_etag() -> None:
+    sent: list[Validator | None] = []
+    source = FakeSource(boards={"co1": []}, etags={"co1": '"v1"'})
+    inner = source.adapter()
+
+    def fetch(client: Any, of: BoardConfig, validator: Validator | None = None) -> Any:
+        sent.append(validator)
+        return inner.fetch(client, of, validator)
+
+    adapter = Adapter("greenhouse", inner.api_host, fetch, inner.board_path)
+    item = board("greenhouse", "co1")
+    store = MemoryStore()
+    run([item], {"greenhouse": adapter}, store)
+    run([item], {"greenhouse": adapter}, store, now=START + timedelta(days=1))
+    assert sent == [None, Validator('"v1"')]
+    # A dry run has nothing to compare with, so it never asks.
+    run([item], {"greenhouse": adapter})
+    assert sent[-1] is None
+
+
+def test_a_not_modified_answer_without_a_stored_read_is_an_internal_error() -> None:
+    def fetch(client: Any, of: BoardConfig, validator: Validator | None = None) -> Any:
+        from job_ledger.boards import FetchResult
+
+        return FetchResult((), not_modified=True)
+
+    item = board("greenhouse", "co1")
+    result = run([item], {"greenhouse": Adapter("greenhouse", lambda of: "boards.test", fetch)})
+    record = result.records[0]
+    assert (record.outcome, record.error_kind) == (Outcome.ERROR, ErrorKind.INTERNAL)
+
+
+# --- Company coverage ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "state"),
+    [
+        ([Outcome.OK], "covered"),
+        ([Outcome.OK_EMPTY, Outcome.RECENT], "covered"),
+        ([Outcome.OK, Outcome.ERROR], "partial"),
+        ([Outcome.OK, Outcome.UNSUPPORTED], "partial"),
+        ([Outcome.RECENT, Outcome.SKIPPED], "partial"),
+        ([Outcome.ERROR, Outcome.NOT_FOUND], "not_read"),
+        ([Outcome.SKIPPED, Outcome.UNSUPPORTED], "not_read"),
+        ([Outcome.UNSUPPORTED, Outcome.UNSUPPORTED], "not_covered"),
+    ],
+)
+def test_company_coverage_states(outcomes: list[Outcome], state: str) -> None:
+    records = [
+        BoardRecord(board("greenhouse", f"co{n}", index=n), outcome, START)
+        for n, outcome in enumerate(outcomes, 1)
+    ]
+    assert company_coverage(records) == {"Example Co": state}
+
+
+def test_company_coverage_keeps_list_order() -> None:
+    records = [
+        BoardRecord(board("greenhouse", "b", company="Beta", index=1), Outcome.OK, START),
+        BoardRecord(board("greenhouse", "a", company="Alpha", index=2), Outcome.ERROR, START),
+        BoardRecord(board("greenhouse", "c", company="Beta", index=3), Outcome.OK, START),
+    ]
+    assert list(company_coverage(records).items()) == [("Beta", "covered"), ("Alpha", "not_read")]
+
+
+def test_the_robots_rules_are_handed_to_the_client_for_every_further_request() -> None:
+    source = FakeSource()
+    boards = boards_on(source, 1)
+    client = robots_client("User-agent: *\nDisallow: /private\n")
+    run(boards, {"greenhouse": source.adapter()}, client=client)
+    policy = client.policies["boards.test"]
+    assert not policy.allows("/private/1")
+    assert policy.allows("/co1")
+
+
+def test_a_read_stopped_by_robots_rules_partway_is_skipped_and_closes_nothing() -> None:
+    source = FakeSource()
+    (item,) = boards_on(source, 1)
+    store = MemoryStore()
+    run([item], {"greenhouse": source.adapter()}, store)
+    source.boards["co1"] = FetchError(
+        ErrorKind.ROBOTS, "not requested: the host's robots.txt disallows this address"
+    )
+    later = run([item], {"greenhouse": source.adapter()}, store, now=START + timedelta(days=1))
+    record = later.records[0]
+    assert (record.outcome, record.error_kind) == (Outcome.SKIPPED, ErrorKind.ROBOTS)
+    assert store.open_ids() == {"greenhouse:co1:1"}

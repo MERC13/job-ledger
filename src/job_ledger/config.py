@@ -26,6 +26,11 @@ class ConfigError(Exception):
 
 def load_boards(path: str | Path) -> list[BoardConfig]:
     """Return the enabled boards of a company list, in file order."""
+    return parse_list_text(read_list_text(path))
+
+
+def read_list_text(path: str | Path) -> str:
+    """Return the text of a company list file, without a byte-order mark."""
     try:
         with open(path, "rb") as handle:
             raw = handle.read()
@@ -38,9 +43,15 @@ def load_boards(path: str | Path) -> list[BoardConfig]:
     # Windows editors and PowerShell often start a UTF-8 file with a byte-order mark.
     raw = raw.removeprefix(codecs.BOM_UTF8)
     try:
-        data = tomllib.loads(raw.decode("utf-8"))
+        return raw.decode("utf-8")
     except UnicodeDecodeError:
         raise ConfigError("the company list is not UTF-8 text") from None
+
+
+def parse_list_text(text: str) -> list[BoardConfig]:
+    """Validate the text of a company list and return its enabled boards."""
+    try:
+        data = tomllib.loads(text)
     except tomllib.TOMLDecodeError:
         raise ConfigError("the company list is not valid TOML") from None
     return parse_boards(data)

@@ -19,6 +19,7 @@ import psycopg
 from psycopg import conninfo
 from psycopg.types.json import Jsonb
 
+from job_ledger.boards import Validator
 from job_ledger.config import ConfigError
 from job_ledger.models import BoardConfig, BoardRecord, Posting
 from job_ledger.sync import StoredPosting, SyncPlan
@@ -46,6 +47,12 @@ class BoardState:
     board_id: int
     # True until the board has had one complete read.
     first_read: bool
+    # What the latest complete read left for the next one to send back.
+    validator: Validator | None = None
+    # When a run last sent the board a request, whatever came of it.
+    last_request_at: datetime | None = None
+    # Whether that request ended in a complete read.
+    last_request_read: bool = False
 
 
 class Store(Protocol):
@@ -60,8 +67,15 @@ class Store(Protocol):
     def load_postings(self, board_id: int) -> dict[str, StoredPosting]: ...
 
     def record_fetch(
-        self, run_id: int, board_id: int, record: BoardRecord, plan: SyncPlan | None = None
-    ) -> None: ...
+        self,
+        run_id: int,
+        board_id: int,
+        record: BoardRecord,
+        plan: SyncPlan | None = None,
+        validator: Validator | None = None,
+    ) -> None:
+        """Record one board's outcome. With ``plan`` (a complete read), apply it and keep ``validator``."""
+        ...
 
     def finish_run(
         self, run_id: int, *, finished_at: datetime, status: str, requests_sent: int
@@ -201,17 +215,44 @@ from unnest(%(posting_id)s::text[], %(event_type)s::text[], %(detail)s::text[])
     as t(posting_id, event_type, detail)
 """
 
+# The fetch is filed under the company the board belongs to now, so a board
+# that moves to another company keeps its history under the old one.
 _INSERT_FETCH = """
 insert into job_ledger.board_fetches (
-    run_id, board_id, fetched_at, outcome, error_kind, error_detail, http_status, first_read,
-    requests_sent, postings_seen, postings_new, postings_backlog, postings_changed,
-    postings_closed, postings_reopened, warnings
-) values (
-    %(run_id)s, %(board_id)s, %(fetched_at)s, %(outcome)s, %(error_kind)s, %(error_detail)s,
-    %(http_status)s, %(first_read)s, %(requests_sent)s, %(postings_seen)s, %(postings_new)s,
-    %(postings_backlog)s, %(postings_changed)s, %(postings_closed)s, %(postings_reopened)s,
-    %(warnings)s
+    run_id, board_id, company_id, fetched_at, outcome, error_kind, error_detail, http_status,
+    first_read, not_modified, requests_sent, postings_seen, postings_new, postings_backlog,
+    postings_changed, postings_closed, postings_reopened, warnings
 )
+select
+    %(run_id)s, b.board_id, b.company_id, %(fetched_at)s, %(outcome)s, %(error_kind)s,
+    %(error_detail)s, %(http_status)s, %(first_read)s, %(not_modified)s, %(requests_sent)s,
+    %(postings_seen)s, %(postings_new)s, %(postings_backlog)s, %(postings_changed)s,
+    %(postings_closed)s, %(postings_reopened)s, %(warnings)s
+from job_ledger.boards b
+where b.board_id = %(board_id)s
+"""
+
+# The company is created on first sight, and the board is filed under it.
+_ENSURE_BOARD = """
+with company as (
+    insert into job_ledger.companies (name) values (%(company)s)
+    on conflict (name) do update set name = excluded.name
+    returning company_id
+)
+insert into job_ledger.boards (ats, region, token, token_key, api_host, company_name, company_id)
+select %(ats)s, %(region)s, %(token)s, %(token_key)s, %(api_host)s, %(company)s, company_id
+from company
+on conflict (ats, region, token_key) do update
+set token = excluded.token, api_host = excluded.api_host,
+    company_name = excluded.company_name, company_id = excluded.company_id
+returning board_id, first_read_at is null, etag, etag_items, etag_version
+"""
+
+_LAST_REQUEST = """
+select fetched_at, outcome in ('ok', 'ok_empty') from job_ledger.board_fetches
+where board_id = %s and requests_sent > 0
+order by fetched_at desc, run_id desc
+limit 1
 """
 
 
@@ -255,18 +296,33 @@ class PgStore:
 
     def ensure_board(self, board: BoardConfig, api_host: str) -> BoardState:
         # A board is known by the same parts as its postings' stable IDs.
-        row = self._conn.execute(
-            "insert into job_ledger.boards"
-            " (ats, region, token, token_key, api_host, company_name)"
-            " values (%s, %s, %s, %s, %s, %s)"
-            " on conflict (ats, region, token_key) do update"
-            " set token = excluded.token, api_host = excluded.api_host,"
-            " company_name = excluded.company_name"
-            " returning board_id, first_read_at is null",
-            (board.ats, board.region, board.token, board.token_key, api_host, board.company),
-        ).fetchone()
-        assert row is not None
-        return BoardState(board_id=int(row[0]), first_read=bool(row[1]))
+        with self._conn.transaction():
+            row = self._conn.execute(
+                _ENSURE_BOARD,
+                {
+                    "company": board.company,
+                    "ats": board.ats,
+                    "region": board.region,
+                    "token": board.token,
+                    "token_key": board.token_key,
+                    "api_host": api_host,
+                },
+            ).fetchone()
+            assert row is not None
+            board_id, first_read, etag, etag_items, etag_version = row
+            last = self._conn.execute(_LAST_REQUEST, (board_id,)).fetchone()
+        validator = (
+            Validator(etag, items=etag_items, version=etag_version)
+            if etag is not None and etag_version is not None
+            else None
+        )
+        return BoardState(
+            board_id=int(board_id),
+            first_read=bool(first_read),
+            validator=validator,
+            last_request_at=last[0] if last else None,
+            last_request_read=bool(last[1]) if last else False,
+        )
 
     def load_postings(self, board_id: int) -> dict[str, StoredPosting]:
         rows = self._conn.execute(
@@ -279,12 +335,17 @@ class PgStore:
         }
 
     def record_fetch(
-        self, run_id: int, board_id: int, record: BoardRecord, plan: SyncPlan | None = None
+        self,
+        run_id: int,
+        board_id: int,
+        record: BoardRecord,
+        plan: SyncPlan | None = None,
+        validator: Validator | None = None,
     ) -> None:
         with self._conn.transaction():
             if plan is not None:
-                self._apply(run_id, board_id, record, plan)
-            self._conn.execute(
+                self._apply(run_id, board_id, record, plan, validator)
+            inserted = self._conn.execute(
                 _INSERT_FETCH,
                 {
                     "run_id": run_id,
@@ -295,6 +356,7 @@ class PgStore:
                     "error_detail": record.error_detail,
                     "http_status": record.http_status,
                     "first_read": bool(record.first_read),
+                    "not_modified": record.not_modified,
                     "requests_sent": record.requests_sent,
                     "postings_seen": record.postings_seen,
                     "postings_new": record.postings_new,
@@ -305,6 +367,8 @@ class PgStore:
                     "warnings": Jsonb(list(record.warnings)),
                 },
             )
+            if inserted.rowcount != 1:
+                raise ValueError("a fetch was recorded for a board that is not stored")
 
     def finish_run(
         self, run_id: int, *, finished_at: datetime, status: str, requests_sent: int
@@ -338,7 +402,14 @@ class PgStore:
 
     # --- internals ---------------------------------------------------------
 
-    def _apply(self, run_id: int, board_id: int, record: BoardRecord, plan: SyncPlan) -> None:
+    def _apply(
+        self,
+        run_id: int,
+        board_id: int,
+        record: BoardRecord,
+        plan: SyncPlan,
+        validator: Validator | None,
+    ) -> None:
         at = record.fetched_at
         scope = {"run_id": run_id, "board_id": board_id, "at": at}
         events: list[tuple[str, str, dict[str, Any]]] = []
@@ -381,11 +452,22 @@ class PgStore:
                 },
             )
 
+        # The validator always belongs to the read whose postings are now
+        # stored, so it changes in the same transaction; None clears it.
         self._conn.execute(
             "update job_ledger.boards set"
             " first_read_at = coalesce(first_read_at, %s::timestamptz),"
             " last_read_at = %s::timestamptz,"
-            " vendor_company_name = coalesce(%s::text, vendor_company_name)"
+            " vendor_company_name = coalesce(%s::text, vendor_company_name),"
+            " etag = %s, etag_items = %s, etag_version = %s"
             " where board_id = %s",
-            (at, at, record.vendor_company_name, board_id),
+            (
+                at,
+                at,
+                record.vendor_company_name,
+                validator.etag if validator else None,
+                validator.items if validator else None,
+                validator.version if validator else None,
+                board_id,
+            ),
         )

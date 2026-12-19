@@ -5,21 +5,27 @@ For the repository owner, in order. The indented notes are details added during 
 1. Review SPEC.md and its "Assumptions to confirm"; put my resume in profile/.
    - Done 2026-12-18 for the resume: it is `profile/resume.pdf`, and `profile/` is gitignored. Milestone 3 starts by turning it into `profile/resume.yaml`, the one structured file that matching and resume rendering both read (SPEC.md section 2.2).
    - `profile/preferences.toml` already exists on this laptop as a draft written from the setup interview. Check it.
-   - The applications spreadsheet was not visible to the Google Drive account connected during setup. To use it for the company list, export the tab that lists your applications as CSV into `profile/`.
+   - The applications spreadsheet was not visible to the Google Drive account connected during setup. You shared it with that account on 2026-12-18; paste its link into a session so its jobs/research tab can be read, or export that tab as CSV into `profile/`. It is the starting point for `profile/companies.toml` (step 5).
 2. Run: gh secret set ANTHROPIC_API_KEY
    - Done 2026-12-18. Nothing uses the key until milestone 3; milestone 1 makes no Claude calls.
    - Also set a monthly limit in the Claude Console, on a workspace used only for this project. The Console has no per-run limit, so the pipeline enforces that one itself.
 3. Build the remaining milestones, locally or with claude --cloud after /web-setup.
    - They are listed in build order in SPEC.md, section 7. Node.js 26.15.1, which the dashboard milestone needs, was installed on this laptop on 2026-12-18.
 4. Run /code-review on each pull request, then merge.
-   - Milestone 1 is the draft pull request from the `milestone-1-discovery` branch.
+   - Milestone 1 was merged on 2026-12-18 (pull request #1).
+   - Milestone 2 is the pull request from the `milestone-2-daily-run` branch. Merging it also changes the Supabase database: the "Migrate the database" workflow applies the new migrations as soon as they reach `main` (SPEC.md, A39).
    - Before merging on GitHub's website, turn on "Keep my email addresses private" and "Block command line pushes that expose my email" (profile picture > Settings > Emails), so the merge commit uses your no-reply address like the branch's commits, which were rewritten to it on 2026-12-18.
    - GitHub still serves the three commits from before that rewrite, with the old address, through this pull request's history and by their IDs. Before the code is made public, push only the cleaned branches to a new repository and publish that one, or first ask GitHub Support to remove the pull request's references to them.
 5. Deploy to Vercel and Supabase while I watch.
    - This creates one Supabase project (Free) and one Vercel project (Hobby). The database belongs to milestone 2 and the site to milestone 4.
-   - Supabase: Free plan; region "East US (North Virginia)", which cannot be changed later and sits next to Vercel's default function region; a generated database password kept in a password manager, because the dashboard does not show it again; and the Data API switched off (Integrations > Data API > Enable Data API), because nothing uses it. A Free project pauses after 7 days without database activity and can be resumed from the dashboard for 90 days.
-   - After the database exists: `gh secret set DATABASE_URL`, pasting the URI from the project's Connect button > Session pooler with the password filled in. Any `@ : / ? # & %` or space in the password must be percent-encoded (`@` becomes `%40`). Once milestone 2 is merged, `gh variable set DAILY_RUN_ENABLED --body true` switches the daily schedule on. SPEC.md section 4 lists every secret and variable.
-   - Vercel: only once the dashboard exists (milestone 4). Give the Vercel GitHub app access to this repository only and set Root Directory to the dashboard's folder. Before adding `DASHBOARD_DATABASE_URL` (type Secret), set Settings > Deployment Protection > Vercel Authentication to "All Deployments": the default, Standard Protection, leaves the production address public.
+   - Supabase: done 2026-12-18. Project "Job Agent" on the Free plan, region East US (Ohio), with the Data API switched off, and `DATABASE_URL` set as a repository secret (session pooler). A Free project pauses after 7 days without database activity and can be resumed from the dashboard for 90 days.
+   - After milestone 2 is merged, in this order:
+     1. On the Actions page, check that "Migrate the database" passed.
+     2. Write `profile/companies.toml`, the real company list. `.venv/Scripts/python.exe -m job_ledger add-board LINK --company NAME --to profile/companies.toml` turns a link to a company's job board, or to one of its postings, into an entry. Then check it with a dry run: `.venv/Scripts/python.exe -m job_ledger discover --companies profile/companies.toml --dry-run`.
+     3. `gh secret set COMPANIES_TOML < profile/companies.toml`. Do this again whenever the list changes.
+     4. `gh workflow run daily.yml`, then open the run on the Actions page and read its summary.
+     5. `gh variable set DAILY_RUN_ENABLED --body true` switches the daily schedule on (13:17 UTC). SPEC.md section 4 lists every secret and variable.
+   - Vercel: only once the dashboard exists (milestone 4). Give the Vercel GitHub app access to this repository only and set Root Directory to the dashboard's folder. Set the function region to Cleveland (`cle1`), the nearest to the database in Ohio. Before adding `DASHBOARD_DATABASE_URL` (type Secret), set Settings > Deployment Protection > Vercel Authentication to "All Deployments": the default, Standard Protection, leaves the production address public.
    - Before the first Vercel deploy, switch off the Hobby plan's use of your content for AI training in the account settings.
 6. Label about 100 postings so the precision and recall numbers are real.
    - SPEC.md section 6.3 says which 100 and why they are labeled blind.

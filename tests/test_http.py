@@ -9,8 +9,18 @@ import httpx
 import pytest
 
 from fakes import FakeTime
-from job_ledger.http import DEFAULT_USER_AGENT, Limits, PolicyError, PoliteClient, request_cap_for
+from job_ledger.http import (
+    DEFAULT_USER_AGENT,
+    MAX_ROBOTS_BYTES,
+    Limits,
+    PolicyError,
+    PoliteClient,
+    RobotsFile,
+    request_cap_for,
+    usable_etag,
+)
 from job_ledger.models import ErrorKind, FetchError
+from job_ledger.robots import parse_robots
 
 URL = "https://boards-api.greenhouse.io/v1/boards/exampleco/jobs"
 OTHER_HOST_URL = "https://api.ashbyhq.com/posting-api/job-board/exampleco"
@@ -107,9 +117,18 @@ def test_nothing_but_get_can_be_sent(method: str) -> None:
     assert seen == []
 
 
-def test_the_client_offers_no_sending_method_other_than_get_json() -> None:
+def test_the_client_offers_no_sending_method_other_than_get() -> None:
     public = {name for name in dir(PoliteClient) if not name.startswith("_")}
-    assert public == {"close", "get_json", "requests_sent", "requests_to"}
+    assert public == {
+        "close",
+        "get_json",
+        "get_page",
+        "get_robots_txt",
+        "requests_sent",
+        "requests_to",
+        "set_min_interval",
+        "set_robots_policy",
+    }
 
 
 def test_requests_to_one_host_are_spaced() -> None:
@@ -465,3 +484,173 @@ def test_error_text_never_holds_the_address() -> None:
         error = error_of(client)
         assert "exampleco" not in str(error)
         assert "greenhouse" not in str(error)
+
+
+# --- Conditional reads ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("value", "usable"),
+    [
+        ('"abc"', '"abc"'),
+        ('W/"145e6-xyz"', 'W/"145e6-xyz"'),
+        ('  W/"a"  ', 'W/"a"'),
+        ('""', '""'),
+        ("abc", None),
+        ('"a"b"', None),
+        ('"a\nb"', None),
+        ('"' + "x" * 201 + '"', None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_only_well_formed_etags_are_sent_back(value: str | None, usable: str | None) -> None:
+    assert usable_etag(value) == usable
+
+
+def test_a_page_carries_its_etag_and_sends_none_unasked() -> None:
+    client, _, seen = make_client(answers(httpx.Response(200, headers={"etag": 'W/"v1"'}, json=[])))
+    page = client.get_page(URL)
+    assert (page.data, page.etag, page.not_modified) == ([], 'W/"v1"', False)
+    assert "if-none-match" not in seen[0].headers
+
+
+def test_an_unchanged_response_is_a_304_with_no_body() -> None:
+    client, _, seen = make_client(answers(httpx.Response(304, headers={"etag": 'W/"v1"'})))
+    page = client.get_page(URL, etag='W/"v1"')
+    assert (page.data, page.etag, page.not_modified) == (None, 'W/"v1"', True)
+    assert seen[0].headers["if-none-match"] == 'W/"v1"'
+    assert client.requests_sent == 1
+
+
+def test_a_304_without_an_etag_keeps_the_one_sent() -> None:
+    client, _, _ = make_client(answers(httpx.Response(304)))
+    assert client.get_page(URL, etag='"v1"').etag == '"v1"'
+
+
+def test_a_changed_response_comes_back_whole_with_its_new_etag() -> None:
+    client, _, _ = make_client(answers(httpx.Response(200, headers={"etag": '"v2"'}, json=[1])))
+    page = client.get_page(URL, etag='"v1"')
+    assert (page.data, page.etag, page.not_modified) == ([1], '"v2"', False)
+
+
+def test_a_malformed_etag_is_neither_sent_nor_kept() -> None:
+    client, _, seen = make_client(
+        answers(httpx.Response(200, headers={"etag": "no quotes"}, json=[]))
+    )
+    assert client.get_page(URL, etag="no quotes").etag is None
+    assert "if-none-match" not in seen[0].headers
+
+
+def test_a_304_to_a_request_that_named_no_etag_is_invalid() -> None:
+    client, _, _ = make_client(answers(httpx.Response(304)))
+    error = error_of(client)
+    assert (error.kind, error.http_status) == (ErrorKind.INVALID_RESPONSE, 304)
+
+
+# --- robots.txt --------------------------------------------------------------------
+
+HOST = "api.lever.co"
+
+
+def test_robots_txt_is_read_as_text() -> None:
+    client, _, seen = make_client(answers(httpx.Response(200, text="User-agent: *\nAllow: /\n")))
+    assert client.get_robots_txt(HOST) == RobotsFile(200, "User-agent: *\nAllow: /\n")
+    (request,) = seen
+    assert str(request.url) == "https://api.lever.co/robots.txt"
+    assert request.headers["accept"] == "text/plain"
+    assert client.requests_to(HOST) == 1
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 410])
+def test_a_missing_or_refused_robots_txt_restricts_nothing(status: int) -> None:
+    # RFC 9309, section 2.3.1.3: "unavailable" means no rules.
+    client, _, seen = make_client(answers(httpx.Response(status)))
+    assert client.get_robots_txt(HOST) == RobotsFile(status, None)
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize(
+    ("response", "kind"),
+    [
+        (httpx.Response(503), ErrorKind.HTTP_ERROR),
+        (httpx.Response(429), ErrorKind.RATE_LIMITED),
+        (httpx.Response(301, headers={"location": "https://elsewhere.example.net/"}), None),
+        (httpx.ConnectError("refused"), ErrorKind.NETWORK),
+    ],
+)
+def test_an_unreachable_robots_txt_raises(
+    response: httpx.Response | Exception, kind: ErrorKind | None
+) -> None:
+    client, _, _ = make_client(answers(response))
+    with pytest.raises(FetchError) as caught:
+        client.get_robots_txt(HOST)
+    if kind is not None:
+        assert caught.value.kind is kind
+
+
+def test_a_huge_robots_txt_is_cut_at_its_cap() -> None:
+    body = b"User-agent: *\n" + b"# padding\n" * (MAX_ROBOTS_BYTES // 5)
+    client, _, _ = make_client(answers(httpx.Response(200, content=body)))
+    robots = client.get_robots_txt(HOST)
+    assert robots.text is not None
+    assert len(robots.text.encode()) == MAX_ROBOTS_BYTES
+    assert robots.text.startswith("User-agent: *")
+
+
+def test_a_challenge_page_for_robots_txt_is_a_block() -> None:
+    client, _, _ = make_client(
+        answers(httpx.Response(403, headers={"cf-mitigated": "challenge"}, text="<html/>"))
+    )
+    with pytest.raises(FetchError) as caught:
+        client.get_robots_txt(HOST)
+    assert caught.value.kind is ErrorKind.BLOCKED
+
+
+def test_a_crawl_delay_widens_the_gap_for_its_host_only() -> None:
+    client, time, _ = make_client(answers(httpx.Response(200, json=[])))
+    client.set_min_interval("boards-api.greenhouse.io", 5.0)
+    client.set_min_interval("api.ashbyhq.com", 0.5)
+    client.get_json(URL)
+    client.get_json(URL)
+    client.get_json(OTHER_HOST_URL)
+    client.get_json(OTHER_HOST_URL)
+    assert time.sleeps == [5.0, 2.0], "a shorter delay never shortens the usual gap"
+
+
+def test_a_crawl_delay_holds_from_the_robots_request_that_asked_for_it() -> None:
+    client, time, seen = make_client(answers(httpx.Response(200, json=[])))
+    client.get_robots_txt("boards-api.greenhouse.io")
+    client.set_min_interval("boards-api.greenhouse.io", 30.0)
+    client.get_json(URL)
+    client.get_json(URL)
+    assert time.sleeps == [30.0, 30.0]
+    assert len(seen) == 3
+
+
+def test_every_request_is_checked_against_the_hosts_robots_rules() -> None:
+    # A board's first address may be allowed while its follow-ups are not.
+    client, _, seen = make_client(answers(httpx.Response(200, json=[])))
+    policy = parse_robots("User-agent: *\nDisallow: /*skip=\n", "job-board-reader")
+    client.set_robots_policy("api.lever.co", policy)
+    lever = "https://api.lever.co/v0/postings/exampleco"
+    assert client.get_json(lever, {"mode": "json"}) == []
+    with pytest.raises(FetchError) as caught:
+        client.get_json(lever, {"mode": "json", "skip": "1"})
+    assert caught.value.kind is ErrorKind.ROBOTS
+    assert "exampleco" not in str(caught.value)
+    assert len(seen) == 1, "the disallowed request was never sent"
+    assert client.requests_sent == 1
+    # Other hosts are not affected.
+    client.get_json(URL)
+    assert len(seen) == 2
+
+
+def test_robots_rules_see_the_query_as_it_is_sent() -> None:
+    client, _, seen = make_client(answers(httpx.Response(200, json=[])))
+    policy = parse_robots("User-agent: *\nDisallow: /v1/boards/*?content=true$\n", "x")
+    client.set_robots_policy("boards-api.greenhouse.io", policy)
+    with pytest.raises(FetchError):
+        client.get_json(URL, {"content": "true"})
+    assert client.get_json(URL, {"content": "false"}) == []
+    assert str(seen[0].url).endswith("?content=false")

@@ -7,10 +7,23 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from job_ledger.boards import Adapter, FetchResult
-from job_ledger.models import BoardConfig, BoardRecord, FetchError, Posting, make_posting
+from job_ledger.boards import Adapter, FetchResult, Validator
+from job_ledger.http import Page, RobotsFile
+from job_ledger.models import (
+    READ_OUTCOMES,
+    BoardConfig,
+    BoardRecord,
+    FetchError,
+    Posting,
+    make_posting,
+)
 from job_ledger.store import BoardState
 from job_ledger.sync import StoredPosting, SyncPlan
+
+# What a fake host answers for robots.txt unless a test says otherwise:
+# the file does not exist, which restricts nothing.
+NO_ROBOTS = RobotsFile(404, None)
+NOT_MODIFIED = object()
 
 START = datetime(2026, 1, 5, 13, 17, tzinfo=UTC)
 
@@ -60,51 +73,111 @@ def posting(of: BoardConfig, external_id: str = "1", **changes: Any) -> Posting:
 
 
 class ScriptedClient:
-    """A JSON client that answers from a script and records what was asked."""
+    """A JSON client that answers from a script and records what was asked.
 
-    def __init__(self, answers: Mapping[str, Any] | None = None) -> None:
+    An answer of ``NOT_MODIFIED`` stands for HTTP 304, given only when the
+    request names an ETag. ``etags`` holds the ETag each answer carries.
+    """
+
+    def __init__(
+        self, answers: Mapping[str, Any] | None = None, etags: Mapping[str, str] | None = None
+    ) -> None:
         self.answers = dict(answers or {})
+        self.etags = dict(etags or {})
         self.calls: list[tuple[str, dict[str, str]]] = []
+        self.sent_etags: list[str | None] = []
         self.requests_sent = 0
 
     def get_json(self, url: str, params: Mapping[str, str] | None = None) -> Any:
+        return self.get_page(url, params).data
+
+    def get_page(
+        self, url: str, params: Mapping[str, str] | None = None, *, etag: str | None = None
+    ) -> Page:
         query = dict(params or {})
         self.calls.append((url, query))
+        self.sent_etags.append(etag)
         self.requests_sent += 1
         key = url if "skip" not in query else f"{url}?skip={query['skip']}"
         answer = self.answers[key]
         if isinstance(answer, Exception):
             raise answer
-        return answer
+        if answer is NOT_MODIFIED:
+            assert etag is not None, "a 304 answers only a request that names an ETag"
+            return Page(None, etag, not_modified=True)
+        return Page(answer, self.etags.get(key))
 
 
 @dataclass
 class FakeSource:
-    """Stands in for a job-board system: boards are set by token, per test."""
+    """Stands in for a job-board system: boards are set by token, per test.
+
+    A board with an entry in ``etags`` hands out that ETag, and answers "not
+    changed" when a read sends the same one back.
+    """
 
     host: str = "boards.test"
     boards: dict[str, list[Posting] | Exception] = field(default_factory=dict)
+    etags: dict[str, str] = field(default_factory=dict)
     requests_per_read: int = 1
+    path: str = "/"
 
     def adapter(self, name: str = "greenhouse") -> Adapter:
-        def fetch(client: Any, of: BoardConfig) -> FetchResult:
+        def fetch(client: Any, of: BoardConfig, validator: Validator | None = None) -> FetchResult:
             client.requests_sent += self.requests_per_read
+            etag = self.etags.get(of.token)
+            if validator is not None and etag is not None and validator.etag == etag:
+                return FetchResult(postings=(), not_modified=True, validator=validator)
             content = self.boards[of.token]
             if isinstance(content, Exception):
                 raise content
-            return FetchResult(postings=tuple(content))
+            return FetchResult(postings=tuple(content), validator=Validator(etag) if etag else None)
 
-        return Adapter(name, lambda of: self.host, fetch)
+        return Adapter(name, lambda of: self.host, fetch, lambda of: f"{self.path}{of.token}")
 
 
 class CountingClient:
-    """The least a run needs from a client when adapters are fakes."""
+    """The least a run needs from a client when adapters are fakes.
 
-    def __init__(self) -> None:
+    robots.txt answers come from ``robots`` by host, and are not counted as
+    requests unless ``count_robots`` is set.
+    """
+
+    def __init__(
+        self,
+        robots: Mapping[str, RobotsFile | FetchError] | None = None,
+        *,
+        count_robots: bool = False,
+    ) -> None:
         self.requests_sent = 0
+        self.robots = dict(robots or {})
+        self.count_robots = count_robots
+        self.robots_asked: list[str] = []
+        self.intervals: dict[str, float] = {}
+        self.policies: dict[str, Any] = {}
 
     def get_json(self, url: str, params: Mapping[str, str] | None = None) -> Any:
         raise AssertionError("fake adapters do not use the client")
+
+    def get_page(
+        self, url: str, params: Mapping[str, str] | None = None, *, etag: str | None = None
+    ) -> Page:
+        raise AssertionError("fake adapters do not use the client")
+
+    def get_robots_txt(self, host: str) -> RobotsFile:
+        self.robots_asked.append(host)
+        if self.count_robots:
+            self.requests_sent += 1
+        answer = self.robots.get(host, NO_ROBOTS)
+        if isinstance(answer, FetchError):
+            raise answer
+        return answer
+
+    def set_min_interval(self, host: str, seconds: float) -> None:
+        self.intervals[host] = seconds
+
+    def set_robots_policy(self, host: str, policy: Any) -> None:
+        self.policies[host] = policy
 
 
 class MemoryStore:
@@ -139,10 +212,29 @@ class MemoryStore:
     def ensure_board(self, board: BoardConfig, api_host: str) -> BoardState:
         key = (board.ats, board.region, board.token_key)
         row = self.boards.setdefault(
-            key, {"board_id": len(self.boards) + 1, "first_read_at": None, "last_read_at": None}
+            key,
+            {
+                "board_id": len(self.boards) + 1,
+                "first_read_at": None,
+                "last_read_at": None,
+                "validator": None,
+            },
         )
         row.update(token=board.token, api_host=api_host, company_name=board.company)
-        return BoardState(board_id=row["board_id"], first_read=row["first_read_at"] is None)
+        requested = [
+            fetch["record"]
+            for fetch in self.fetches
+            if fetch["board_id"] == row["board_id"] and fetch["record"].requests_sent > 0
+        ]
+        # As in SQL: the latest, and among equal times the one stored last.
+        last = sorted(requested, key=lambda record: record.fetched_at)[-1] if requested else None
+        return BoardState(
+            board_id=row["board_id"],
+            first_read=row["first_read_at"] is None,
+            validator=row["validator"],
+            last_request_at=last.fetched_at if last else None,
+            last_request_read=last is not None and last.outcome in READ_OUTCOMES,
+        )
 
     def load_postings(self, board_id: int) -> dict[str, StoredPosting]:
         return {
@@ -154,7 +246,12 @@ class MemoryStore:
         }
 
     def record_fetch(
-        self, run_id: int, board_id: int, record: BoardRecord, plan: SyncPlan | None = None
+        self,
+        run_id: int,
+        board_id: int,
+        record: BoardRecord,
+        plan: SyncPlan | None = None,
+        validator: Validator | None = None,
     ) -> None:
         if self.fail_on_record is not None and self.fail_on_record(record):
             raise RuntimeError("the store failed")
@@ -198,6 +295,7 @@ class MemoryStore:
                 if row["board_id"] == board_id:
                     row["first_read_at"] = row["first_read_at"] or at
                     row["last_read_at"] = at
+                    row["validator"] = validator
         self.fetches.append({"run_id": run_id, "board_id": board_id, "record": record})
 
     def finish_run(

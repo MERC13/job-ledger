@@ -7,8 +7,9 @@ from typing import Any
 
 import pytest
 
-from fakes import ScriptedClient, board, not_found
-from job_ledger.boards import ADAPTERS, ashby, greenhouse, lever
+from fakes import NOT_MODIFIED, ScriptedClient, board, not_found
+from job_ledger.boards import ADAPTERS, READ_VERSION, Validator, ashby, greenhouse, lever
+from job_ledger.http import Page
 from job_ledger.models import ErrorKind, FetchError
 
 GREENHOUSE_URL = "https://boards-api.greenhouse.io/v1/boards/exampleco/jobs"
@@ -289,9 +290,9 @@ def test_lever_a_failed_follow_up_fails_the_read() -> None:
 
 def test_lever_a_board_that_never_ends_is_incomplete() -> None:
     class Endless(ScriptedClient):
-        def get_json(self, url: str, params: Any = None) -> Any:
+        def get_page(self, url: str, params: Any = None, *, etag: str | None = None) -> Page:
             self.calls.append((url, dict(params or {})))
-            return [lever_posting(f"id-{len(self.calls)}")]
+            return Page([lever_posting(f"id-{len(self.calls)}")])
 
     client = Endless()
     with pytest.raises(FetchError) as caught:
@@ -587,3 +588,133 @@ def test_adapters_only_ask_the_client_to_read() -> None:
     ):
         module.fetch(client, of)
         assert all(url.startswith("https://") for url, _ in client.calls)
+
+
+# --- Conditional reads (HTTP 304) ------------------------------------------------
+
+STORED = Validator('W/"v1"', items=1)
+
+
+@pytest.mark.parametrize(
+    ("adapter", "url", "answer"),
+    [
+        (greenhouse, GREENHOUSE_URL, greenhouse_board(greenhouse_job())),
+        (ashby, ASHBY_URL, {"jobs": [ashby_job()]}),
+    ],
+)
+def test_a_complete_read_hands_back_its_etag(adapter: Any, url: str, answer: Any) -> None:
+    token = url.rsplit("/", 2)[-2] if adapter is greenhouse else url.rsplit("/", 1)[-1]
+    client = ScriptedClient({url: answer}, etags={url: 'W/"v1"'})
+    result = adapter.fetch(client, board(adapter.__name__.rsplit(".", 1)[-1], token))
+    assert result.validator == Validator('W/"v1"')
+    assert not result.not_modified
+    assert client.sent_etags == [None]
+
+
+@pytest.mark.parametrize(
+    ("adapter", "url"),
+    [(greenhouse, GREENHOUSE_URL), (ashby, ASHBY_URL)],
+)
+def test_an_unchanged_board_costs_one_empty_answer(adapter: Any, url: str) -> None:
+    token = url.rsplit("/", 2)[-2] if adapter is greenhouse else url.rsplit("/", 1)[-1]
+    client = ScriptedClient({url: NOT_MODIFIED})
+    stored = Validator('W/"v1"')
+    result = adapter.fetch(client, board(adapter.__name__.rsplit(".", 1)[-1], token), stored)
+    assert (result.not_modified, result.postings, result.validator) == (True, (), stored)
+    assert client.sent_etags == ['W/"v1"']
+
+
+@pytest.mark.parametrize("adapter", [greenhouse, ashby, lever])
+def test_an_etag_from_an_older_way_of_reading_is_not_sent(adapter: Any) -> None:
+    name = adapter.__name__.rsplit(".", 1)[-1]
+    url = {"greenhouse": GREENHOUSE_URL, "ashby": ASHBY_URL, "lever": LEVER_URL}[name]
+    token = {"greenhouse": "exampleco", "ashby": "ExampleCo", "lever": "exampleco"}[name]
+    answer = {
+        "greenhouse": greenhouse_board(),
+        "ashby": {"jobs": []},
+        "lever": [],
+    }[name]
+    client = ScriptedClient({url: answer})
+    old = Validator('W/"v1"', items=0, version=READ_VERSION + ".old")
+    result = adapter.fetch(client, board(name, token), old)
+    assert client.sent_etags == [None]
+    assert not result.not_modified
+
+
+def test_lever_keeps_the_size_of_its_first_response() -> None:
+    second = "11111111-aaaa-4bbb-8ccc-000000000002"
+    client = ScriptedClient(
+        {
+            LEVER_URL: [lever_posting(), lever_posting(second)],
+            f"{LEVER_URL}?skip=2": [],
+        },
+        etags={LEVER_URL: '"v1"'},
+    )
+    result = lever.fetch(client, board("lever", "exampleco"))
+    assert result.validator == Validator('"v1"', items=2)
+
+
+def test_lever_proves_an_unchanged_board_complete_with_one_follow_up() -> None:
+    client = ScriptedClient({LEVER_URL: NOT_MODIFIED, f"{LEVER_URL}?skip=1": []})
+    result = lever.fetch(client, board("lever", "exampleco"), STORED)
+    assert (result.not_modified, result.validator) == (True, STORED)
+    assert [call[1].get("skip") for call in client.calls] == [None, "1"]
+    assert client.sent_etags == ['W/"v1"', None]
+
+
+def test_lever_reads_a_board_again_when_more_follows_an_unchanged_first_page() -> None:
+    second = "11111111-aaaa-4bbb-8ccc-000000000002"
+
+    class Changed(ScriptedClient):
+        def get_page(self, url: str, params: Any = None, *, etag: str | None = None) -> Page:
+            if etag is not None and "skip" not in (params or {}):
+                self.calls.append((url, dict(params or {})))
+                self.sent_etags.append(etag)
+                self.requests_sent += 1
+                return Page(None, etag, not_modified=True)
+            return super().get_page(url, params, etag=etag)
+
+    client = Changed(
+        {
+            LEVER_URL: [lever_posting(), lever_posting(second)],
+            f"{LEVER_URL}?skip=1": [lever_posting(second)],
+            f"{LEVER_URL}?skip=2": [],
+        },
+        etags={LEVER_URL: '"v2"'},
+    )
+    result = lever.fetch(client, board("lever", "exampleco"), STORED)
+    assert not result.not_modified
+    assert len(result.postings) == 2
+    assert result.validator == Validator('"v2"', items=2)
+    assert client.sent_etags == ['W/"v1"', None, None, None]
+
+
+def test_lever_sends_no_etag_without_the_size_of_the_first_response() -> None:
+    client = ScriptedClient({LEVER_URL: []})
+    lever.fetch(client, board("lever", "exampleco"), Validator('"v1"'))
+    assert client.sent_etags == [None]
+
+
+@pytest.mark.parametrize("name", sorted(ADAPTERS))
+def test_every_adapter_names_the_path_robots_txt_is_checked_against(name: str) -> None:
+    adapter = ADAPTERS[name]
+    path = adapter.board_path(board(name, "Example Co/1"))
+    assert path.startswith("/")
+    assert "Example%20Co%2F1" in path, "the token is escaped as in the request"
+
+
+def test_lever_keeps_no_etag_when_the_board_ran_past_its_first_response() -> None:
+    # A later 304 would vouch only for the first response, so postings on the
+    # later pages could never be closed.
+    second = "11111111-aaaa-4bbb-8ccc-000000000002"
+    client = ScriptedClient(
+        {
+            LEVER_URL: [lever_posting()],
+            f"{LEVER_URL}?skip=1": [lever_posting(second)],
+            f"{LEVER_URL}?skip=2": [],
+        },
+        etags={LEVER_URL: '"v1"'},
+    )
+    result = lever.fetch(client, board("lever", "exampleco"))
+    assert len(result.postings) == 2
+    assert result.validator is None

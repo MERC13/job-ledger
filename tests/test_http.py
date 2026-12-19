@@ -179,7 +179,7 @@ def test_the_default_limits_are_the_documented_ones() -> None:
         max_retry_after_s=60.0,
         max_requests=60,
         max_requests_per_host=200,
-        max_response_bytes=32 * 1024 * 1024,
+        max_response_bytes=128 * 1024 * 1024,
         connect_timeout_s=10.0,
         read_timeout_s=30.0,
         total_timeout_s=120.0,

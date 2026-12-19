@@ -68,7 +68,7 @@ Tests use invented data and cannot open a network connection. The tests that nee
 - A run that stores its results requests a board at most once every 6 hours, counted from the last stored run that sent it any request. Dry runs store nothing, so they are not held back. A run sends back the board's last ETag, so that an unchanged board costs an empty answer.
 - Every request is checked against the host's robots.txt, not only a board's first address.
 - A read that fails, or cannot be shown to be complete, closes nothing. A response that does not have the documented shape fails the read instead of being stored as empty fields.
-- Each board is read in one response of at most 32 MB, a few thousand postings. A larger board is reported as an error on every run.
+- Each board is read in one response of at most 128 MB, several thousand postings. A larger board is reported as an error on every run.
 - No LinkedIn, and no site that needs a login.
 
 ## Privacy

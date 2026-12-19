@@ -108,7 +108,9 @@ class Limits:
     max_retry_after_s: float = 60.0
     max_requests: int = 60
     max_requests_per_host: int = 200
-    max_response_bytes: int = 32 * 1024 * 1024
+    # The largest boards seen, about 3,600 postings on Greenhouse, sent 34 and
+    # 38 MiB on 2026-12-19 (SPEC.md, A45).
+    max_response_bytes: int = 128 * 1024 * 1024
     connect_timeout_s: float = 10.0
     read_timeout_s: float = 30.0
     total_timeout_s: float = 120.0

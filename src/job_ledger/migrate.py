@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from importlib import resources
 
 import psycopg
+from psycopg import pq
 
 _FILE_NAME = re.compile(r"^(\d{4})_([a-z0-9_]+)\.sql$")
 
@@ -117,8 +118,21 @@ def migrate(conn: psycopg.Connection, migrations: Sequence[Migration] | None = N
     with conn.transaction():
         conn.execute("select pg_advisory_xact_lock(%s)", (MIGRATION_LOCK_KEY,))
         conn.execute(_BOOTSTRAP)
+        transaction = _transaction_id(conn)
         for migration in _pending(_applied(conn), known):
             conn.execute(migration.sql)
+            if (
+                conn.info.transaction_status != pq.TransactionStatus.INTRANS
+                or _transaction_id(conn) != transaction
+            ):
+                # A file that commits or rolls back breaks the all-or-nothing
+                # promise of this function for everything after it, also
+                # when it opens a new transaction afterwards ("commit and
+                # chain", or "commit; begin;").
+                raise MigrationError(
+                    f"migration {migration.version:04d} ended the transaction it runs in: "
+                    "a migration file must not commit or roll back"
+                )
             conn.execute(
                 "insert into job_ledger.schema_migrations (version, name, checksum)"
                 " values (%s, %s, %s)",
@@ -126,3 +140,9 @@ def migrate(conn: psycopg.Connection, migrations: Sequence[Migration] | None = N
             )
             applied_now.append(migration.name)
     return applied_now
+
+
+def _transaction_id(conn: psycopg.Connection) -> str:
+    """The ID of the current transaction, which a commit or rollback changes."""
+    row = conn.execute("select pg_current_xact_id()::text").fetchone()
+    return str(row[0]) if row else ""

@@ -137,11 +137,11 @@ class MemoryStore:
         return run_id
 
     def ensure_board(self, board: BoardConfig, api_host: str) -> BoardState:
-        key = (board.ats, api_host, board.token_key)
+        key = (board.ats, board.region, board.token_key)
         row = self.boards.setdefault(
             key, {"board_id": len(self.boards) + 1, "first_read_at": None, "last_read_at": None}
         )
-        row.update(token=board.token, company_name=board.company)
+        row.update(token=board.token, api_host=api_host, company_name=board.company)
         return BoardState(board_id=row["board_id"], first_read=row["first_read_at"] is None)
 
     def load_postings(self, board_id: int) -> dict[str, StoredPosting]:

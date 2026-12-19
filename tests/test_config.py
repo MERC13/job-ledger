@@ -54,7 +54,7 @@ def test_a_system_without_an_adapter_is_allowed() -> None:
         ({}, "no enabled board"),
         ({"board": []}, "no enabled board"),
         ({"board": [entry(enabled=False)]}, "no enabled board"),
-        ({"boards": [entry()]}, "unknown top-level key"),
+        ({"boards": [entry()]}, "the company list has a top-level key other than [[board]]"),
         ({"board": {"company": "x"}}, "[[board]]"),
         ({"board": ["x"]}, "board entry 1: not a table"),
         ({"board": [entry(company=None)]}, "board entry 1: company"),
@@ -70,7 +70,10 @@ def test_a_system_without_an_adapter_is_allowed() -> None:
         ({"board": [entry(ats="lever", region="mars")]}, "region must be one of: eu, global"),
         ({"board": [entry(ats="workday", region="eu")]}, "region must be one of: global"),
         ({"board": [entry(enabled="no")]}, "board entry 1: enabled"),
-        ({"board": [entry(enable=False)]}, "board entry 1: unknown key 'enable'"),
+        (
+            {"board": [entry(enable=False)]},
+            "board entry 1: 1 unknown key(s); the keys are ats, company, enabled, region, token",
+        ),
         ({"board": [entry(), entry(token="EXAMPLECO")]}, "board entries 1 and 2 are the same"),
     ],
 )
@@ -93,12 +96,22 @@ def test_the_same_token_on_two_systems_or_regions_is_two_boards() -> None:
     assert len(boards) == 3
 
 
-def test_errors_name_the_entry_not_the_company() -> None:
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"board": [entry(company="Secret Startup", token="secret/startup")]},
+        # A misspelt key can hold a name too.
+        {"board": [entry(**{"Secret Startup": True})]},
+        {"Secret Startup": {"token": "secret"}, "board": [entry()]},
+        {"board": [entry(ats="Secret Startup")]},
+        {"board": [entry(region="secret")]},
+    ],
+)
+def test_errors_name_the_entry_never_the_text_of_the_list(data: dict[str, Any]) -> None:
     # The real list is private and these messages reach logs.
     with pytest.raises(ConfigError) as caught:
-        parse_boards({"board": [entry(company="Secret Startup", token="secret/startup")]})
-    assert "Secret" not in str(caught.value)
-    assert "secret" not in str(caught.value)
+        parse_boards(data)
+    assert "secret" not in str(caught.value).lower()
 
 
 def test_missing_and_broken_files(tmp_path: Path) -> None:
@@ -108,10 +121,29 @@ def test_missing_and_broken_files(tmp_path: Path) -> None:
     broken.write_text("[[board]\ncompany = ", encoding="utf-8")
     with pytest.raises(ConfigError, match="not valid TOML"):
         load_boards(broken)
+    latin = tmp_path / "latin.toml"
+    latin.write_bytes('[[board]]\ncompany = "Caf\u00e9"\n'.encode("latin-1"))
+    with pytest.raises(ConfigError, match="not UTF-8 text"):
+        load_boards(latin)
 
 
-def test_the_placeholder_list_is_usable() -> None:
+def test_a_byte_order_mark_from_a_windows_editor_is_accepted(tmp_path: Path) -> None:
+    text = '[[board]]\ncompany = "Example Co"\nats = "greenhouse"\ntoken = "exampleco"\n'
+    path = tmp_path / "companies.toml"
+    path.write_text(text, encoding="utf-8-sig")
+    assert [board.token for board in load_boards(path)] == ["exampleco"]
+    path.write_text(text, encoding="utf-16")
+    with pytest.raises(ConfigError, match="saved as UTF-16: save it as UTF-8"):
+        load_boards(path)
+
+
+def test_the_placeholder_list_holds_only_the_vendors_own_boards() -> None:
+    # A real company in this file would be a real company in the repository.
     boards = load_boards(EXAMPLE_LIST)
+    assert [(board.company, board.ats, board.token, board.region) for board in boards] == [
+        ("Greenhouse", "greenhouse", "greenhouse", "global"),
+        ("Lever demo board", "lever", "leverdemo", "global"),
+        ("Lever demo board (EU)", "lever", "leverdemo", "eu"),
+        ("Ashby", "ashby", "ashby", "global"),
+    ]
     assert {board.ats for board in boards} == set(ADAPTERS), "one board or more per system"
-    assert all(board.ats in ADAPTERS for board in boards)
-    assert len(boards) <= 8, "a placeholder: small on purpose"

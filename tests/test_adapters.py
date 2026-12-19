@@ -169,6 +169,18 @@ def test_greenhouse_count_mismatch_is_incomplete() -> None:
         greenhouse_board(greenhouse_job(id=True)),
         greenhouse_board(greenhouse_job(title="  ")),
         greenhouse_board(greenhouse_job(title=None)),
+        # IDs that cannot be stored or compared.
+        greenhouse_board(greenhouse_job(id="12\x00")),
+        greenhouse_board(greenhouse_job(id="12\ud800")),
+        # The content was asked for, so a job without it means the response changed.
+        greenhouse_board({"id": 5, "title": "Analyst"}),
+        # A field of the wrong type means the same.
+        greenhouse_board(greenhouse_job(content=5)),
+        greenhouse_board(greenhouse_job(location="Springfield")),
+        greenhouse_board(greenhouse_job(departments={"name": "Engineering"})),
+        greenhouse_board(greenhouse_job(departments=["Engineering"])),
+        greenhouse_board(greenhouse_job(absolute_url=["https://careers.example.com"])),
+        greenhouse_board(greenhouse_job(company_name={"name": "Example Co"})),
     ],
 )
 def test_greenhouse_malformed_response_fails_the_whole_read(response: Any) -> None:
@@ -179,8 +191,24 @@ def test_greenhouse_malformed_response_fails_the_whole_read(response: Any) -> No
     assert caught.value.kind is ErrorKind.INVALID_RESPONSE
 
 
+def test_an_undocumented_field_of_another_type_is_left_out() -> None:
+    # Optional extras never decide whether a board can be read (SPEC.md, 2.1).
+    client = ScriptedClient(
+        {GREENHOUSE_URL: greenhouse_board(greenhouse_job(first_published=1767225600))}
+    )
+    (posting,) = greenhouse.fetch(client, board()).postings
+    assert posting.vendor_date == datetime(2026, 1, 4, 14, tzinfo=UTC), "update date instead"
+
+    for created in ("2026-01-01", True, ["1767225600000"]):
+        client = ScriptedClient(
+            {LEVER_URL: [lever_posting(createdAt=created)], f"{LEVER_URL}?skip=1": []}
+        )
+        (posting,) = lever.fetch(client, board("lever", "exampleco")).postings
+        assert posting.vendor_date is None
+
+
 def test_greenhouse_optional_fields_may_be_missing() -> None:
-    bare = {"id": 5, "title": "Analyst"}
+    bare = {"id": 5, "title": "Analyst", "content": None}
     client = ScriptedClient({GREENHOUSE_URL: greenhouse_board(bare)})
     (posting,) = greenhouse.fetch(client, board()).postings
     assert posting.posting_id == "greenhouse:exampleco:5"
@@ -272,6 +300,52 @@ def test_lever_a_board_that_never_ends_is_incomplete() -> None:
     assert len(client.calls) == 1 + lever.MAX_FOLLOW_UPS
 
 
+def test_lever_a_board_that_ignores_skip_is_incomplete_at_once() -> None:
+    # The same postings again: the follow-up proves nothing about the end of the board.
+    page = [lever_posting("id-1"), lever_posting("id-2")]
+    client = ScriptedClient({LEVER_URL: page, f"{LEVER_URL}?skip=2": page})
+    with pytest.raises(FetchError) as caught:
+        lever.fetch(client, board("lever", "exampleco"))
+    assert caught.value.kind is ErrorKind.INCOMPLETE
+    assert "already sent" in caught.value.detail
+    assert len(client.calls) == 2
+
+
+def test_lever_one_short_page_of_repeats_is_allowed() -> None:
+    # A posting added between two requests pushes the last one into the next page.
+    first = [lever_posting(f"id-{n}") for n in range(3)]
+    client = ScriptedClient(
+        {LEVER_URL: first, f"{LEVER_URL}?skip=3": [first[-1]], f"{LEVER_URL}?skip=4": []}
+    )
+    result = lever.fetch(client, board("lever", "exampleco"))
+    # The repeat is the same posting, not a duplicate in the feed, so it is
+    # dropped here and no duplicate warning follows. Paging counts every
+    # posting received, the repeat included.
+    assert [posting.external_id for posting in result.postings] == ["id-0", "id-1", "id-2"]
+    assert [call[1].get("skip") for call in client.calls] == [None, "3", "4"]
+
+
+def test_lever_duplicates_within_a_page_are_kept_for_the_warning() -> None:
+    page = [lever_posting("id-0"), lever_posting("id-0"), lever_posting("id-1")]
+    client = ScriptedClient({LEVER_URL: page, f"{LEVER_URL}?skip=3": []})
+    result = lever.fetch(client, board("lever", "exampleco"))
+    assert [posting.external_id for posting in result.postings] == ["id-0", "id-0", "id-1"]
+
+
+def test_lever_a_second_page_of_repeats_is_incomplete() -> None:
+    first = [lever_posting(f"id-{n}") for n in range(4)]
+    client = ScriptedClient(
+        {
+            LEVER_URL: first,
+            f"{LEVER_URL}?skip=4": [first[3]],
+            f"{LEVER_URL}?skip=5": [first[2]],
+        }
+    )
+    with pytest.raises(FetchError) as caught:
+        lever.fetch(client, board("lever", "exampleco"))
+    assert caught.value.kind is ErrorKind.INCOMPLETE
+
+
 def test_lever_eu_boards_use_the_eu_host_and_their_own_ids() -> None:
     client = ScriptedClient({LEVER_EU_URL: [lever_posting("abc")], f"{LEVER_EU_URL}?skip=1": []})
     of = board("lever", "exampleco", region="eu")
@@ -326,6 +400,15 @@ def test_lever_falls_back_to_html_and_summarizes_salary() -> None:
         ["not a posting"],
         [lever_posting(id=None)],
         [lever_posting(text="")],
+        [{"id": "x", "text": "Analyst"}],
+        [lever_posting(categories="Data")],
+        [lever_posting(categories={"allLocations": "Springfield"})],
+        [lever_posting(categories={"location": ["Springfield"]})],
+        [lever_posting(lists={"text": "What you will do"})],
+        [lever_posting(lists=["What you will do"])],
+        [lever_posting(descriptionPlain=["We count things."])],
+        [lever_posting(workplaceType=True)],
+        [lever_posting(salaryRange={"min": "40", "max": 50})],
     ],
 )
 def test_lever_malformed_response_fails_the_whole_read(response: Any) -> None:
@@ -380,11 +463,38 @@ def test_ashby_hybrid_is_not_mistaken_for_remote() -> None:
     assert posting.workplace_type is None
 
 
-def test_ashby_hides_compensation_the_company_chose_not_to_show() -> None:
-    job = ashby_job(shouldDisplayCompensationOnJobPostings=False)
+def test_ashby_falls_back_to_the_link_only_when_it_ends_in_an_id() -> None:
+    job = ashby_job(None, jobUrl="https://jobs.ashbyhq.com/ExampleCo/apply")
+    client = ScriptedClient({ASHBY_URL: {"jobs": [job]}})
+    with pytest.raises(FetchError) as caught:
+        ashby.fetch(client, board("ashby", "ExampleCo"))
+    assert caught.value.kind is ErrorKind.INVALID_RESPONSE
+
+
+@pytest.mark.parametrize(
+    ("shown", "expected"),
+    [
+        (True, "F$40 to F$50 per hour"),
+        (False, None),
+        (None, None),
+        ("missing", None),
+        # Another type is not a yes, and does not fail the read either.
+        ("true", None),
+        ("", None),
+        (1, None),
+    ],
+)
+def test_ashby_shows_compensation_only_where_the_company_does(
+    shown: Any, expected: str | None
+) -> None:
+    # The flag is undocumented; without it, compensation counts as not shown
+    # (SPEC.md, assumption A37).
+    job = ashby_job(shouldDisplayCompensationOnJobPostings=shown)
+    if shown == "missing":
+        del job["shouldDisplayCompensationOnJobPostings"]
     client = ScriptedClient({ASHBY_URL: {"jobs": [job]}})
     (posting,) = ashby.fetch(client, board("ashby", "ExampleCo")).postings
-    assert posting.compensation is None
+    assert posting.compensation == expected
 
 
 def test_ashby_uses_html_when_plain_text_is_missing() -> None:
@@ -392,6 +502,39 @@ def test_ashby_uses_html_when_plain_text_is_missing() -> None:
     client = ScriptedClient({ASHBY_URL: {"jobs": [job]}})
     (posting,) = ashby.fetch(client, board("ashby", "ExampleCo")).postings
     assert posting.description_text == "Study hard things."
+
+
+def test_ashby_reads_the_html_so_inline_images_stay_out() -> None:
+    # The plain text holds each inline image in full, as base64 text.
+    image = "data:image/png;base64," + "A" * 4000
+    job = ashby_job(
+        descriptionHtml=f'<p>Study things.</p><p><img src="{image}"></p>',
+        descriptionPlain=f"Study things.\n\n[{image}]",
+    )
+    client = ScriptedClient({ASHBY_URL: {"jobs": [job]}})
+    (posting,) = ashby.fetch(client, board("ashby", "ExampleCo")).postings
+    assert posting.description_text == "Study things."
+
+
+def test_ashby_reads_the_html_before_the_plain_text() -> None:
+    # The plain text spells out each link's address; the HTML keeps it out.
+    job = ashby_job(
+        descriptionHtml='<p>Apply <a href="https://jobs.example.com/x">here</a>.</p>',
+        descriptionPlain="Apply here (https://jobs.example.com/x).",
+    )
+    client = ScriptedClient({ASHBY_URL: {"jobs": [job]}})
+    (posting,) = ashby.fetch(client, board("ashby", "ExampleCo")).postings
+    assert posting.description_text == "Apply here."
+
+
+def test_ashby_plain_text_fallback_drops_inline_images() -> None:
+    job = ashby_job(
+        descriptionHtml=None,
+        descriptionPlain="Study [data:image/png;base64,AAAA] things.",
+    )
+    client = ScriptedClient({ASHBY_URL: {"jobs": [job]}})
+    (posting,) = ashby.fetch(client, board("ashby", "ExampleCo")).postings
+    assert posting.description_text == "Study things."
 
 
 @pytest.mark.parametrize(
@@ -403,6 +546,14 @@ def test_ashby_uses_html_when_plain_text_is_missing() -> None:
         {"jobs": ["not a job"]},
         {"jobs": [{"title": "No ID and no link"}]},
         {"jobs": [ashby_job(title=None)]},
+        {"jobs": [{"id": "x", "title": "No description field"}]},
+        {"jobs": [ashby_job(descriptionHtml=7)]},
+        {"jobs": [ashby_job(isListed="no")]},
+        {"jobs": [ashby_job(secondaryLocations={"location": "Shelbyville"})]},
+        {"jobs": [ashby_job(secondaryLocations=["Shelbyville"])]},
+        {"jobs": [ashby_job(address="Springfield")]},
+        {"jobs": [ashby_job(compensation="F$40 to F$50")]},
+        {"jobs": [ashby_job(publishedAt=1767225600)]},
     ],
 )
 def test_ashby_malformed_response_fails_the_whole_read(response: Any) -> None:

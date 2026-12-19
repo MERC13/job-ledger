@@ -2,7 +2,10 @@
 --
 -- Everything lives in the job_ledger schema, which Supabase's HTTP API does
 -- not expose. Row-level security is on for every table and no policy exists,
--- so only the owning role, which the pipeline connects as, can read or write.
+-- so a role that is subject to it sees no rows. Supabase's API roles also get
+-- no privileges here (the end of this file), service_role included, since it
+-- bypasses row-level security. That leaves the owning role, which the
+-- pipeline connects as, and superusers.
 -- The migration runner creates the schema and job_ledger.schema_migrations.
 
 revoke all on schema job_ledger from public;
@@ -10,9 +13,12 @@ revoke all on schema job_ledger from public;
 create table job_ledger.boards (
     board_id            bigint generated always as identity primary key,
     ats                 text not null,
+    -- The vendor's region; 'global' unless the company list names another.
+    region              text not null,
     token               text not null,
     token_key           text not null,
-    -- Empty for a system that has no adapter yet.
+    -- Where the board is read. Empty for a system that has no adapter yet.
+    -- Not part of the key: a board keeps its postings if the address moves.
     api_host            text not null,
     -- The owner's name for the company, from the company list.
     company_name        text not null,
@@ -24,7 +30,8 @@ create table job_ledger.boards (
     -- The first and the latest complete read. Null until the board is read.
     first_read_at       timestamptz,
     last_read_at        timestamptz,
-    unique (ats, api_host, token_key)
+    -- The same parts as the stable ID of the board's postings.
+    unique (ats, region, token_key)
 );
 
 create table job_ledger.runs (
@@ -180,7 +187,7 @@ do $$
 declare
     api_role text;
 begin
-    foreach api_role in array array['anon', 'authenticated'] loop
+    foreach api_role in array array['anon', 'authenticated', 'service_role'] loop
         if exists (select 1 from pg_roles where rolname = api_role) then
             execute format('revoke all on schema job_ledger from %I', api_role);
             execute format('revoke all on all tables in schema job_ledger from %I', api_role);

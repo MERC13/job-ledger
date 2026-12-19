@@ -13,8 +13,10 @@ from job_ledger.models import Posting
 from job_ledger.text import hash_version
 
 # A board that loses this many postings, and more than half of its open ones,
-# in a single read gets a warning in the report.
+# in a single read gets a warning in the report. The same goes for postings
+# whose content changed.
 MASS_CLOSURE_MIN = 5
+MASS_CHANGE_MIN = 5
 
 
 @dataclass(frozen=True)
@@ -70,6 +72,10 @@ class SyncPlan:
     @property
     def mass_closure(self) -> bool:
         return len(self.closed) >= MASS_CLOSURE_MIN and len(self.closed) * 2 > self.open_before
+
+    @property
+    def mass_change(self) -> bool:
+        return len(self.changed) >= MASS_CHANGE_MIN and len(self.changed) * 2 > self.open_before
 
 
 def plan_sync(

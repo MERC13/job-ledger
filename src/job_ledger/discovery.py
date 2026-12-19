@@ -125,38 +125,49 @@ def run_discovery(
     failures_in_a_row: Counter[str] = Counter()
     paused: set[str] = set()
 
-    for board in boards:
-        adapter = adapters.get(board.ats)
-        host = adapter.api_host(board) if adapter else ""
-        if adapter is None:
-            record = BoardRecord(board, Outcome.UNSUPPORTED, now())
-            _save(store, run_id, board, host, record)
-        elif host in paused:
-            record = BoardRecord(
-                board,
-                Outcome.SKIPPED,
-                now(),
-                error_kind=ErrorKind.HOST_PAUSED,
-                error_detail=f"not requested: {PAUSE_AFTER} boards in a row failed on this host",
-            )
-            _save(store, run_id, board, host, record)
-        else:
-            record = _read_board(board, adapter, host, client, store, run_id, now)
-            if record.error_kind in _SKIP_KINDS:
-                pass
-            elif _is_host_failure(record):
-                failures_in_a_row[host] += 1
-                if failures_in_a_row[host] >= PAUSE_AFTER:
-                    paused.add(host)
-                    log.warning(
-                        "%s boards in a row failed on one host; skipping the rest of it",
-                        PAUSE_AFTER,
-                    )
+    try:
+        for board in boards:
+            adapter = adapters.get(board.ats)
+            host = adapter.api_host(board) if adapter else ""
+            if adapter is None:
+                record = BoardRecord(board, Outcome.UNSUPPORTED, now())
+                _save(store, run_id, board, host, record)
+            elif host in paused:
+                record = BoardRecord(
+                    board,
+                    Outcome.SKIPPED,
+                    now(),
+                    error_kind=ErrorKind.HOST_PAUSED,
+                    error_detail=f"not requested: {PAUSE_AFTER} boards in a row failed on this host",
+                )
+                _save(store, run_id, board, host, record)
             else:
-                failures_in_a_row[host] = 0
-        records.append(record)
-        if on_record is not None:
-            on_record(record)
+                record = _read_board(board, adapter, host, client, store, run_id, now)
+                if record.error_kind in _SKIP_KINDS:
+                    pass
+                elif _is_host_failure(record):
+                    failures_in_a_row[host] += 1
+                    if failures_in_a_row[host] >= PAUSE_AFTER:
+                        paused.add(host)
+                        log.warning(
+                            "%s boards in a row failed on one host; skipping the rest of it",
+                            PAUSE_AFTER,
+                        )
+                else:
+                    failures_in_a_row[host] = 0
+            records.append(record)
+            if on_record is not None:
+                try:
+                    on_record(record)
+                except Exception:
+                    # Progress output is a courtesy; the run itself goes on.
+                    log.warning("progress output failed; the run continues without it")
+                    on_record = None
+    except BaseException:
+        # Most likely the database failed. Record how the run ended if it can.
+        if store is not None and run_id is not None:
+            _mark_failed(store, run_id, now(), client.requests_sent)
+        raise
 
     report = RunReport(
         started_at=started_at,
@@ -177,6 +188,17 @@ def run_discovery(
             requests_sent=report.requests_sent,
         )
     return report
+
+
+def _mark_failed(store: Store, run_id: int, finished_at: datetime, requests_sent: int) -> None:
+    """Mark a run that stopped early as failed, if the store still answers."""
+    try:
+        store.finish_run(
+            run_id, finished_at=finished_at, status="failed", requests_sent=requests_sent
+        )
+    except Exception:
+        # With the connection gone, the next run marks this one failed.
+        log.debug("could not mark the run as failed", exc_info=True)
 
 
 def _is_host_failure(record: BoardRecord) -> bool:
@@ -262,6 +284,10 @@ def _read_board(
         warnings.append(
             f"{len(plan.closed)} of {plan.open_before} open postings are no longer listed"
         )
+    if plan.mass_change:
+        # Real when a company rewrites a shared paragraph; otherwise a sign
+        # that the vendor changed its response in a way the checks missed.
+        warnings.append(f"{len(plan.changed)} of {plan.open_before} open postings changed at once")
     record = BoardRecord(
         board,
         outcome,

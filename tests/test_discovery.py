@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import logging
+from collections.abc import Callable
 from datetime import datetime
+from typing import Any
 
 import pytest
 
@@ -8,7 +11,7 @@ import scenario
 from fakes import START, CountingClient, FakeSource, MemoryStore, board, not_found, posting
 from job_ledger.boards import Adapter
 from job_ledger.discovery import PAUSE_AFTER, RunReport, run_discovery
-from job_ledger.models import BoardConfig, ErrorKind, FetchError, Outcome
+from job_ledger.models import BoardConfig, BoardRecord, ErrorKind, FetchError, Outcome
 
 
 def run(
@@ -18,6 +21,7 @@ def run(
     *,
     client: CountingClient | None = None,
     now: datetime = START,
+    on_record: Callable[[BoardRecord], None] | None = None,
 ) -> RunReport:
     return run_discovery(
         boards,
@@ -28,6 +32,7 @@ def run(
         code_version="test",
         request_cap=2 * len(boards) + 20,
         adapters=adapters,
+        on_record=on_record,
     )
 
 
@@ -65,21 +70,25 @@ def test_the_four_day_story_in_memory() -> None:
 def test_every_board_gets_exactly_one_outcome_every_run() -> None:
     store = MemoryStore()
     reports = scenario.run_days(store)
-    for report in reports:
-        assert len(report.records) == len(scenario.BOARDS)
+    # (checked, failed, skipped, not covered); on day 3 the main board fails.
+    expected = [(1, 1, 0, 1), (1, 1, 0, 1), (0, 2, 0, 1), (1, 1, 0, 1)]
+    for report, totals in zip(reports, expected, strict=True):
+        # Every listed board once, in list order: none dropped, none counted twice.
+        assert [record.board for record in report.records] == scenario.BOARDS
         assert (
-            report.boards_checked
-            + report.boards_failed
-            + report.boards_skipped
-            + report.boards_not_covered
-            == report.boards_listed
-        )
+            report.boards_checked,
+            report.boards_failed,
+            report.boards_skipped,
+            report.boards_not_covered,
+        ) == totals
     assert [record.outcome for record in reports[0].records] == [
         Outcome.OK,
         Outcome.NOT_FOUND,
         Outcome.UNSUPPORTED,
     ]
-    assert len(store.fetches) == len(scenario.BOARDS) * len(reports)
+    for run_id in store.runs:
+        stored = sorted(fetch["board_id"] for fetch in store.fetches if fetch["run_id"] == run_id)
+        assert stored == [1, 2, 3], "one stored result per board in every run"
 
 
 def test_a_failed_read_changes_nothing() -> None:
@@ -114,11 +123,13 @@ def test_an_unexpected_fault_is_contained_and_its_message_is_not_kept() -> None:
     source = FakeSource()
     boards = boards_on(source, 2)
     source.boards["co1"] = KeyError("https://boards.test/secret-startup")
-    report = run(boards, {"greenhouse": source.adapter()}, MemoryStore())
+    store = MemoryStore()
+    report = run(boards, {"greenhouse": source.adapter()}, store)
     first, second = report.records
     assert (first.outcome, first.error_kind) == (Outcome.ERROR, ErrorKind.INTERNAL)
     assert first.error_detail == "unexpected KeyError while reading the board"
     assert second.outcome is Outcome.OK
+    assert [fetch["record"] for fetch in store.fetches] == [first, second], "both are stored"
 
 
 def test_a_store_failure_stops_the_run() -> None:
@@ -129,6 +140,43 @@ def test_a_store_failure_stops_the_run() -> None:
     store.fail_on_record = lambda record: True
     with pytest.raises(RuntimeError):
         run(boards, {"greenhouse": source.adapter()}, store)
+    # The run is not left marked as running.
+    (stored,) = store.runs.values()
+    assert (stored["status"], stored["finished_at"], stored["requests_sent"]) == (
+        "failed",
+        START,
+        1,
+    )
+
+
+def test_the_store_failure_is_raised_even_when_the_run_cannot_be_closed() -> None:
+    class Gone(MemoryStore):
+        def finish_run(self, run_id: int, **values: Any) -> None:
+            raise ConnectionError("the connection is gone")
+
+    source = FakeSource()
+    store = Gone()
+    store.fail_on_record = lambda record: True
+    with pytest.raises(RuntimeError, match="the store failed"):
+        run(boards_on(source, 1), {"greenhouse": source.adapter()}, store)
+
+
+def test_a_failing_progress_callback_does_not_stop_the_run(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    source = FakeSource()
+    boards = boards_on(source, 3)
+    shown: list[BoardRecord] = []
+
+    def progress(record: BoardRecord) -> None:
+        shown.append(record)
+        raise BrokenPipeError("the console went away")
+
+    with caplog.at_level(logging.WARNING):
+        report = run(boards, {"greenhouse": source.adapter()}, MemoryStore(), on_record=progress)
+    assert [record.outcome for record in report.records] == [Outcome.OK] * 3
+    assert len(shown) == 1, "not called again once it has failed"
+    assert "progress output failed; the run continues without it" in caplog.text
 
 
 def test_an_empty_board_is_ok_empty() -> None:
@@ -187,6 +235,24 @@ def test_a_board_that_loses_most_of_its_postings_gets_a_warning() -> None:
     assert record.warnings == ("6 of 10 open postings are no longer listed",)
 
 
+def test_a_board_whose_postings_mostly_change_at_once_gets_a_warning() -> None:
+    # Real when a company rewrites a shared paragraph; otherwise a sign that
+    # the vendor changed its response.
+    item = board("greenhouse", "co1")
+    store = MemoryStore()
+    source = FakeSource(boards={"co1": [posting(item, str(n)) for n in range(10)]})
+    run([item], {"greenhouse": source.adapter()}, store)
+    rewritten = [posting(item, str(n), description_text="Rewritten.") for n in range(6)]
+    source.boards["co1"] = rewritten + [posting(item, str(n)) for n in range(6, 10)]
+    (record,) = run([item], {"greenhouse": source.adapter()}, store).records
+    assert record.postings_changed == 6
+    assert record.warnings == ("6 of 10 open postings changed at once",)
+    again = [posting(item, str(n), description_text="Again.") for n in range(4)]
+    source.boards["co1"] = again + source.boards["co1"][4:]
+    (fewer,) = run([item], {"greenhouse": source.adapter()}, store).records
+    assert (fewer.postings_changed, fewer.warnings) == (4, ())
+
+
 # --- Pausing a host -----------------------------------------------------------
 
 
@@ -205,9 +271,11 @@ def test_a_host_is_paused_after_three_failures_in_a_row(failure: FetchError) -> 
     boards = boards_on(source, 5)
     for item in boards[:PAUSE_AFTER]:
         source.boards[item.token] = failure
-    report = run(boards, {"greenhouse": source.adapter()}, MemoryStore())
+    store = MemoryStore()
+    report = run(boards, {"greenhouse": source.adapter()}, store)
     outcomes = [record.outcome for record in report.records]
     assert outcomes == [Outcome.ERROR] * 3 + [Outcome.SKIPPED] * 2
+    assert [fetch["record"].outcome for fetch in store.fetches] == outcomes, "skips are stored"
     skipped = report.records[-1]
     assert skipped.error_kind is ErrorKind.HOST_PAUSED
     assert skipped.requests_sent == 0

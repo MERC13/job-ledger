@@ -102,3 +102,29 @@ def test_mass_closure_needs_five_and_more_than_half(
     plan = plan_sync(stored(*((item, True) for item in items)), items[closed:], first_read=False)
     assert len(plan.closed) == closed
     assert plan.mass_closure is expected
+
+
+@pytest.mark.parametrize(
+    ("open_before", "changed", "expected"),
+    [
+        (10, 6, True),
+        (10, 5, False),  # five, but not more than half
+        (20, 5, False),
+        (8, 5, True),
+        (6, 4, False),
+        (3, 2, False),  # more than half, but fewer than five
+        (4, 4, False),
+        (100, 51, True),
+    ],
+)
+def test_mass_change_needs_five_and_more_than_half(
+    open_before: int, changed: int, expected: bool
+) -> None:
+    items = [posting(BOARD, str(n)) for n in range(open_before)]
+    rewritten = [
+        posting(BOARD, str(n), description_text="Rewritten.") if n < changed else item
+        for n, item in enumerate(items)
+    ]
+    plan = plan_sync(stored(*((item, True) for item in items)), rewritten, first_read=False)
+    assert len(plan.changed) == changed
+    assert plan.mass_change is expected

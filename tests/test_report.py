@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import scenario
 from fakes import CountingClient, FakeSource, MemoryStore, board, posting
 from job_ledger import report
+from job_ledger.boards import Adapter, FetchResult
 from job_ledger.discovery import RunReport, run_discovery
-from job_ledger.models import ErrorKind, FetchError
+from job_ledger.models import BoardConfig, ErrorKind, FetchError
 
 SECRETS = ("Example Co", "Missing Co", "Sample Co", "exampleco", "nosuchboard", "sampleco")
 
@@ -167,3 +169,61 @@ def test_progress_lines() -> None:
     assert report.board_line(unsupported, 3, 3) == (
         "[3/3] workday #3: unsupported, this system is not read yet"
     )
+
+
+def test_a_system_name_outside_the_public_list_is_shown_as_other() -> None:
+    # For a company with its own careers site, the natural "ats" value is the
+    # company's own name.
+    item = board("secretstartup", "jobs", company="Secret Startup", index=1)
+    result = run_discovery(
+        [item],
+        client=CountingClient(),
+        store=None,
+        now=lambda: scenario.START,
+        triggered_by="test",
+        code_version="test",
+        request_cap=22,
+        adapters={},
+    )
+    hidden = report.to_dict(result)
+    assert hidden["board_results"][0]["board"] == "other #1"
+    assert hidden["board_results"][0]["ats"] == "other"
+    assert hidden["not_covered"] == ["other #1"]
+    everything = (
+        json.dumps(hidden)
+        + report.to_markdown(result)
+        + report.to_text(result)
+        + report.board_line(result.records[0], 1, 1)
+    )
+    assert "secret" not in everything.lower()
+    shown = report.to_dict(result, show_names=True)
+    assert shown["board_results"][0]["ats"] == "secretstartup"
+    assert shown["not_covered"] == ["Secret Startup (secretstartup:jobs)"]
+
+
+def test_the_vendors_name_for_a_company_is_shown_only_with_names() -> None:
+    item = board("greenhouse", "co1")
+
+    def fetch(client: Any, of: BoardConfig) -> FetchResult:
+        return FetchResult(postings=(posting(of, "1"),), company_name="Vendor Named Co")
+
+    result = run_discovery(
+        [item],
+        client=CountingClient(),
+        store=None,
+        now=lambda: scenario.START,
+        triggered_by="test",
+        code_version="test",
+        request_cap=22,
+        adapters={"greenhouse": Adapter("greenhouse", lambda of: "boards.test", fetch)},
+    )
+    hidden = (
+        json.dumps(report.to_dict(result))
+        + report.to_markdown(result)
+        + report.to_text(result)
+        + report.board_line(result.records[0], 1, 1)
+    )
+    assert "Vendor Named" not in hidden
+    shown = report.to_dict(result, show_names=True)
+    assert shown["board_results"][0]["vendor_company_name"] == "Vendor Named Co"
+    assert "Vendor Named Co" in report.board_line(result.records[0], 1, 1, show_names=True)

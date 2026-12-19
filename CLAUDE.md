@@ -30,9 +30,9 @@ These come from the project brief and the owner's later instructions.
 
 ## Commands
 
-Run these from the repository root in Git Bash. Each was run and its output checked on 2026-12-17.
+Run these from the repository root in Git Bash. Each was run and its output checked on 2026-12-18.
 
-- Install: `.venv/Scripts/python.exe -m pip install -c constraints.txt -e ".[dev]"`
+- Install: `.venv/Scripts/python.exe -m pip install -c constraints.txt --build-constraint build-constraints.txt -e ".[dev]"`
 - Tests: `.venv/Scripts/python.exe -m pytest`. Tests marked `postgres` are skipped unless `TEST_DATABASE_URL` names a database ending in `_test`. CI runs them against a PostgreSQL service and fails if they are skipped.
 - Lint and format: `.venv/Scripts/python.exe -m ruff check .` and `.venv/Scripts/python.exe -m ruff format .`
 - Workflow check: `.venv/Scripts/actionlint.exe`

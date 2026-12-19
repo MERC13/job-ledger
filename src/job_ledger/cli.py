@@ -3,20 +3,23 @@
 Settings come from environment variables. This program does not read ``.env``.
 
 Exit codes: 0 success; 1 the run finished but read no board, or too many
-boards could not be read; 2 a usage or configuration error; 3 a database
-error.
+boards could not be read; 2 a usage or configuration error, including an
+output file that cannot be written; 3 a database error; 4 an unexpected
+error in this program.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import psycopg
 
@@ -26,10 +29,33 @@ from job_ledger.discovery import run_discovery
 from job_ledger.http import DEFAULT_USER_AGENT, Limits, PoliteClient, request_cap_for
 from job_ledger.migrate import MigrationError, migrate, pending_migrations
 from job_ledger.models import BoardRecord
-from job_ledger.store import PgStore, RunInProgress, connect
+from job_ledger.store import PgStore, RunLockError, connect
 
-EXIT_OK, EXIT_RUN_FAILED, EXIT_USAGE, EXIT_DATABASE = 0, 1, 2, 3
+EXIT_OK, EXIT_RUN_FAILED, EXIT_USAGE, EXIT_DATABASE, EXIT_INTERNAL = 0, 1, 2, 3, 4
 MAX_USER_AGENT_LENGTH = 200
+
+log = logging.getLogger(__name__)
+
+# Short causes for database errors whose full messages name the host, the
+# user or the database. Matched against the message in lower case.
+_CONNECTION_CAUSES = (
+    ("password authentication failed", "the database refused the user name or password"),
+    ("no pg_hba.conf entry", "the database refused connections from this address or user"),
+    ("does not exist", "the database or its user does not exist"),
+    ("could not translate host name", "the database host name could not be found"),
+    ("connection refused", "the database server refused the connection"),
+    ("timeout expired", "the connection to the database timed out"),
+    ("timed out", "the connection to the database timed out"),
+    ("ssl error", "the encrypted connection to the database failed"),
+    ("does not support ssl", "the database server does not offer an encrypted connection"),
+    ("server closed the connection", "the database server closed the connection"),
+)
+_SQLSTATE_CAUSES = {
+    "28P01": "the database refused the user name or password",
+    "28000": "the database refused the user name or password",
+    "3D000": "the database does not exist",
+    "42501": "the database user lacks a privilege this needs",
+}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -75,14 +101,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     discover.add_argument("--verbose", action="store_true", help="log details of unexpected errors")
 
-    commands.add_parser("migrate", help="apply database migrations that are not applied yet")
+    migrate_command = commands.add_parser(
+        "migrate", help="apply database migrations that are not applied yet"
+    )
+    migrate_command.add_argument(
+        "--verbose", action="store_true", help="log details of unexpected errors"
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    # A company name the console cannot show must not stop a run that
+    # already happened from printing its report.
+    _tolerate_unprintable(sys.stdout)
     args = build_parser().parse_args(argv)
     logging.basicConfig(
-        level=logging.DEBUG if getattr(args, "verbose", False) else logging.INFO,
+        level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(message)s",
         stream=sys.stderr,
     )
@@ -96,19 +130,40 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ConfigError as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_USAGE
-    except RunInProgress as error:
-        print(f"error: {error}", file=sys.stderr)
-        return EXIT_DATABASE
-    except MigrationError as error:
+    except (RunLockError, MigrationError) as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_DATABASE
     except psycopg.Error as error:
-        # The full message can name the database host and user, so it is
-        # shown only on request.
-        code = f" (SQLSTATE {error.sqlstate})" if error.sqlstate else ""
-        print(f"error: database failure: {type(error).__name__}{code}", file=sys.stderr)
-        logging.getLogger(__name__).debug("database error", exc_info=True)
+        # The full message can name the database host, user and database, so
+        # it is shown only on request.
+        print(f"error: database failure: {database_failure(error)}", file=sys.stderr)
+        log.debug("database error", exc_info=True)
         return EXIT_DATABASE
+    except Exception as error:
+        print(
+            f"error: unexpected {type(error).__name__}; run again with --verbose for details",
+            file=sys.stderr,
+        )
+        log.debug("unexpected error", exc_info=True)
+        return EXIT_INTERNAL
+
+
+def database_failure(error: psycopg.Error) -> str:
+    """Describe a database error without the host, user or database name."""
+    sqlstate = error.sqlstate or ""
+    cause = _SQLSTATE_CAUSES.get(sqlstate)
+    if cause is None and isinstance(error, psycopg.OperationalError) and not sqlstate:
+        message = str(error).lower()
+        cause = next((text for needle, text in _CONNECTION_CAUSES if needle in message), None)
+    detail = type(error).__name__ + (f", SQLSTATE {sqlstate}" if sqlstate else "")
+    return f"{cause} ({detail})" if cause else detail
+
+
+def _tolerate_unprintable(stream: Any) -> None:
+    reconfigure = getattr(stream, "reconfigure", None)
+    if reconfigure is not None:
+        with contextlib.suppress(ValueError, OSError):
+            reconfigure(errors="backslashreplace")
 
 
 def _database_url() -> str:
@@ -137,6 +192,31 @@ def _code_version() -> str:
     return f"{__version__}+{commit}" if commit else __version__
 
 
+def _check_output(path_text: str | None, option: str) -> None:
+    """Refuse an output file that cannot be written, before any request is sent."""
+    if not path_text:
+        return
+    path = Path(path_text)
+    if path.is_dir():
+        raise ConfigError(f"{option} names a folder, not a file")
+    if not path.parent.is_dir():
+        raise ConfigError(f"{option}: the folder for this file does not exist")
+    if not os.access(path if path.exists() else path.parent, os.W_OK):
+        raise ConfigError(f"{option}: this file cannot be written")
+
+
+def _write_output(write: Callable[[], object], what: str) -> bool:
+    try:
+        write()
+    except OSError as error:
+        print(
+            f"error: could not write the {what}: {error.strerror or 'unknown cause'}",
+            file=sys.stderr,
+        )
+        return False
+    return True
+
+
 def _migrate() -> int:
     with connect(_database_url()) as conn:
         applied = migrate(conn)
@@ -153,6 +233,8 @@ def _discover(args: argparse.Namespace) -> int:
         raise ConfigError("--max-unread-share must be between 0 and 1")
     boards = load_boards(args.companies)
     user_agent = _user_agent()
+    _check_output(args.report_json, "--report-json")
+    _check_output(args.summary_file, "--summary-file")
     request_cap = request_cap_for(len(boards))
     total = len(boards)
     position = 0
@@ -176,14 +258,23 @@ def _discover(args: argparse.Namespace) -> int:
                 on_record=progress,
             )
         sys.stdout.write(report.to_text(result, show_names=args.show_names))
+        written = True
         if args.report_json:
-            Path(args.report_json).write_text(
-                json.dumps(report.to_dict(result, show_names=args.show_names), indent=2) + "\n",
-                encoding="utf-8",
+            data = json.dumps(report.to_dict(result, show_names=args.show_names), indent=2)
+            written &= _write_output(
+                lambda: Path(args.report_json).write_text(data + "\n", encoding="utf-8"),
+                "JSON report",
             )
         if args.summary_file:
-            with open(args.summary_file, "a", encoding="utf-8") as handle:
-                handle.write(report.to_markdown(result, show_names=args.show_names))
+            markdown = report.to_markdown(result, show_names=args.show_names)
+
+            def append_summary() -> None:
+                with open(args.summary_file, "a", encoding="utf-8") as handle:
+                    handle.write(markdown)
+
+            written &= _write_output(append_summary, "summary file")
+        if not written:
+            return EXIT_USAGE
         return EXIT_OK if result.succeeded(args.max_unread_share) else EXIT_RUN_FAILED
 
     if args.dry_run:
@@ -193,6 +284,6 @@ def _discover(args: argparse.Namespace) -> int:
         if waiting:
             raise MigrationError(
                 f"the database is {len(waiting)} migration(s) behind the code: "
-                "run `python -m job_ledger migrate` first"
+                "run the migrate command first"
             )
         return run(PgStore(conn))

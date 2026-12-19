@@ -22,6 +22,9 @@ def connections(monkeypatch: pytest.MonkeyPatch) -> list[tuple[dict[str, Any], d
         return object()
 
     monkeypatch.setattr(psycopg, "connect", fake_connect)
+    # libpq reads these too; the tests set them where they need them.
+    for name in ("PGHOST", "PGHOSTADDR", "PGSSLMODE"):
+        monkeypatch.delenv(name, raising=False)
     return made
 
 
@@ -47,9 +50,64 @@ def test_a_local_database_is_left_alone(url: str, connections: list[Any]) -> Non
     assert "sslmode" not in connections[0][0]
 
 
-def test_a_stricter_tls_setting_is_kept(connections: list[Any]) -> None:
+def test_a_stricter_tls_setting_is_kept(
+    connections: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
     store.connect("postgresql://owner:pw@db.example.net/ledger?sslmode=verify-full")
     assert connections[0][0]["sslmode"] == "verify-full"
+    # Set in the environment, it is libpq's to apply: an explicit "require"
+    # would override it.
+    monkeypatch.setenv("PGSSLMODE", "verify-full")
+    store.connect("postgresql://owner:pw@db.example.net/ledger")
+    assert "sslmode" not in connections[1][0]
+
+
+@pytest.mark.parametrize(
+    ("url", "environment"),
+    [
+        ("dbname=ledger", {"PGHOST": "db.example.net"}),
+        ("dbname=ledger", {"PGHOSTADDR": "192.0.2.10"}),
+        ("postgresql:///ledger?hostaddr=192.0.2.10", {}),
+        ("postgresql://owner:pw@localhost,db.example.net/ledger", {}),
+    ],
+)
+def test_a_remote_host_from_anywhere_libpq_looks_needs_tls(
+    url: str,
+    environment: dict[str, str],
+    connections: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    store.connect(url)
+    assert connections[0][0]["sslmode"] == "require"
+
+
+def test_local_names_are_matched_whatever_their_case(connections: list[Any]) -> None:
+    store.connect("postgresql://postgres:postgres@LocalHost/job_ledger_test")
+    assert "sslmode" not in connections[0][0]
+
+
+@pytest.mark.parametrize(
+    ("url", "message"),
+    [
+        ("postgresql://owner:hunt@er2@db.example.net/ledger", "write any '@' in the password"),
+        ("postgresql://owner:hunter2/x@db.example.net/ledger", "a port that is not a number"),
+        ("postgresql://owner:hunter2@db.example.net/ledger?sslmode=%zz", "not a valid"),
+        ("host=db.example.net password='hunter2", "not a valid"),
+    ],
+)
+def test_a_broken_address_is_refused_without_repeating_it(
+    url: str, message: str, connections: list[Any]
+) -> None:
+    with pytest.raises(store.DatabaseUrlError, match=message) as caught:
+        store.connect(url)
+    for part in ("hunt", "er2", "db.example", "owner"):
+        assert part not in str(caught.value)
+    # No chained parser error, whose message would quote the address, is shown.
+    error = caught.value
+    assert error.__cause__ is None and (error.__context__ is None or error.__suppress_context__)
+    assert connections == []
 
 
 def test_prepared_statements_are_off_for_poolers(connections: list[Any]) -> None:

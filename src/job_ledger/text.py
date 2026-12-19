@@ -25,6 +25,9 @@ _RAW_TAG = re.compile(r"<[A-Za-z/!]")
 _SPACES = re.compile(r"[ \t\f\v\u00a0\u200b]+")
 _BLANK_LINES = re.compile(r"\n{3,}")
 _WHITESPACE = re.compile(r"\s+")
+# Half of a character that needs two UTF-16 units. JSON can carry one alone
+# ("\ud83d"), and it cannot be encoded, stored or fingerprinted.
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 
 
 class _TextExtractor(HTMLParser):
@@ -54,12 +57,19 @@ class _TextExtractor(HTMLParser):
             self.parts.append(data)
 
 
-def clean_text(text: str) -> str:
-    """Normalize line endings and spacing without changing the words.
+def _scrub(text: str) -> str:
+    """Remove what no column or fingerprint can hold.
 
-    NUL characters are removed: PostgreSQL text columns cannot hold them.
+    NUL characters are removed: PostgreSQL text columns cannot hold them. A
+    lone surrogate becomes U+FFFD, the replacement character.
     """
-    text = unicodedata.normalize("NFC", text.replace("\x00", ""))
+    text = _LONE_SURROGATE.sub("\ufffd", text.replace("\x00", ""))
+    return unicodedata.normalize("NFC", text)
+
+
+def clean_text(text: str) -> str:
+    """Normalize line endings and spacing without changing the words."""
+    text = _scrub(text)
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     lines = [_SPACES.sub(" ", line).strip() for line in text.split("\n")]
     return _BLANK_LINES.sub("\n\n", "\n".join(lines)).strip()
@@ -88,7 +98,7 @@ def escaped_html_to_text(content: str) -> str:
 
 def squash(text: str) -> str:
     """Collapse every run of whitespace to one space, for comparing content."""
-    return _WHITESPACE.sub(" ", unicodedata.normalize("NFC", text.replace("\x00", ""))).strip()
+    return _WHITESPACE.sub(" ", _scrub(text)).strip()
 
 
 def content_hash(

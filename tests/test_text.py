@@ -52,6 +52,46 @@ def test_nul_characters_are_removed() -> None:
     assert squash("a\x00 b") == "a b"
 
 
+def test_a_lone_surrogate_becomes_the_replacement_character() -> None:
+    # JSON can carry half of a character ("\ud83d"); it cannot be encoded or stored.
+    assert clean_text("a\ud83db") == "a\ufffdb"
+    assert squash("a \udc00 b") == "a \ufffd b"
+    assert html_to_text("<p>a\ud83d</p>") == "a\ufffd"
+    assert content_hash(
+        title="a\ud83d",
+        location=None,
+        locations=(),
+        workplace_type=None,
+        employment_type=None,
+        description_text="",
+    ).startswith(f"{HASH_VERSION}:")
+
+
+def test_fingerprints_are_fixed_for_this_hash_version() -> None:
+    # Stored fingerprints are compared with new ones on every read. If one of
+    # these values changes, every posting would read as changed: raise
+    # HASH_VERSION instead, and update the values here.
+    assert HASH_VERSION == 1
+    of = board()
+    assert posting(of).content_hash == (
+        "1:c0d9f23cb9411875399db8a996d034d29afcafcea3f859a5bd8f9982ac8c7843"
+    )
+    assert posting(of).meta_hash == (
+        "9ebca4f0ea192dc3a82489d1b2ef4498ada0713f5da5ed105ff078e2afe3f2f8"
+    )
+    assert (
+        content_hash(
+            title="Ingeni\u00f8r \u00e9",
+            location=None,
+            locations=(),
+            workplace_type=None,
+            employment_type=None,
+            description_text="Caf\u00e9 \u4f8b",
+        )
+        == "1:d997f77a7a48cdb8db000d0dfb9c8415b223a3bfe2f3d27f5b6379c1a8a8fc3d"
+    )
+
+
 def test_fingerprint_ignores_whitespace_differences() -> None:
     parts = {
         "title": "Engineer",

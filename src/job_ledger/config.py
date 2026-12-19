@@ -1,11 +1,13 @@
 """Reading the company list: a TOML file of ``[[board]]`` entries.
 
-Error messages name an entry by its position, never by company or token,
-because the real list is private and these messages reach logs.
+Error messages name an entry by its position, never by company, token or any
+other text from the list, because the real list is private and these
+messages reach logs.
 """
 
 from __future__ import annotations
 
+import codecs
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -19,28 +21,35 @@ _TOKEN_PUNCTUATION = frozenset(" _.-")
 
 
 class ConfigError(Exception):
-    """The company list cannot be used as written."""
+    """The company list or a setting cannot be used as written."""
 
 
 def load_boards(path: str | Path) -> list[BoardConfig]:
     """Return the enabled boards of a company list, in file order."""
     try:
         with open(path, "rb") as handle:
-            data = tomllib.load(handle)
+            raw = handle.read()
     except FileNotFoundError:
         raise ConfigError("the company list file does not exist") from None
     except OSError:
         raise ConfigError("the company list file could not be read") from None
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+    if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        raise ConfigError("the company list is saved as UTF-16: save it as UTF-8")
+    # Windows editors and PowerShell often start a UTF-8 file with a byte-order mark.
+    raw = raw.removeprefix(codecs.BOM_UTF8)
+    try:
+        data = tomllib.loads(raw.decode("utf-8"))
+    except UnicodeDecodeError:
+        raise ConfigError("the company list is not UTF-8 text") from None
+    except tomllib.TOMLDecodeError:
         raise ConfigError("the company list is not valid TOML") from None
     return parse_boards(data)
 
 
 def parse_boards(data: dict[str, Any]) -> list[BoardConfig]:
     """Validate parsed TOML and return its enabled boards."""
-    unknown_tables = sorted(set(data) - {"board"})
-    if unknown_tables:
-        raise ConfigError(f"unknown top-level key: {unknown_tables[0]!r} (expected [[board]])")
+    if set(data) - {"board"}:
+        raise ConfigError("the company list has a top-level key other than [[board]]")
     entries = data.get("board", [])
     if not isinstance(entries, list):
         raise ConfigError("boards must be written as [[board]] entries")
@@ -63,9 +72,10 @@ def _parse_entry(entry: Any, index: int) -> tuple[BoardConfig, bool]:
     where = f"board entry {index}"
     if not isinstance(entry, dict):
         raise ConfigError(f"{where}: not a table")
-    unknown = sorted(set(entry) - KNOWN_KEYS)
+    unknown = set(entry) - KNOWN_KEYS
     if unknown:
-        raise ConfigError(f"{where}: unknown key {unknown[0]!r}")
+        allowed = ", ".join(sorted(KNOWN_KEYS))
+        raise ConfigError(f"{where}: {len(unknown)} unknown key(s); the keys are {allowed}")
     company = _text(entry, "company", where)
     ats = _text(entry, "ats", where).lower()
     if not all(ch.isascii() and (ch.isalnum() or ch in "_-") for ch in ats):

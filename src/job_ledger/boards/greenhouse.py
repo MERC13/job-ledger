@@ -14,8 +14,11 @@ from job_ledger.boards.common import (
     JsonClient,
     as_dict,
     as_list,
+    dict_or_none,
     external_id,
+    extra,
     invalid,
+    list_or_empty,
     optional_id,
     parse_iso,
     path_part,
@@ -46,38 +49,53 @@ def fetch(client: JsonClient, board: BoardConfig) -> FetchResult:
             ErrorKind.INCOMPLETE, f"received {len(jobs)} of {total} postings", http_status=200
         )
     postings = tuple(_posting(board, as_dict(job, "a job")) for job in jobs)
-    company = next((text_or_none(job.get("company_name")) for job in jobs), None)
+    company = next(
+        (text_or_none(job.get("company_name"), "a job's company name") for job in jobs), None
+    )
     return FetchResult(postings=postings, company_name=company)
 
 
 def _posting(board: BoardConfig, job: dict[str, Any]) -> Posting:
-    location_field = job.get("location")
+    location_field = dict_or_none(job.get("location"), "a job's location")
     location = (
-        text_or_none(location_field.get("name")) if isinstance(location_field, dict) else None
+        text_or_none(location_field.get("name"), "a job's location name")
+        if location_field is not None
+        else None
     )
     # The location is free text and may hold several places separated by ";".
-    places = unique([text_or_none(part) for part in (location or "").split(";")])
-    departments = job.get("departments")
+    places = unique([part.strip() for part in (location or "").split(";")])
+    departments = [
+        as_dict(entry, "a job's department")
+        for entry in list_or_empty(job.get("departments"), "a job's departments")
+    ]
     department = next(
         (
             name
-            for entry in (departments if isinstance(departments, list) else [])
-            if isinstance(entry, dict) and (name := text_or_none(entry.get("name")))
+            for entry in departments
+            if (name := text_or_none(entry.get("name"), "a department's name"))
         ),
         None,
     )
-    content = job.get("content")
+    # The request asks for content, so every job has it. A job without it
+    # means the response has changed, and reading it as an empty description
+    # would wipe every stored one.
+    if "content" not in job:
+        raise invalid("a job has no content field")
+    content = text_or_none(job.get("content"), "a job's content")
     return make_posting(
         board,
         external_id=external_id(job.get("id")),
         title=required_text(job.get("title"), "title"),
-        url=text_or_none(job.get("absolute_url")),
+        url=text_or_none(job.get("absolute_url"), "a job's link"),
         location=location,
         locations=places,
         department=department,
-        description_text=escaped_html_to_text(content) if isinstance(content, str) else "",
+        description_text=escaped_html_to_text(job["content"]) if content else "",
         # Copies of one job posted several times share this ID.
         group_key=optional_id(job.get("internal_job_id")),
         # "first_published" is the vendor's own date and is present but undocumented.
-        vendor_date=parse_iso(job.get("first_published")) or parse_iso(job.get("updated_at")),
+        vendor_date=parse_iso(
+            extra(job.get("first_published"), str), "a job's first publication date"
+        )
+        or parse_iso(job.get("updated_at"), "a job's update date"),
     )

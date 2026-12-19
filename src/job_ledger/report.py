@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from job_ledger.discovery import RunReport
-from job_ledger.models import BoardRecord, Outcome
+from job_ledger.models import BoardRecord, Outcome, public_system
 
 NOT_COMPUTED = "not computed"
 
@@ -44,7 +44,7 @@ def to_dict(report: RunReport, *, show_names: bool = False) -> dict[str, Any]:
     for record in report.records:
         row: dict[str, Any] = {
             "board": board_label(record, show_names),
-            "ats": record.board.ats,
+            "ats": record.board.ats if show_names else public_system(record.board.ats),
             "outcome": record.outcome.value,
             "requests": record.requests_sent,
             "first_read": record.first_read,

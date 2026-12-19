@@ -225,6 +225,32 @@ __marimo__/
 # job-ledger: private inputs (resume, preferences). Never commit.
 profile/
 
-# job-ledger: other env files may hold secrets too. The example file is safe to commit.
+# job-ledger: a real company list kept beside the example is private too.
+/config/*.toml
+!/config/companies.example.toml
+
+# job-ledger: run output (the JSON report and the Markdown summary), which can
+# name boards.
+discovery-report*
+
+# job-ledger: documents such as a resume or a spreadsheet export belong in
+# profile/, never in the repository.
+*.pdf
+*.doc
+*.docx
+*.odt
+*.rtf
+*.pages
+*.csv
+*.tsv
+*.xls
+*.xlsx
+*.ods
+*.numbers
+
+# job-ledger: env files under any name may hold secrets. The example file is
+# safe to commit. Keep these lines last, so nothing below re-ignores it.
 .env.*
+*.env
+*.env.*
 !.env.example

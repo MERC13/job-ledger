@@ -3,7 +3,9 @@
 It sends GET requests only, over HTTPS only, and only to the hosts in
 ``ALLOWED_HOSTS``. It spaces requests to one host, retries a small set of
 failures with growing waits, honours ``Retry-After``, caps the requests of a
-run and the size of a response, and never follows a redirect.
+run and the size of a response, and never follows a redirect. It ignores
+proxy and certificate settings in the environment, so its connections go
+straight to those hosts.
 
 There is no way to send a POST with it: an application can only be submitted
 by the owner, by hand.
@@ -12,6 +14,7 @@ by the owner, by hand.
 from __future__ import annotations
 
 import json
+import math
 import random
 import time
 from collections import Counter
@@ -38,8 +41,7 @@ ALLOWED_HOSTS = frozenset(
 # Generic on purpose: no name, address or project identifier is sent to other
 # companies' servers. JOB_LEDGER_USER_AGENT replaces it (SPEC.md, assumption A7).
 DEFAULT_USER_AGENT = (
-    f"job-board-reader/{__version__} "
-    "(personal job search; reads public job-board APIs about once a day)"
+    f"job-board-reader/{__version__} (personal job search; reads public job-board APIs)"
 )
 
 RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
@@ -126,6 +128,10 @@ class PoliteClient:
         # reaches for another method of the httpx client.
         self._client = httpx.Client(
             transport=transport,
+            # Proxy settings, .netrc credentials and certificate overrides in
+            # the environment would change where requests go, what they
+            # carry and which certificates are trusted.
+            trust_env=False,
             follow_redirects=False,
             timeout=httpx.Timeout(
                 self.limits.read_timeout_s, connect=self.limits.connect_timeout_s
@@ -237,6 +243,19 @@ class PoliteClient:
         declared = response.headers.get("content-length", "")
         if declared.isdigit() and int(declared) > cap:
             raise too_large
+        codings = [
+            coding.strip().lower()
+            for coding in response.headers.get("content-encoding", "").split(",")
+            if coding.strip().lower() not in ("", "identity")
+        ]
+        if len(codings) > 1:
+            # Each layer multiplies what one chunk inflates to before the size
+            # cap is checked, so only one is accepted.
+            raise FetchError(
+                ErrorKind.INVALID_RESPONSE,
+                "the response is compressed more than once",
+                response.status_code,
+            )
         chunks: list[bytes] = []
         size = 0
         for chunk in response.iter_bytes():
@@ -265,10 +284,14 @@ class PoliteClient:
                 # Honour the request for the whole host: nothing more is sent
                 # to it in this run.
                 self._paused.add(host)
+                wait = (
+                    f"a wait of {round(retry_after)} seconds"
+                    if math.isfinite(retry_after)
+                    else "a wait it did not state clearly"
+                )
                 raise FetchError(
                     kind,
-                    f"HTTP {status}; the server asked for a wait of {round(retry_after)} seconds, "
-                    "so the board is left for the next run",
+                    f"HTTP {status}; the server asked for {wait}, so the board is left for the next run",
                     status,
                 )
             raise _Retry(
@@ -287,16 +310,22 @@ class PoliteClient:
         raise FetchError(ErrorKind.HTTP_ERROR, f"unexpected HTTP status {status}", status)
 
     def _retry_after(self, headers: httpx.Headers) -> float | None:
-        """Return the wait a ``Retry-After`` header asks for, in seconds."""
+        """Return the wait a ``Retry-After`` header asks for, in seconds.
+
+        A header that is present but cannot be read counts as a wait too long
+        for this run: the cautious reading of a server that asked for one.
+        """
         value = headers.get("retry-after", "").strip()
         if not value:
             return None
-        if value.isdigit():
-            return float(value)
-        try:
-            when = parsedate_to_datetime(value)
-        except (TypeError, ValueError):
-            return None
-        if when.tzinfo is None:
-            when = when.replace(tzinfo=UTC)
-        return max(0.0, (when - self._now()).total_seconds())
+        if value.isascii() and value.replace(".", "", 1).isdigit():
+            seconds = float(value)
+        else:
+            try:
+                when = parsedate_to_datetime(value)
+                if when.tzinfo is None:
+                    when = when.replace(tzinfo=UTC)
+                seconds = (when - self._now()).total_seconds()
+            except (TypeError, ValueError, OverflowError, IndexError):
+                return math.inf
+        return max(0.0, seconds) if math.isfinite(seconds) else math.inf

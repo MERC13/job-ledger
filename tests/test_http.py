@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+import gzip
+from collections.abc import Callable, Iterator
 from datetime import timedelta
 from email.utils import format_datetime
 
@@ -18,7 +19,11 @@ Handler = Callable[[httpx.Request], httpx.Response]
 
 
 def make_client(
-    handler: Handler, *, limits: Limits | None = None, time: FakeTime | None = None
+    handler: Handler,
+    *,
+    limits: Limits | None = None,
+    time: FakeTime | None = None,
+    jitter: float = 0.0,
 ) -> tuple[PoliteClient, FakeTime, list[httpx.Request]]:
     """A client whose transport is ``handler`` and whose clock never really waits."""
     time = time or FakeTime()
@@ -34,7 +39,7 @@ def make_client(
         clock=time.clock,
         sleep=time.sleep,
         now=time.now,
-        rng=lambda: 0.0,
+        rng=lambda: jitter,
     )
     return client, time, seen
 
@@ -116,6 +121,60 @@ def test_requests_to_one_host_are_spaced() -> None:
     assert time.sleeps == [2.0], "another host does not have to wait"
 
 
+@pytest.mark.parametrize(
+    "first",
+    [
+        httpx.Response(404),
+        httpx.Response(403),
+        httpx.Response(200, content=b"not json"),
+        httpx.Response(302, headers={"location": "https://elsewhere.example.net/"}),
+    ],
+)
+def test_the_spacing_holds_after_a_failure_and_across_addresses(first: httpx.Response) -> None:
+    client, time, seen = make_client(answers(first, httpx.Response(200, json=[])))
+    with pytest.raises(FetchError):
+        client.get_json(URL)
+    client.get_json(URL.replace("exampleco", "otherco"))
+    assert (len(seen), time.sleeps) == (2, [2.0])
+
+
+def test_the_spacing_holds_after_a_network_failure() -> None:
+    client, time, _ = make_client(
+        answers(httpx.ConnectError("refused"), httpx.Response(200, json=[]))
+    )
+    client.get_json(URL)
+    client.get_json(URL.replace("exampleco", "otherco"))
+    assert time.sleeps == [2.0, 2.0], "the wait before the retry, then the usual spacing"
+
+
+def test_the_default_limits_are_the_documented_ones() -> None:
+    # SPEC.md, section 2.1 (Politeness), states the spacing, the attempts, the
+    # Retry-After limit, the per-host cap, the size and the total time: change
+    # both together. The others are this code's own: the backoff ceiling, the
+    # timeouts, and max_requests, which every run replaces with its own cap.
+    assert Limits() == Limits(
+        min_interval_s=2.0,
+        max_attempts=3,
+        backoff_base_s=2.0,
+        backoff_cap_s=60.0,
+        max_retry_after_s=60.0,
+        max_requests=60,
+        max_requests_per_host=200,
+        max_response_bytes=32 * 1024 * 1024,
+        connect_timeout_s=10.0,
+        read_timeout_s=30.0,
+        total_timeout_s=120.0,
+    )
+
+
+def test_settings_in_the_environment_are_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A proxy, .netrc credentials or another certificate store would change
+    # where requests go and what they carry.
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.net:3128")
+    with PoliteClient() as client:
+        assert client._client.trust_env is False
+
+
 def test_no_wait_when_enough_time_has_passed() -> None:
     client, time, _ = make_client(answers(httpx.Response(200, json=[])))
     client.get_json(URL)
@@ -132,6 +191,13 @@ def test_retries_a_server_error_with_growing_waits() -> None:
     assert len(seen) == 3
     assert time.sleeps == [2.0, 4.0]
     assert client.requests_sent == 3
+
+
+def test_waits_between_attempts_stay_within_their_ranges() -> None:
+    # The longest waits the jitter allows: 2-4 s, then 4-8 s.
+    client, time, seen = make_client(answers(httpx.Response(503)), jitter=1.0)
+    assert error_of(client).kind is ErrorKind.HTTP_ERROR
+    assert (len(seen), time.sleeps) == (3, [4.0, 8.0])
 
 
 @pytest.mark.parametrize(
@@ -210,6 +276,38 @@ def test_a_long_retry_after_leaves_the_whole_host_for_the_next_run() -> None:
     assert len(seen) == 1, "nothing more is sent to that host, however long the run lasts"
     assert client.get_json(OTHER_HOST_URL) == []
     assert time.sleeps == []
+
+
+def test_retry_after_may_hold_a_fraction() -> None:
+    client, time, _ = make_client(
+        answers(httpx.Response(429, headers={"retry-after": "7.5"}), httpx.Response(200, json=[]))
+    )
+    assert client.get_json(URL) == []
+    assert time.sleeps == [7.5]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        b"soon",
+        b"-5",
+        b"inf",
+        b"1" * 400,
+        b"Fri, 31 Dec 99999 23:59:59 GMT",
+        # A digit, but not an ASCII one.
+        "\u0663".encode(),
+    ],
+)
+def test_a_retry_after_that_cannot_be_read_leaves_the_host_alone(value: bytes) -> None:
+    # The cautious reading: the server asked for a wait, and this run cannot
+    # tell how long.
+    limited = httpx.Response(429, headers=[(b"retry-after", value)])
+    client, time, seen = make_client(answers(limited, httpx.Response(200, json=[])))
+    first = error_of(client)
+    assert first.kind is ErrorKind.RATE_LIMITED
+    assert "a wait it did not state clearly" in first.detail
+    assert error_of(client).kind is ErrorKind.HOST_PAUSED
+    assert (len(seen), time.sleeps) == (1, [])
 
 
 def test_the_longest_wait_honoured_within_a_run_is_one_minute() -> None:
@@ -297,6 +395,44 @@ def test_a_body_over_the_limit_is_refused_while_reading() -> None:
     big = httpx.Response(200, content=chunks())
     client, _, _ = make_client(answers(big), limits=Limits(max_response_bytes=100))
     assert error_of(client).kind is ErrorKind.TOO_LARGE
+
+
+def test_a_body_that_takes_too_long_is_a_timeout() -> None:
+    time = FakeTime()
+
+    def slow(request: httpx.Request) -> httpx.Response:
+        def chunks() -> Iterator[bytes]:
+            for _ in range(3):
+                time.advance(50)
+                yield b" "
+
+        return httpx.Response(200, content=chunks())
+
+    client, _, seen = make_client(slow, time=time)
+    assert error_of(client).kind is ErrorKind.TIMEOUT
+    assert len(seen) == 3, "a timeout is tried again"
+
+
+def test_a_response_compressed_once_is_read() -> None:
+    body = gzip.compress(b'{"jobs": []}')
+    compressed = httpx.Response(200, headers={"content-encoding": "gzip"}, content=body)
+    client, _, _ = make_client(answers(compressed))
+    assert client.get_json(URL) == {"jobs": []}
+
+
+@pytest.mark.parametrize("coding", ["gzip, gzip", "gzip, deflate", "deflate,gzip"])
+def test_a_response_compressed_more_than_once_is_refused(coding: str) -> None:
+    # Each layer multiplies how much one chunk can inflate to. A streamed body,
+    # because httpx decodes one given as bytes while building the response.
+    body = gzip.compress(gzip.compress(b"[]"))
+    layered = httpx.Response(200, headers={"content-encoding": coding}, content=iter([body]))
+    client, _, seen = make_client(answers(layered))
+    error = error_of(client)
+    assert (error.kind, error.detail) == (
+        ErrorKind.INVALID_RESPONSE,
+        "the response is compressed more than once",
+    )
+    assert len(seen) == 1
 
 
 @pytest.mark.parametrize("body", [b"<html>not json</html>", b"", b"\xff\xfe", b"[" * 100_000])

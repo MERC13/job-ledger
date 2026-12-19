@@ -8,6 +8,23 @@ from enum import StrEnum
 
 from job_ledger.text import content_hash, meta_hash
 
+# Job-board systems that may be named in output without --show-names. The
+# ``ats`` value of the private list is free text, and for a company with its
+# own careers site the natural value is the company's name, so anything not
+# on this list is shown as "other".
+PUBLIC_SYSTEMS = frozenset(
+    {
+        "ashby", "bamboohr", "breezy", "dover", "gem", "greenhouse", "icims", "jazzhr",
+        "jobvite", "lever", "oracle", "personio", "pinpoint", "recruitee", "rippling",
+        "smartrecruiters", "successfactors", "taleo", "teamtailor", "workable", "workday",
+    }
+)  # fmt: skip
+
+
+def public_system(ats: str) -> str:
+    """The system's name if it may be shown without --show-names, else "other"."""
+    return ats if ats in PUBLIC_SYSTEMS else "other"
+
 
 class Outcome(StrEnum):
     """How one board ended a run. Every board gets exactly one."""
@@ -75,7 +92,7 @@ class BoardConfig:
     @property
     def ref(self) -> str:
         """A name-free label for logs and reports, for example ``greenhouse #3``."""
-        return f"{self.ats} #{self.index}"
+        return f"{public_system(self.ats)} #{self.index}"
 
 
 @dataclass(frozen=True)

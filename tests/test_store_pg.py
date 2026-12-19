@@ -1,0 +1,541 @@
+"""The PostgreSQL store and the migrations, against a real PostgreSQL server.
+
+These tests need TEST_DATABASE_URL and are skipped without it. CI runs them
+against a PostgreSQL service container.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from datetime import timedelta
+from typing import Any
+
+import psycopg
+import pytest
+
+import scenario
+from fakes import START, CountingClient, FakeSource, board, posting
+from job_ledger import report
+from job_ledger.discovery import RunReport, run_discovery
+from job_ledger.migrate import (
+    Migration,
+    MigrationError,
+    load_migrations,
+    migrate,
+    pending_migrations,
+)
+from job_ledger.models import BoardConfig, BoardRecord, ErrorKind, FetchError, Outcome
+from job_ledger.store import PgStore, RunInProgress, RunLockError, connect
+from job_ledger.sync import plan_sync
+
+pytestmark = pytest.mark.postgres
+
+TABLES = {"schema_migrations", "boards", "runs", "board_fetches", "postings", "posting_events"}
+# Supabase's API roles. service_role bypasses row-level security, so only
+# missing privileges keep it out.
+API_ROLES = ("anon", "authenticated", "service_role")
+RUN = {"started_at": START, "triggered_by": "test", "code_version": "test", "boards_listed": 1}
+
+
+def scalar(conn: Any, query: str, *params: Any) -> Any:
+    row = conn.execute(query, params).fetchone()
+    return row[0]
+
+
+# --- Migrations ---------------------------------------------------------------
+
+
+def test_migrations_apply_once(pg_conn: Any) -> None:
+    assert pending_migrations(pg_conn) == ["0001_discovery"]
+    assert migrate(pg_conn) == ["0001_discovery"]
+    assert migrate(pg_conn) == []
+    assert pending_migrations(pg_conn) == []
+    assert scalar(pg_conn, "select count(*) from job_ledger.schema_migrations") == 1
+
+
+def test_a_changed_migration_is_refused(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    edited = [
+        Migration(m.version, m.name, m.sql + "\n-- edited later\n") for m in load_migrations()
+    ]
+    with pytest.raises(MigrationError, match="has changed since it was applied"):
+        migrate(pg_conn, edited)
+    with pytest.raises(MigrationError, match="has changed since it was applied"):
+        pending_migrations(pg_conn, edited)
+
+
+def test_a_database_ahead_of_the_code_is_refused(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    with pytest.raises(MigrationError, match="which this code does not have"):
+        migrate(pg_conn, [])
+
+
+def test_a_failing_migration_leaves_nothing_behind(pg_conn: Any) -> None:
+    broken = Migration(
+        2, "0002_broken", "create table job_ledger.extra (id integer); select 1 / 0;"
+    )
+    with pytest.raises(psycopg.Error):
+        migrate(pg_conn, [*load_migrations(), broken])
+    assert scalar(pg_conn, "select to_regclass('job_ledger.extra')") is None
+    assert scalar(pg_conn, "select to_regclass('job_ledger.boards')") is None
+    assert pending_migrations(pg_conn) == ["0001_discovery"]
+
+
+@pytest.mark.parametrize(
+    ("ending", "still_pending"),
+    [
+        ("commit;", ["0002_commits"]),
+        ("commit and chain;", ["0002_commits"]),
+        ("commit; begin;", ["0002_commits"]),
+        ("rollback; begin;", ["0001_discovery", "0002_commits"]),
+    ],
+)
+def test_a_migration_that_ends_its_transaction_is_refused(
+    pg_conn: Any, ending: str, still_pending: list[str]
+) -> None:
+    sql = f"create table job_ledger.extra (id integer); {ending}"
+    committing = Migration(2, "0002_commits", sql)
+    with pytest.raises(MigrationError, match="must not commit or roll back"):
+        migrate(pg_conn, [*load_migrations(), committing])
+    # A commit cannot be undone, but the file is never recorded as applied.
+    assert pending_migrations(pg_conn, [*load_migrations(), committing]) == still_pending
+
+
+def test_the_totals_view_obeys_the_readers_own_row_level_security(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    options = scalar(
+        pg_conn, "select reloptions from pg_class where oid = 'job_ledger.run_totals'::regclass"
+    )
+    assert options == ["security_invoker=true"]
+
+
+def test_row_level_security_is_on_for_every_table_and_no_policy_opens_it(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    rows = pg_conn.execute(
+        "select c.relname, c.relrowsecurity from pg_class c"
+        " join pg_namespace n on n.oid = c.relnamespace"
+        " where n.nspname = 'job_ledger' and c.relkind = 'r'"
+    ).fetchall()
+    assert {name for name, _ in rows} == TABLES
+    assert all(enabled for _, enabled in rows)
+    assert scalar(pg_conn, "select count(*) from pg_policies where schemaname = 'job_ledger'") == 0
+
+
+def test_api_roles_get_nothing_even_with_generous_defaults(pg_conn: Any) -> None:
+    # Supabase has roles named like these, and default privileges that grant
+    # them access to new tables. The migration must leave them with nothing.
+    for role in API_ROLES:
+        if not scalar(pg_conn, "select count(*) from pg_roles where rolname = %s", role):
+            bypass = "bypassrls" if role == "service_role" else "nobypassrls"
+            pg_conn.execute(f"create role {role} nologin {bypass}")
+    assert scalar(pg_conn, "select rolbypassrls from pg_roles where rolname = 'service_role'")
+    roles = ", ".join(API_ROLES)
+    pg_conn.execute(f"alter default privileges grant all on tables to {roles}")
+    pg_conn.execute(f"alter default privileges grant usage on schemas to {roles}")
+    try:
+        migrate(pg_conn)
+        for role in API_ROLES:
+            assert not scalar(
+                pg_conn, "select has_schema_privilege(%s, 'job_ledger', 'usage')", role
+            )
+            for table in sorted(TABLES | {"run_totals"}):
+                assert not scalar(
+                    pg_conn,
+                    "select has_table_privilege(%s, %s, 'select, insert, update, delete')",
+                    role,
+                    f"job_ledger.{table}",
+                ), f"{role} can reach {table}"
+    finally:
+        pg_conn.execute(f"alter default privileges revoke all on tables from {roles}")
+        pg_conn.execute(f"alter default privileges revoke usage on schemas from {roles}")
+
+
+# --- The store ----------------------------------------------------------------
+
+
+def test_the_four_day_story_in_postgres(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    reports = scenario.run_days(PgStore(pg_conn))
+    assert [scenario.counts(item) for item in reports] == scenario.EXPECTED_COUNTS
+
+    events = dict(
+        pg_conn.execute(
+            "select posting_id, array_agg(event_type order by event_id)"
+            " from job_ledger.posting_events group by posting_id"
+        ).fetchall()
+    )
+    assert events == scenario.EXPECTED_EVENTS
+    backlog = pg_conn.execute(
+        "select posting_id from job_ledger.posting_events"
+        " where event_type = 'first_seen' and detail ->> 'backlog' = 'true'"
+    ).fetchall()
+    assert {row[0] for row in backlog} == {scenario.ID[1], scenario.ID[2], scenario.ID[3]}
+
+    days = [START + timedelta(days=n) for n in range(4)]
+    rows = {
+        row[0]: row[1:]
+        for row in pg_conn.execute(
+            "select posting_id, status, first_seen_at, last_seen_at, closed_at, url,"
+            " description_text, locations, first_seen_run_id, last_seen_run_id"
+            " from job_ledger.postings"
+        )
+    }
+    assert {key for key, row in rows.items() if row[0] == "open"} == scenario.EXPECTED_OPEN
+    run_ids = [item.run_id for item in reports]
+    # Posting 1: content rewritten on day 2, seen again on day 4.
+    assert rows[scenario.ID[1]][5] == "The role has been rewritten."
+    assert rows[scenario.ID[1]][1:4] == (days[0], days[3], None)
+    assert rows[scenario.ID[1]][7:9] == (run_ids[0], run_ids[3])
+    # Posting 2: only its link changed, which updates the row without an event.
+    assert rows[scenario.ID[2]][4] == "https://careers.example.com/2"
+    assert rows[scenario.ID[2]][6] == ["Springfield"]
+    # Posting 3: closed on day 2, reopened on day 4.
+    assert rows[scenario.ID[3]][0:4] == ("open", days[0], days[3], None)
+    # Posting 4: first seen on day 2, closed on day 4; last seen stays at day 2.
+    assert rows[scenario.ID[4]][0:4] == ("closed", days[1], days[1], days[3])
+
+
+def test_runs_fetches_and_totals_match_the_report(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    reports = scenario.run_days(PgStore(pg_conn))
+
+    statuses = pg_conn.execute(
+        "select status, finished_at is not null from job_ledger.runs order by run_id"
+    ).fetchall()
+    assert statuses == [(item.status, True) for item in reports]
+    assert scalar(pg_conn, "select count(*) from job_ledger.board_fetches") == 12
+
+    columns = (
+        "boards_listed, boards_recorded, boards_checked, boards_failed, boards_skipped,"
+        " boards_not_covered, postings_seen, postings_new, postings_backlog,"
+        " postings_changed, postings_closed, postings_reopened"
+    )
+    for item in reports:
+        totals = pg_conn.execute(
+            f"select {columns} from job_ledger.run_totals where run_id = %s", (item.run_id,)
+        ).fetchone()
+        data = report.to_dict(item)
+        expected = (
+            3,
+            3,
+            *(data["boards"][key] for key in ("checked", "failed", "skipped", "not_covered")),
+            *(data["postings"][key] or 0 for key in data["postings"]),
+        )
+        assert tuple(totals) == expected
+
+    boards = pg_conn.execute(
+        "select company_name, ats, api_host, first_read_at, last_read_at"
+        " from job_ledger.boards order by board_id"
+    ).fetchall()
+    assert boards == [
+        ("Example Co", "greenhouse", "boards.test", START, START + timedelta(days=3)),
+        ("Missing Co", "greenhouse", "boards.test", None, None),
+        ("Sample Co", "workday", "", None, None),
+    ]
+    first_reads = pg_conn.execute(
+        "select f.run_id from job_ledger.board_fetches f where f.first_read"
+    ).fetchall()
+    assert first_reads == [(reports[0].run_id,)]
+    failed = pg_conn.execute(
+        "select outcome, error_kind, http_status, postings_seen from job_ledger.board_fetches"
+        " where run_id = %s order by board_id",
+        (reports[2].run_id,),
+    ).fetchall()
+    assert failed == [
+        ("error", "http_error", 503, None),
+        ("not_found", "not_found", 404, None),
+        ("unsupported", None, None, None),
+    ]
+
+
+def test_events_cannot_be_changed_or_removed(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    scenario.run_days(PgStore(pg_conn), days=2)
+    before = scalar(pg_conn, "select count(*) from job_ledger.posting_events")
+    assert before > 0
+    for statement in (
+        "update job_ledger.posting_events set event_type = 'closed'",
+        "delete from job_ledger.posting_events",
+        "truncate job_ledger.posting_events",
+    ):
+        with pytest.raises(psycopg.errors.RestrictViolation):
+            pg_conn.execute(statement)
+    assert scalar(pg_conn, "select count(*) from job_ledger.posting_events") == before
+
+
+def test_odd_text_is_stored_exactly(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    store = PgStore(pg_conn)
+    of = board("ashby", "exampleco")
+    odd = posting(
+        of,
+        "x-1",
+        title='He said "hi", {then} left\\',
+        department="NULL",
+        team=None,
+        locations=("Springfield, Freedonia", 'A "quoted" place', "{braces}", "caf\u00e9"),
+        description_text="Line one\nLine two, with a comma; and 'quotes' \U0001f600",
+        workplace_type="remote",
+        is_listed=False,
+        vendor_date=START,
+    )
+    plain = posting(of, "x-2", locations=(), url=None, vendor_date=None)
+    run_id = store.start_run(**RUN)
+    state = store.ensure_board(of, "api.ashbyhq.com")
+    plan = plan_sync(store.load_postings(state.board_id), [odd, plain], first_read=state.first_read)
+    record = BoardRecord(of, Outcome.OK, START, postings_seen=2, first_read=True)
+    store.record_fetch(run_id, state.board_id, record, plan)
+
+    row = pg_conn.execute(
+        "select title, department, team, locations, description_text, workplace_type,"
+        " is_listed, vendor_date, content_hash, meta_hash, external_id"
+        " from job_ledger.postings where posting_id = %s",
+        (odd.posting_id,),
+    ).fetchone()
+    assert row == (
+        odd.title,
+        "NULL",
+        None,
+        list(odd.locations),
+        odd.description_text,
+        "remote",
+        False,
+        START,
+        odd.content_hash,
+        odd.meta_hash,
+        "x-1",
+    )
+    other = pg_conn.execute(
+        "select locations, url, vendor_date from job_ledger.postings where posting_id = %s",
+        (plain.posting_id,),
+    ).fetchone()
+    assert other == ([], None, None)
+    assert store.load_postings(state.board_id).keys() == {odd.posting_id, plain.posting_id}
+
+
+@pytest.mark.parametrize("failing", ["the first statement", "the last statement"])
+def test_a_board_is_written_completely_or_not_at_all(pg_conn: Any, failing: str) -> None:
+    migrate(pg_conn)
+    store = PgStore(pg_conn)
+    of = board()
+    run_id = store.start_run(**RUN)
+    state = store.ensure_board(of, "boards.test")
+    if failing == "the first statement":
+        bad = posting(of, "2", workplace_type="on the moon")  # breaks a check constraint
+        plan = plan_sync({}, [posting(of, "1"), bad], first_read=True)
+        record = BoardRecord(of, Outcome.OK, START, postings_seen=2, first_read=True)
+    else:
+        # Postings, events and the board's dates are written before the fetch
+        # row, whose missing count breaks a check constraint.
+        plan = plan_sync({}, [posting(of, "1"), posting(of, "2")], first_read=True)
+        record = BoardRecord(of, Outcome.OK, START, postings_seen=None, first_read=True)
+    with pytest.raises(psycopg.errors.CheckViolation):
+        store.record_fetch(run_id, state.board_id, record, plan)
+    assert scalar(pg_conn, "select count(*) from job_ledger.postings") == 0
+    assert scalar(pg_conn, "select count(*) from job_ledger.posting_events") == 0
+    assert scalar(pg_conn, "select count(*) from job_ledger.board_fetches") == 0
+    assert scalar(pg_conn, "select first_read_at from job_ledger.boards") is None
+
+
+def run_boards(
+    store: PgStore, boards: list[BoardConfig], source: FakeSource, day: int = 0
+) -> RunReport:
+    return run_discovery(
+        boards,
+        client=CountingClient(),
+        store=store,
+        now=lambda: START + timedelta(days=day),
+        triggered_by="test",
+        code_version="test",
+        request_cap=2 * len(boards) + 20,
+        adapters={"greenhouse": source.adapter()},
+    )
+
+
+def test_two_boards_keep_their_postings_apart(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    store = PgStore(pg_conn)
+    first = board("greenhouse", "co1", company="First Co", index=1)
+    second = board("greenhouse", "co2", company="Second Co", index=2)
+    source = FakeSource(
+        boards={"co1": [posting(first, "1"), posting(first, "2")], "co2": [posting(second, "1")]}
+    )
+    run_boards(store, [first, second], source)
+    source.boards["co2"] = []
+    later = run_boards(store, [first, second], source, day=1)
+    assert [(r.postings_seen, r.postings_closed) for r in later.records] == [(2, 0), (0, 1)]
+    rows = pg_conn.execute(
+        "select b.token, p.posting_id, p.status from job_ledger.postings p"
+        " join job_ledger.boards b using (board_id) order by p.posting_id"
+    ).fetchall()
+    assert rows == [
+        ("co1", "greenhouse:co1:1", "open"),
+        ("co1", "greenhouse:co1:2", "open"),
+        ("co2", "greenhouse:co2:1", "closed"),
+    ]
+
+
+def test_a_board_is_known_by_its_system_region_and_token(pg_conn: Any) -> None:
+    # The same parts as its postings' stable IDs.
+    migrate(pg_conn)
+    store = PgStore(pg_conn)
+    global_board = store.ensure_board(board("lever", "ExampleCo"), "api.lever.co")
+    eu_board = store.ensure_board(board("lever", "exampleco", region="eu"), "api.eu.lever.co")
+    assert global_board.board_id != eu_board.board_id
+    # A board read at a new address keeps its ID, and so its postings.
+    moved = store.ensure_board(board("lever", "EXAMPLECO"), "api2.lever.co")
+    assert moved.board_id == global_board.board_id
+    row = pg_conn.execute(
+        "select region, token, api_host from job_ledger.boards where board_id = %s",
+        (moved.board_id,),
+    ).fetchone()
+    assert row == ("global", "EXAMPLECO", "api2.lever.co")
+
+
+def test_a_fetch_is_stored_with_every_detail(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    store = PgStore(pg_conn)
+    of = board()
+    run_id = store.start_run(**RUN)
+    state = store.ensure_board(of, "boards.test")
+    record = BoardRecord(
+        of,
+        Outcome.OK,
+        START,
+        requests_sent=2,
+        http_status=200,
+        first_read=True,
+        postings_seen=1,
+        postings_new=0,
+        postings_backlog=1,
+        postings_changed=0,
+        postings_closed=0,
+        postings_reopened=0,
+        warnings=("1 duplicate posting IDs in the feed",),
+        vendor_company_name="Example Co, as the vendor writes it",
+    )
+    store.record_fetch(
+        run_id, state.board_id, record, plan_sync({}, [posting(of, "1")], first_read=True)
+    )
+    failed = BoardRecord(
+        of,
+        Outcome.ERROR,
+        START,
+        requests_sent=3,
+        error_kind=ErrorKind.RATE_LIMITED,
+        error_detail="HTTP 429 after every attempt",
+        http_status=429,
+    )
+    later = store.start_run(**{**RUN, "started_at": START + timedelta(days=1)})
+    store.record_fetch(later, state.board_id, failed)
+    rows = pg_conn.execute(
+        "select run_id, board_id, fetched_at, outcome, error_kind, error_detail, http_status,"
+        " first_read, requests_sent, postings_seen, postings_new, postings_backlog,"
+        " postings_changed, postings_closed, postings_reopened, warnings"
+        " from job_ledger.board_fetches order by run_id"
+    ).fetchall()
+    ok_row = (run_id, state.board_id, START, "ok", None, None, 200, True, 2)
+    error_row = (later, state.board_id, START, "error", "rate_limited")
+    assert rows == [
+        (*ok_row, 1, 0, 1, 0, 0, 0, ["1 duplicate posting IDs in the feed"]),
+        (*error_row, "HTTP 429 after every attempt", 429, False, 3, *[None] * 6, []),
+    ]
+    assert scalar(pg_conn, "select vendor_company_name from job_ledger.boards") == (
+        "Example Co, as the vendor writes it"
+    )
+    store.finish_run(later, finished_at=START, status="complete_with_errors", requests_sent=3)
+    assert pg_conn.execute(
+        "select status, requests_sent from job_ledger.runs where run_id = %s", (later,)
+    ).fetchone() == ("complete_with_errors", 3)
+
+
+def test_paused_and_faulty_boards_are_stored_with_their_reasons(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    source = FakeSource()
+    boards = [board("greenhouse", f"co{n}", index=n) for n in range(1, 6)]
+    source.boards["co1"] = KeyError("https://boards.test/co1")
+    for item in boards[1:4]:
+        source.boards[item.token] = FetchError(ErrorKind.NETWORK, "the connection failed")
+    source.boards["co5"] = [posting(boards[4], "1")]
+    run_boards(PgStore(pg_conn), boards, source)
+    rows = pg_conn.execute(
+        "select outcome, error_kind, error_detail, requests_sent"
+        " from job_ledger.board_fetches order by board_id"
+    ).fetchall()
+    assert rows == [
+        ("error", "internal", "unexpected KeyError while reading the board", 1),
+        ("error", "network", "the connection failed", 1),
+        ("error", "network", "the connection failed", 1),
+        ("error", "network", "the connection failed", 1),
+        ("skipped", "host_paused", "not requested: 3 boards in a row failed on this host", 0),
+    ]
+
+
+def test_reading_a_board_again_the_same_day_adds_nothing(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    store = PgStore(pg_conn)
+    scenario.run_day(store, 1)
+    again = scenario.run_day(store, 1)
+    assert scenario.counts(again) == {
+        "seen": 3,
+        "new": 0,
+        "backlog": 0,
+        "changed": 0,
+        "closed": 0,
+        "reopened": 0,
+    }
+    assert scalar(pg_conn, "select count(*) from job_ledger.postings") == 3
+    assert scalar(pg_conn, "select count(*) from job_ledger.posting_events") == 3
+
+
+def test_only_one_run_writes_at_a_time(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    first = PgStore(pg_conn)
+    run_id = first.start_run(**RUN)
+    with connect(os.environ["TEST_DATABASE_URL"]) as other:
+        with pytest.raises(RunInProgress):
+            PgStore(other).start_run(**RUN)
+        first.finish_run(run_id, finished_at=START, status="complete", requests_sent=1)
+        assert PgStore(other).start_run(**RUN) > run_id
+
+
+def test_a_run_that_lost_its_lock_cannot_finish_quietly(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    store = PgStore(pg_conn)
+    run_id = store.start_run(**RUN)
+    # What a transaction-mode pooler does: the next statement has another session.
+    pg_conn.execute("select pg_advisory_unlock_all()")
+    with pytest.raises(RunLockError, match="the run lock was lost"):
+        store.finish_run(run_id, finished_at=START, status="complete", requests_sent=0)
+    # Its totals cannot be trusted, so it is not stored as complete.
+    row = pg_conn.execute("select status, finished_at, requests_sent from job_ledger.runs")
+    assert row.fetchone() == ("failed", START, 0)
+
+
+def test_a_run_another_run_marked_failed_stays_failed(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    store = PgStore(pg_conn)
+    run_id = store.start_run(**RUN)
+    pg_conn.execute("update job_ledger.runs set status = 'failed' where run_id = %s", (run_id,))
+    with pytest.raises(RunLockError):
+        store.finish_run(run_id, finished_at=START, status="complete", requests_sent=0)
+    assert scalar(pg_conn, "select status from job_ledger.runs") == "failed"
+    assert not scalar(pg_conn, "select count(*) from pg_locks where locktype = 'advisory'")
+
+
+def test_a_run_that_died_is_marked_failed_by_the_next(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    with connect(os.environ["TEST_DATABASE_URL"]) as doomed:
+        dead = PgStore(doomed).start_run(**RUN)
+    # The dead session's lock goes when its server process exits, a moment later.
+    for _ in range(200):
+        if not scalar(pg_conn, "select count(*) from pg_locks where locktype = 'advisory'"):
+            break
+        time.sleep(0.05)
+    later = START + timedelta(days=1)
+    alive = PgStore(pg_conn).start_run(**{**RUN, "started_at": later})
+    rows = pg_conn.execute(
+        "select run_id, status, finished_at from job_ledger.runs order by run_id"
+    ).fetchall()
+    assert rows == [(dead, "failed", later), (alive, "running", None)]

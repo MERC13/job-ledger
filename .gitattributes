@@ -1,0 +1,3 @@
+# Store and check out text files with LF endings on every platform, so
+# migration checksums and shell snippets are identical on Windows and Linux.
+* text=auto eol=lf

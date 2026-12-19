@@ -1,0 +1,17 @@
+# Exact versions of what pip installs to build a package from source, so a
+# build cannot pull in a version nobody checked. Two packages are built: this
+# project (setuptools) and actionlint-py, which publishes no wheels (setuptools,
+# wheel, requests, semver, and what they need).
+#
+# Use:   python -m pip install -c constraints.txt --build-constraint build-constraints.txt ...
+# Renew: when constraints.txt is renewed, set each line here to the newest
+#        release, then reinstall with the command above and run the tests.
+certifi==2026.11.20
+charset-normalizer==3.5.3
+idna==3.22
+packaging==26.4
+requests==2.34.2
+semver==3.2.2
+setuptools==84.2.1
+urllib3==2.8.1
+wheel==0.48.0

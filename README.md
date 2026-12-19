@@ -6,7 +6,7 @@ A job-search agent for one person. Its point is trust: it shows what it checked 
 
 ## Status
 
-Milestone 1 of 9, discovery, is built. The code reads public job boards on Greenhouse, Lever and Ashby, gives every posting a stable ID, and reports for each run which boards were checked and which postings were seen, new, changed, closed and reopened. Matching against a profile, the other receipts, prep packets, application drafts and the dashboard are later milestones (SPEC.md, section 7).
+Milestones 1 and 2 of 9 are built. The code reads public job boards on Greenhouse, Lever and Ashby, gives every posting a stable ID, and reports for each run which boards were checked and which postings were seen, new, changed, closed and reopened, and whether each company was covered. A daily run in GitHub Actions stores the results in PostgreSQL. Matching against a profile, the other receipts, prep packets, application drafts and the dashboard are later milestones (SPEC.md, section 7).
 
 ## Set up
 
@@ -36,9 +36,18 @@ A run that stores its results needs PostgreSQL. Set `DATABASE_URL`, apply the sc
 .venv/Scripts/python.exe -m job_ledger discover --companies config/companies.example.toml
 ```
 
-The daily run belongs in GitHub Actions and arrives with milestone 2.
+The daily run happens in GitHub Actions ("Daily run"), with the private company list and the database address as repository secrets. Its schedule waits until the repository variable `DAILY_RUN_ENABLED` is `true`. Changes to the migrations are applied to the database by "Migrate the database" when they reach `main`.
 
-Exit codes: 0 the run succeeded; 1 no board could be read, or more than a fifth of the boards on supported systems failed or were skipped (set with `--max-unread-share`), even if the run itself is stored as complete with errors; 2 a usage or configuration error; 3 a database error; 4 an unexpected error in the program (run again with `--verbose` for details).
+To add a company, give `add-board` a link to its job board or to one of its postings. It prints the list entry and sends no request; `--to` appends it to a list file:
+
+```bash
+.venv/Scripts/python.exe -m job_ledger add-board https://jobs.lever.co/leverdemo --company "Lever demo"
+.venv/Scripts/python.exe -m job_ledger add-board LINK --company NAME --to profile/companies.toml
+```
+
+A link to a system that is not read yet, such as Workday, still gives an entry, so the company is reported every day as not covered.
+
+Exit codes: 0 the run succeeded; 1 no board was read or recently read, or more than a fifth of the boards on supported systems failed or were skipped (set with `--max-unread-share`), even if the run itself is stored as complete with errors; 2 a usage or configuration error; 3 a database error; 4 an unexpected error in the program (run again with `--verbose` for details).
 
 ## Check it
 
@@ -54,7 +63,10 @@ Tests use invented data and cannot open a network connection. The tests that nee
 ## How it treats the job boards
 
 - It sends GET requests only, to four documented public API hosts, and never follows a redirect. Nothing in it can submit an application.
-- It waits at least 2 seconds between requests to one host, retries at most twice, and does what `Retry-After` asks. A block is recorded and never worked around.
+- It reads each host's robots.txt once per run and skips what it disallows, or the whole host if robots.txt cannot be read.
+- It waits at least 2 seconds between requests to one host, or longer if robots.txt asks, retries at most twice, and does what `Retry-After` asks. A block is recorded and never worked around.
+- A run that stores its results requests a board at most once every 6 hours, counted from the last stored run that sent it any request. Dry runs store nothing, so they are not held back. A run sends back the board's last ETag, so that an unchanged board costs an empty answer.
+- Every request is checked against the host's robots.txt, not only a board's first address.
 - A read that fails, or cannot be shown to be complete, closes nothing. A response that does not have the documented shape fails the read instead of being stored as empty fields.
 - Each board is read in one response of at most 32 MB, a few thousand postings. A larger board is reported as an error on every run.
 - No LinkedIn, and no site that needs a login.
@@ -67,11 +79,12 @@ The resume, the preferences and the real company list live in `profile/`, which 
 
 | Path | Holds |
 | --- | --- |
-| `src/job_ledger/http.py` | the limited HTTP client |
+| `src/job_ledger/http.py`, `robots.py` | the limited HTTP client and the robots.txt rules |
 | `src/job_ledger/boards/` | one adapter per job-board system |
 | `src/job_ledger/sync.py` | the rules for new, changed, closed and reopened |
 | `src/job_ledger/store.py`, `migrate.py`, `migrations/` | PostgreSQL storage |
 | `src/job_ledger/discovery.py`, `report.py`, `cli.py` | the run, its report and the command line |
+| `src/job_ledger/links.py` | turning a job-board link into a list entry |
 | `config/companies.example.toml` | the placeholder company list |
 | `tests/` | the tests |
-| `.github/workflows/` | CI and the dry run |
+| `.github/workflows/` | CI, the dry run, the daily run and migrations |

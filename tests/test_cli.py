@@ -14,6 +14,7 @@ import psycopg
 import pytest
 
 from job_ledger import cli
+from job_ledger.config import load_boards
 from job_ledger.http import DEFAULT_USER_AGENT, PoliteClient
 from job_ledger.store import RUN_LOCK_KEY
 
@@ -43,7 +44,11 @@ Handler = Callable[[httpx.Request], httpx.Response]
 
 
 def healthy(request: httpx.Request) -> httpx.Response:
-    """Answer like three small, healthy boards."""
+    """Answer like three small, healthy boards, and like their hosts' robots.txt."""
+    if request.url.path == "/robots.txt":
+        if request.url.host == "api.lever.co":
+            return httpx.Response(200, text="User-agent: *\nAllow: /\nCrawl-delay: 1\n")
+        return httpx.Response(404)
     if request.url.host == "boards-api.greenhouse.io":
         job = {"id": 1, "title": "Software Engineer", "content": "&lt;p&gt;Build.&lt;/p&gt;"}
         return httpx.Response(200, json={"jobs": [job], "meta": {"total": 1}})
@@ -117,17 +122,21 @@ def test_dry_run_reads_every_board_and_reports(
     )
     assert code == cli.EXIT_OK
     assert {request.method for request in wire.requests} == {"GET"}
-    assert len(wire.requests) == 4, "one read each, plus the Lever follow-up"
+    assert len(wire.requests) == 7, "robots.txt per host, one read each, the Lever follow-up"
+    assert [request.url.path for request in wire.requests].count("/robots.txt") == 3
 
     captured = capsys.readouterr()
-    assert "Boards:   4 listed, 3 checked, 0 failed, 0 skipped, 1 not covered" in captured.out
+    assert (
+        "Boards:   4 listed, 3 checked, 0 recently read, 0 failed, 0 skipped, 1 not covered"
+        in captured.out
+    )
     assert "Postings: 3 seen" in captured.out
     assert "[1/4] greenhouse #1: ok, 1 postings" in captured.err
 
     data = json.loads(report_path.read_text(encoding="utf-8"))
     assert data["dry_run"] is True
     assert data["boards"]["checked"] == 3
-    assert data["requests"] == {"sent": 4, "cap": 28}
+    assert data["requests"] == {"sent": 7, "cap": 28}
     # The cap in the report is the one the client enforced: 2 per board, plus 20.
     assert wire.options["limits"].max_requests == 28
     summary = summary_path.read_text(encoding="utf-8")
@@ -451,7 +460,7 @@ def test_migrate_applies_once_then_has_nothing_to_do(
     database: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert cli.main(["migrate"]) == cli.EXIT_OK
-    assert capsys.readouterr().out == "applied 0001_discovery\n"
+    assert capsys.readouterr().out == "applied 0001_discovery\napplied 0002_daily_run\n"
     assert cli.main(["migrate"]) == cli.EXIT_OK
     assert capsys.readouterr().out == "nothing to apply: the database is up to date\n"
 
@@ -462,7 +471,7 @@ def test_discover_before_migrate_stops_before_any_request(
 ) -> None:
     assert cli.main(["discover", "--companies", str(companies)]) == cli.EXIT_DATABASE
     assert (
-        "1 migration(s) behind the code: run the migrate command first" in capsys.readouterr().err
+        "2 migration(s) behind the code: run the migrate command first" in capsys.readouterr().err
     )
     assert wire.requests == []
 
@@ -492,7 +501,7 @@ def test_discover_stores_what_it_read(
     run = database.execute(
         "select status, triggered_by, requests_sent, finished_at is not null from job_ledger.runs"
     ).fetchall()
-    assert run == [("complete", "test", 4, True)]
+    assert run == [("complete", "test", 7, True)]
 
 
 def test_code_version_includes_the_commit_when_known(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -500,3 +509,82 @@ def test_code_version_includes_the_commit_when_known(monkeypatch: pytest.MonkeyP
     assert cli._code_version() == "0.1.0"
     monkeypatch.setenv("GITHUB_SHA", "0123456789abcdef0123456789abcdef01234567")
     assert cli._code_version() == "0.1.0+0123456789ab"
+
+
+# --- add-board ------------------------------------------------------------------
+
+
+def test_add_board_prints_an_entry_and_requests_nothing(
+    wire: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = cli.main(["add-board", "https://jobs.lever.co/exampleco/abc", "--company", "Example Co"])
+    assert code == cli.EXIT_OK
+    assert capsys.readouterr().out == (
+        '[[board]]\ncompany = "Example Co"\nats = "lever"\ntoken = "exampleco"\n'
+    )
+    assert wire.requests == []
+
+
+def test_add_board_names_the_company_after_the_board_by_default(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main(["add-board", "jobs.ashbyhq.com/exampleco"]) == cli.EXIT_OK
+    assert 'company = "exampleco"' in capsys.readouterr().out
+
+
+def test_add_board_appends_to_a_list_that_stays_valid(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "companies.toml"
+    path.write_bytes(
+        b'\xef\xbb\xbf# my list\r\n[[board]]\r\ncompany = "Example Co"\r\n'
+        b'ats = "greenhouse"\r\ntoken = "exampleco"'
+    )
+    arguments = ["add-board", "https://jobs.eu.lever.co/sampleco", "--company", "Sample Co"]
+    assert cli.main([*arguments, "--to", str(path)]) == cli.EXIT_OK
+    assert "now lists 2 enabled boards" in capsys.readouterr().err
+    assert path.read_bytes().endswith(
+        b'token = "exampleco"\r\n\r\n[[board]]\r\ncompany = "Sample Co"\r\nats = "lever"\r\n'
+        b'token = "sampleco"\r\nregion = "eu"\r\n'
+    )
+    boards = load_boards(path)
+    assert [(item.company, item.region) for item in boards] == [
+        ("Example Co", "global"),
+        ("Sample Co", "eu"),
+    ]
+
+
+def test_add_board_starts_a_list_that_does_not_exist(tmp_path: Path) -> None:
+    path = tmp_path / "new.toml"
+    assert cli.main(["add-board", "boards.greenhouse.io/exampleco", "--to", str(path)]) == 0
+    assert path.read_text(encoding="utf-8").startswith("[[board]]\n")
+    assert len(load_boards(path)) == 1
+
+
+def test_add_board_refuses_a_board_already_listed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "companies.toml"
+    path.write_text('[[board]]\ncompany = "X"\nats = "lever"\ntoken = "ExampleCo"\n', "utf-8")
+    before = path.read_bytes()
+    # Lever names are compared without regard to case.
+    code = cli.main(["add-board", "jobs.lever.co/exampleco", "--to", str(path)])
+    assert code == cli.EXIT_USAGE
+    assert "nothing was added: board entries 1 and 2 are the same board" in capsys.readouterr().err
+    assert path.read_bytes() == before
+
+
+def test_add_board_explains_a_link_it_does_not_recognise(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main(["add-board", "https://careers.example.com/jobs"]) == cli.EXIT_USAGE
+    error = capsys.readouterr().err
+    assert error.startswith("error: this link does not show which job board it belongs to")
+
+
+def test_add_board_marks_a_system_that_is_not_read_yet(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    link = "https://exampleco.wd1.myworkdayjobs.com/External"
+    assert cli.main(["add-board", link, "--company", "Example Co"]) == cli.EXIT_OK
+    assert "not read yet" in capsys.readouterr().out

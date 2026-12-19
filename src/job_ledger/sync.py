@@ -78,6 +78,16 @@ class SyncPlan:
         return len(self.changed) >= MASS_CHANGE_MIN and len(self.changed) * 2 > self.open_before
 
 
+def plan_unchanged(stored: Mapping[str, StoredPosting]) -> SyncPlan:
+    """The plan for a board the server says has not changed since its latest complete read.
+
+    That read is what is stored, so every open posting is seen again as it
+    was, and closed postings stay closed.
+    """
+    open_ids = tuple(sorted(posting_id for posting_id, known in stored.items() if known.is_open))
+    return SyncPlan(first_read=False, unchanged=open_ids, open_before=len(open_ids))
+
+
 def plan_sync(
     stored: Mapping[str, StoredPosting], fetched: Sequence[Posting], *, first_read: bool
 ) -> SyncPlan:

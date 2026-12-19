@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from job_ledger.discovery import RunReport
+from job_ledger.discovery import COVERAGE_STATES, RunReport
 from job_ledger.models import BoardRecord, Outcome, public_system
 
 NOT_COMPUTED = "not computed"
@@ -49,16 +49,23 @@ def to_dict(report: RunReport, *, show_names: bool = False) -> dict[str, Any]:
             "requests": record.requests_sent,
             "first_read": record.first_read,
             "postings": {name: getattr(record, field) for name, field in _POSTING_FIELDS},
+            "not_modified": record.not_modified,
             "error_kind": record.error_kind.value if record.error_kind else None,
             "error_detail": record.error_detail,
             "http_status": record.http_status,
             "warnings": list(record.warnings),
         }
         if show_names:
+            row["company"] = record.board.company
             row["vendor_company_name"] = record.vendor_company_name
         rows.append(row)
-    return {
-        "report_version": 1,
+    coverage = report.company_coverage()
+    companies: dict[str, Any] = {"listed": len(coverage)}
+    companies.update(
+        {state: sum(found == state for found in coverage.values()) for state in COVERAGE_STATES}
+    )
+    data: dict[str, Any] = {
+        "report_version": 2,
         "dry_run": report.dry_run,
         "run_id": report.run_id,
         "status": report.status,
@@ -70,10 +77,14 @@ def to_dict(report: RunReport, *, show_names: bool = False) -> dict[str, Any]:
         "boards": {
             "listed": report.boards_listed,
             "checked": report.boards_checked,
+            "recent": report.boards_recent,
             "failed": report.boards_failed,
             "skipped": report.boards_skipped,
             "not_covered": report.boards_not_covered,
         },
+        # Of the boards checked, those the server said had not changed (HTTP 304).
+        "boards_not_modified": report.boards_not_modified,
+        "companies": companies,
         # null means "not computed": a dry run has no stored state to compare with.
         "postings": {name: report.total(field) for name, field in _POSTING_FIELDS},
         "errors": [
@@ -93,6 +104,27 @@ def to_dict(report: RunReport, *, show_names: bool = False) -> dict[str, Any]:
         ],
         "board_results": rows,
     }
+    if show_names:
+        data["company_results"] = [
+            {"company": company, "coverage": state} for company, state in coverage.items()
+        ]
+    return data
+
+
+_BOARD_LABELS = {"recent": "Recently read", "not_covered": "Not covered"}
+_COMPANY_LABELS = {
+    "partial": "Partly covered",
+    "not_read": "Not read",
+    "not_covered": "Not covered",
+}
+
+
+def _label(name: str, labels: dict[str, str]) -> str:
+    return labels.get(name, name.replace("_", " ").capitalize())
+
+
+def _outcome(record: BoardRecord) -> str:
+    return f"{record.outcome.value} (unchanged)" if record.not_modified else record.outcome.value
 
 
 def _shown(value: int | None) -> str:
@@ -123,9 +155,16 @@ def to_markdown(report: RunReport, *, show_names: bool = False) -> str:
         "",
         "| Boards | Count |",
         "| --- | ---: |",
+        *(f"| {_label(name, _BOARD_LABELS)} | {count} |" for name, count in data["boards"].items()),
+        "",
+        f"Of the boards checked, {data['boards_not_modified']} had not changed since their "
+        "last read (HTTP 304).",
+        "",
+        "| Companies | Count |",
+        "| --- | ---: |",
         *(
-            f"| {name.replace('_', ' ').capitalize()} | {count} |"
-            for name, count in data["boards"].items()
+            f"| {_label(name, _COMPANY_LABELS)} | {count} |"
+            for name, count in data["companies"].items()
         ),
         "",
         "| Postings | Count |",
@@ -157,16 +196,30 @@ def to_markdown(report: RunReport, *, show_names: bool = False) -> str:
             for _, field in _POSTING_FIELDS
         )
         lines.append(
-            f"| {_cell(board_label(record, show_names))} | {record.outcome.value} | {counts} "
+            f"| {_cell(board_label(record, show_names))} | {_outcome(record)} | {counts} "
             f"| {record.requests_sent} |"
         )
+    if show_names and data.get("company_results"):
+        lines += [
+            "",
+            "### Companies",
+            "",
+            "| Company | Coverage |",
+            "| --- | --- |",
+            *(
+                f"| {_cell(item['company'])} | {_label(item['coverage'], _COMPANY_LABELS).lower()} |"
+                for item in data["company_results"]
+            ),
+        ]
     return "\n".join(lines) + "\n"
 
 
 def board_line(record: BoardRecord, position: int, total: int, *, show_names: bool = False) -> str:
     """One progress line for a board, printed as the run goes."""
     label = board_label(record, show_names)
-    if record.outcome in (Outcome.OK, Outcome.OK_EMPTY):
+    if record.not_modified:
+        detail = f"{record.postings_seen} postings, unchanged since the last read (HTTP 304)"
+    elif record.outcome in (Outcome.OK, Outcome.OK_EMPTY):
         detail = f"{record.postings_seen} postings"
         if record.postings_new is not None:
             detail += (
@@ -178,6 +231,8 @@ def board_line(record: BoardRecord, position: int, total: int, *, show_names: bo
             detail += f", named {record.vendor_company_name!r} by the vendor"
     elif record.outcome is Outcome.UNSUPPORTED:
         detail = "this system is not read yet"
+    elif record.outcome is Outcome.RECENT:
+        detail = record.error_detail or "read recently"
     else:
         detail = _reason(record)
     return f"[{position}/{total}] {label}: {record.outcome.value}, {detail}"
@@ -197,11 +252,18 @@ def to_text(report: RunReport, *, show_names: bool = False) -> str:
     """Return the totals as plain text, for the terminal."""
     data = to_dict(report, show_names=show_names)
     boards = data["boards"]
+    companies = data["companies"]
     postings = data["postings"]
+    unchanged = data["boards_not_modified"]
     lines = [
         f"{_heading(report)}: {report.status} ({_when(report)})",
-        f"Boards:   {boards['listed']} listed, {boards['checked']} checked, {boards['failed']} failed, "
+        f"Boards:   {boards['listed']} listed, {boards['checked']} checked"
+        + (f" ({unchanged} unchanged)" if unchanged else "")
+        + f", {boards['recent']} recently read, {boards['failed']} failed, "
         f"{boards['skipped']} skipped, {boards['not_covered']} not covered",
+        f"Companies: {companies['listed']} listed, {companies['covered']} covered, "
+        f"{companies['partial']} partly covered, {companies['not_read']} not read, "
+        f"{companies['not_covered']} not covered",
         "Postings: " + _postings_line(postings),
         f"Requests: {report.requests_sent} sent of at most {report.request_cap}",
     ]

@@ -15,7 +15,7 @@ from datetime import timedelta
 from typing import Any
 
 from fakes import START, CountingClient, FakeSource, board, not_found, posting
-from job_ledger.discovery import RunReport, run_discovery
+from job_ledger.discovery import READ_FLOOR, RunReport, run_discovery
 from job_ledger.models import ErrorKind, FetchError
 
 MAIN = board("greenhouse", "exampleco", company="Example Co", index=1)
@@ -48,10 +48,12 @@ def _day(number: int) -> dict[str, Any]:
     return {"exampleco": content[number], "nosuchboard": not_found()}
 
 
-def run_day(store: Any, number: int) -> RunReport:
-    """Run one day of the story against ``store``."""
+def run_day(
+    store: Any, number: int, *, read_floor: timedelta = READ_FLOOR, hours: float = 0
+) -> RunReport:
+    """Run one day of the story against ``store``, ``hours`` after the usual time."""
     source = FakeSource(boards=_day(number))
-    moment = START + timedelta(days=number - 1)
+    moment = START + timedelta(days=number - 1, hours=hours)
     return run_discovery(
         BOARDS,
         client=CountingClient(),
@@ -61,6 +63,7 @@ def run_day(store: Any, number: int) -> RunReport:
         code_version="test",
         request_cap=26,
         adapters={"greenhouse": source.adapter()},
+        read_floor=read_floor,
     )
 
 

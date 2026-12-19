@@ -5,7 +5,8 @@ It sends GET requests only, over HTTPS only, and only to the hosts in
 failures with growing waits, honours ``Retry-After``, caps the requests of a
 run and the size of a response, and never follows a redirect. It ignores
 proxy and certificate settings in the environment, so its connections go
-straight to those hosts.
+straight to those hosts. It can ask whether a response has changed since an
+earlier one (``If-None-Match``), and it reads each host's robots.txt.
 
 There is no way to send a POST with it: an application can only be submitted
 by the owner, by hand.
@@ -16,18 +17,20 @@ from __future__ import annotations
 import json
 import math
 import random
+import re
 import time
 from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from typing import Any
+from typing import Any, NoReturn
 
 import httpx
 
 from job_ledger import __version__
 from job_ledger.models import ErrorKind, FetchError
+from job_ledger.robots import RobotsPolicy
 
 ALLOWED_HOSTS = frozenset(
     {
@@ -47,9 +50,51 @@ DEFAULT_USER_AGENT = (
 RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 BLOCKED_STATUSES = frozenset({401, 403})
 
+# RFC 9309 asks crawlers to read at least 500 KiB of a robots.txt; the rest
+# may be ignored.
+MAX_ROBOTS_BYTES = 512 * 1024
+
+# An entity tag as RFC 9110 writes it, strong or weak, kept short. Anything
+# else in an ETag header is ignored rather than sent back.
+_ETAG = re.compile(r'^(?:W/)?"[\x21\x23-\x7e]{0,200}"$')
+
 
 class PolicyError(Exception):
     """The client was asked to send a request it never sends."""
+
+
+@dataclass(frozen=True)
+class Page:
+    """One JSON response, or a note that it has not changed.
+
+    ``not_modified`` is true when the server answered 304 to a request that
+    named an earlier response's ETag; ``data`` is then None.
+    """
+
+    data: Any
+    etag: str | None = None
+    not_modified: bool = False
+
+
+@dataclass(frozen=True)
+class RobotsFile:
+    """A host's robots.txt. ``text`` is None when the server has none for us (HTTP 4xx)."""
+
+    status: int
+    text: str | None
+
+
+def _target(url: str, params: Mapping[str, str] | None) -> str:
+    """The path and query of a request, as robots.txt rules are matched against them."""
+    return httpx.URL(url, params=params).raw_path.decode("ascii")
+
+
+def usable_etag(value: str | None) -> str | None:
+    """Return an ETag that may be sent back to the server, or None."""
+    if not value:
+        return None
+    value = value.strip()
+    return value if _ETAG.match(value) else None
 
 
 @dataclass(frozen=True)
@@ -122,6 +167,10 @@ class PoliteClient:
         self._rng = rng
         self._requests_by_host: Counter[str] = Counter()
         self._next_allowed: dict[str, float] = {}
+        # When the last request to each host ended, for a gap set afterwards.
+        self._last_end: dict[str, float] = {}
+        self._intervals: dict[str, float] = {}
+        self._robots: dict[str, RobotsPolicy] = {}
         self._paused: set[str] = set()
         # The request hook runs before every request the underlying client
         # sends, so the GET-only and host rules hold even if a later change
@@ -157,9 +206,96 @@ class PoliteClient:
     def requests_to(self, host: str) -> int:
         return self._requests_by_host[host]
 
+    def set_min_interval(self, host: str, seconds: float) -> None:
+        """Space requests to ``host`` by ``seconds``, if that is longer than the usual gap.
+
+        The gap holds from the end of the last request already sent, such as
+        the robots.txt request that asked for it.
+        """
+        interval = max(self.limits.min_interval_s, seconds)
+        self._intervals[host] = interval
+        if host in self._last_end:
+            self._not_before(host, self._last_end[host] + interval)
+
+    def set_robots_policy(self, host: str, policy: RobotsPolicy) -> None:
+        """Refuse, from now on, every request to ``host`` that ``policy`` disallows."""
+        self._robots[host] = policy
+
     def get_json(self, url: str, params: Mapping[str, str] | None = None) -> Any:
         """GET ``url`` and return its JSON body, or raise ``FetchError``."""
+        return self.get_page(url, params).data
+
+    def get_page(
+        self, url: str, params: Mapping[str, str] | None = None, *, etag: str | None = None
+    ) -> Page:
+        """GET ``url`` and return its JSON body with its ETag, or raise ``FetchError``.
+
+        With ``etag``, the server is asked to answer 304 if the response has
+        not changed since the one that carried that ETag.
+        """
+        etag = usable_etag(etag)
+        headers = {"If-None-Match": etag} if etag else {}
+
+        def interpret(host: str, status: int, response_headers: httpx.Headers, body: bytes) -> Page:
+            returned = usable_etag(response_headers.get("etag"))
+            if status == 304 and etag:
+                self._check_challenge(status, response_headers)
+                return Page(None, returned or etag, not_modified=True)
+            return Page(self._interpret(host, status, response_headers, body), returned)
+
+        return self._send(url, params, headers, interpret, body_wanted=lambda status: status == 200)
+
+    def get_robots_txt(self, host: str) -> RobotsFile:
+        """Read ``host``'s robots.txt, or raise ``FetchError`` if it cannot be read.
+
+        As RFC 9309 says, HTTP 4xx means the host has no robots.txt for us. A
+        server error, a network failure or a redirect raises: the cautious
+        reading is that the host asks for nothing to be read.
+        """
+
+        def interpret(
+            host: str, status: int, response_headers: httpx.Headers, body: bytes
+        ) -> RobotsFile:
+            self._check_challenge(status, response_headers)
+            if 200 <= status < 300:
+                return RobotsFile(status, body.decode("utf-8", errors="replace"))
+            if 400 <= status < 500 and status not in RETRY_STATUSES:
+                return RobotsFile(status, None)
+            self._raise_for_status(host, status, response_headers)
+
+        return self._send(
+            f"https://{host}/robots.txt",
+            None,
+            {"Accept": "text/plain"},
+            interpret,
+            body_wanted=lambda status: 200 <= status < 300,
+            body_cap=MAX_ROBOTS_BYTES,
+            truncate=True,
+        )
+
+    # --- internals ---------------------------------------------------------
+
+    def _send[T](
+        self,
+        url: str,
+        params: Mapping[str, str] | None,
+        headers: Mapping[str, str],
+        interpret: Callable[[str, int, httpx.Headers, bytes], T],
+        *,
+        body_wanted: Callable[[int], bool],
+        body_cap: int | None = None,
+        truncate: bool = False,
+    ) -> T:
+        """Send one GET, with the caps, spacing and retries, and interpret its answer."""
         host = check_request("GET", httpx.URL(url), self._allowed_hosts)
+        policy = self._robots.get(host)
+        # Every address is checked, not only a board's first: a follow-up
+        # request has its own query.
+        if policy is not None and not policy.allows(_target(url, params)):
+            raise FetchError(
+                ErrorKind.ROBOTS, "not requested: the host's robots.txt disallows this address"
+            )
+        cap = self.limits.max_response_bytes if body_cap is None else body_cap
         error: FetchError | None = None
         for attempt in range(1, self.limits.max_attempts + 1):
             try:
@@ -172,18 +308,21 @@ class PoliteClient:
             self._wait_for_turn(host)
             self._requests_by_host[host] += 1
             try:
-                return self._attempt(host, url, params)
+                status, response_headers, body = self._attempt(
+                    url, params, headers, body_wanted, cap, truncate
+                )
+                return interpret(host, status, response_headers, body)
             except _Retry as retry:
                 error = retry.error
                 wait = self._backoff(attempt) if retry.wait is None else retry.wait
                 self._not_before(host, self._clock() + wait)
             finally:
-                self._not_before(host, self._clock() + self.limits.min_interval_s)
+                self._last_end[host] = self._clock()
+                interval = self._intervals.get(host, self.limits.min_interval_s)
+                self._not_before(host, self._last_end[host] + interval)
                 self._client.cookies.clear()
         assert error is not None
         raise error
-
-    # --- internals ---------------------------------------------------------
 
     def _guard(self, request: httpx.Request) -> None:
         check_request(request.method, request.url, self._allowed_hosts)
@@ -218,13 +357,25 @@ class PoliteClient:
         ceiling = min(self.limits.backoff_cap_s, self.limits.backoff_base_s * 2**attempt)
         return ceiling / 2 + self._rng() * ceiling / 2
 
-    def _attempt(self, host: str, url: str, params: Mapping[str, str] | None) -> Any:
+    def _attempt(
+        self,
+        url: str,
+        params: Mapping[str, str] | None,
+        headers: Mapping[str, str],
+        body_wanted: Callable[[int], bool],
+        cap: int,
+        truncate: bool,
+    ) -> tuple[int, httpx.Headers, bytes]:
         started = self._clock()
         try:
-            with self._client.stream("GET", url, params=params) as response:
+            with self._client.stream("GET", url, params=params, headers=headers) as response:
                 status = response.status_code
-                headers = response.headers
-                body = self._read_body(response, started) if status == 200 else b""
+                response_headers = response.headers
+                body = (
+                    self._read_body(response, started, cap, truncate)
+                    if body_wanted(status)
+                    else b""
+                )
         except httpx.TimeoutException:
             raise _Retry(FetchError(ErrorKind.TIMEOUT, "the request timed out")) from None
         except httpx.TransportError:
@@ -233,15 +384,17 @@ class PoliteClient:
             raise FetchError(
                 ErrorKind.INVALID_RESPONSE, "the response could not be decoded"
             ) from None
-        return self._interpret(host, status, headers, body)
+        return status, response_headers, body
 
-    def _read_body(self, response: httpx.Response, started: float) -> bytes:
-        cap = self.limits.max_response_bytes
+    def _read_body(
+        self, response: httpx.Response, started: float, cap: int, truncate: bool = False
+    ) -> bytes:
+        """Read a response body of at most ``cap`` bytes, or only its first ``cap`` bytes."""
         too_large = FetchError(
             ErrorKind.TOO_LARGE, f"the response is larger than {cap} bytes", response.status_code
         )
         declared = response.headers.get("content-length", "")
-        if declared.isdigit() and int(declared) > cap:
+        if declared.isdigit() and int(declared) > cap and not truncate:
             raise too_large
         codings = [
             coding.strip().lower()
@@ -259,17 +412,23 @@ class PoliteClient:
         chunks: list[bytes] = []
         size = 0
         for chunk in response.iter_bytes():
-            size += len(chunk)
-            if size > cap:
+            if size + len(chunk) > cap:
+                if truncate:
+                    chunks.append(chunk[: cap - size])
+                    break
                 raise too_large
+            size += len(chunk)
             if self._clock() - started > self.limits.total_timeout_s:
                 raise _Retry(FetchError(ErrorKind.TIMEOUT, "the response took too long"))
             chunks.append(chunk)
         return b"".join(chunks)
 
-    def _interpret(self, host: str, status: int, headers: httpx.Headers, body: bytes) -> Any:
+    def _check_challenge(self, status: int, headers: httpx.Headers) -> None:
         if headers.get("cf-mitigated", "").lower() == "challenge":
             raise FetchError(ErrorKind.BLOCKED, "the server answered with a challenge page", status)
+
+    def _interpret(self, host: str, status: int, headers: httpx.Headers, body: bytes) -> Any:
+        self._check_challenge(status, headers)
         if status == 200:
             try:
                 return json.loads(body)
@@ -277,6 +436,10 @@ class PoliteClient:
                 raise FetchError(
                     ErrorKind.INVALID_RESPONSE, "the response is not valid JSON", status
                 ) from None
+        self._raise_for_status(host, status, headers)
+
+    def _raise_for_status(self, host: str, status: int, headers: httpx.Headers) -> NoReturn:
+        """Raise the error, or the retry, that an unwanted status calls for."""
         if status in RETRY_STATUSES:
             kind = ErrorKind.RATE_LIMITED if status == 429 else ErrorKind.HTTP_ERROR
             retry_after = self._retry_after(headers)
@@ -302,6 +465,12 @@ class PoliteClient:
         if status in BLOCKED_STATUSES:
             raise FetchError(
                 ErrorKind.BLOCKED, f"the server refused the request (HTTP {status})", status
+            )
+        if status == 304:
+            raise FetchError(
+                ErrorKind.INVALID_RESPONSE,
+                "HTTP 304 to a request that named no earlier response",
+                status,
             )
         if 300 <= status < 400:
             raise FetchError(

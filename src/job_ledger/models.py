@@ -31,10 +31,17 @@ class Outcome(StrEnum):
 
     OK = "ok"
     OK_EMPTY = "ok_empty"
+    # Not requested: an earlier run requested it less than 6 hours ago, and
+    # what that run found stands.
+    RECENT = "recent"
     NOT_FOUND = "not_found"
     ERROR = "error"
     SKIPPED = "skipped"
     UNSUPPORTED = "unsupported"
+
+
+# A board with one of these outcomes has a complete read this run.
+READ_OUTCOMES = frozenset({Outcome.OK, Outcome.OK_EMPTY})
 
 
 class ErrorKind(StrEnum):
@@ -52,6 +59,11 @@ class ErrorKind(StrEnum):
     REDIRECT = "redirect"
     REQUEST_CAP = "request_cap"
     HOST_PAUSED = "host_paused"
+    # The host's robots.txt disallows the board, or could not be read.
+    ROBOTS = "robots"
+    # Requested less than 6 hours earlier, and that request did not end in a
+    # complete read, so there is no read to stand in for this run.
+    TOO_SOON = "too_soon"
     INTERNAL = "internal"
 
 
@@ -140,6 +152,9 @@ class BoardRecord:
     postings_reopened: int | None = None
     warnings: tuple[str, ...] = ()
     vendor_company_name: str | None = None
+    # True when the server said the board had not changed (HTTP 304): the
+    # stored postings were confirmed without being sent again.
+    not_modified: bool = False
 
 
 def make_posting(

@@ -1,0 +1,395 @@
+# job-ledger specification
+
+A job-search agent for one person. Its point is trust: every day it shows what it checked and estimates what it missed, so the owner can stop searching by hand.
+
+This file is the source of truth for scope, data model, receipts, milestones and tests. Section 1 lists the choices the owner has not confirmed. External facts were checked against the linked pages on 2026-12-17. "Observed" means seen in a live response but not documented by the vendor.
+
+Rules that hold in every milestone:
+
+- Public job-board APIs only, read with GET requests. No LinkedIn. No site that needs a login. Polite rate limits.
+- The agent never submits an application, and no code path exists that could.
+- It never invents experience. Every factual claim in a prep packet links to a stored source.
+- The resume, the preferences and the real company list stay out of the repository, its logs and its test fixtures.
+- Free plans only, and a spending cap on every run that calls the Claude API. The model name is one configuration value.
+- The finished pipeline runs without Claude Code.
+
+Contents: 1 Assumptions to confirm, 2 Core flows, 3 Out of scope, 4 Where it runs and its secrets, 5 Data model, 6 How each receipt is computed, 7 Milestones in build order, 8 Test plan, 9 Done checklist, 10 Sources.
+
+## 1. Assumptions to confirm
+
+Already decided by the owner: the scope is the approved company list plus a wider sweep; matches are built before the other receipts; the daily run and every Claude API call happen in GitHub Actions. Role types, terms, locations and work authorization are recorded in `profile/preferences.toml` on the laptop and are deliberately not written here.
+
+Everything below was undecided when the questions stopped. Each entry is the simpler option, followed by the alternative and the first milestone it affects. Edit this section when a choice is confirmed or changed.
+
+### Where things run
+
+- **A1. Only GitHub Actions calls Claude or writes daily data.** Two instructions differ slightly ("not on my laptop" and "GitHub Actions or on my laptop"). This spec takes the stricter one. The laptop runs tests with Claude mocked, dry runs of discovery, the owner's command-line tool (A28) and resume rendering. The brief's "key in `.env`" is therefore not needed: the laptop holds no Claude key. *Alternative:* allow paid runs from the laptop too. (M3)
+- **A2. Free plans with written upgrade triggers.** Supabase Free, Vercel Hobby and GitHub's included Actions minutes, with no payment card. Upgrade is considered when the database passes 400 MB, the project is paused once, or a restore is needed. (M2)
+- **A3. Daily run at 13:17 UTC.** Off the hour on purpose, because GitHub delays scheduled runs at busy times. *Alternative:* any other time. (M2)
+
+### Discovery
+
+- **A4. Three systems are read: Greenhouse, Lever and Ashby.** A company on any other system (Workday, Oracle, iCIMS, its own site) is shown every day as "not covered, check by hand" with a link. In one public list of about 5,200 open postings sampled on 2026-12-17, the three systems held 25% of postings and Workday alone 33%, so this gap is large and is always displayed. *Alternative:* add other documented feeds (Gem, Pinpoint, Personio, Teamtailor, Workable) once two target companies use one. (M1)
+- **A5. The sweep is the list's boards plus boards the second method reveals.** No rotation through open directories of tens of thousands of boards. *Alternative:* a slow, titles-only rotation under a fixed daily request cap. (M5)
+- **A6. "Closed" means "no longer listed".** A posting closes as soon as one complete, successful read of its board does not contain it, and reopens if it returns. A failed or partial read closes nothing. It never means "filled". *Alternative:* wait for two reads in a row. (M1)
+- **A7. The client identifies itself with a generic name and version and no contact address.** No personal address lands in other companies' server logs. *Alternative:* set `JOB_LEDGER_USER_AGENT` to include a dedicated alias address, which is the more courteous form. (M1)
+- **A8. The committed company list is a placeholder.** It holds the three vendors' own job boards and Lever's demo board. They exercise the code and are unrelated to the owner's search. (M1)
+- **A9. Every posting copy gets its own row and decision.** Counts are postings. Copies of one Greenhouse job (same internal job ID) are grouped only when the miss rate is estimated. (M1, M5)
+
+### Profile and decisions
+
+- **A10. Private inputs reach GitHub Actions as repository secrets.** `PROFILE_TEXT`, `PREFERENCES_TOML` and `COMPANIES_TOML` are written from files in `profile/` with `gh secret set`. The profile text has no name, email, phone or address, and the owner reads it before uploading. Every decision stores a fingerprint of the profile it used. *Alternative:* versioned rows in the private database, which lets the dashboard show the profile text. (M2, M3)
+- **A11. One resume source file: `profile/resume.yaml` in RenderCV's format.** It feeds matching (without contact details) and resume rendering. *Alternative:* plain Markdown for matching and a separate file for rendering. (M3)
+- **A12. A match is a posting in one of the owner's role types, in an acceptable location and term, for which the owner is eligible.** It does not mean "I would apply". The daily list is ordered by a fixed rule (preferred locations first, then newest), not by a model score. *Alternatives:* "worth reading in full", or the stricter "I would apply"; a model fit rank. (M3)
+- **A13. Three logged outcomes, not two.** Match, no-match, and "not decided" with its cause (cap reached, model refused, output cut off, output invalid, no description). This changes the brief's "match or no-match" wording so that a posting nobody judged is never recorded as a no-match. (M3)
+- **A14. Fixed rules run before the model.** They log a no-match with the rule's name, at no cost, when a title has none of the words for the wanted kind of role or the location is clearly outside the wanted country. Anything doubtful goes to the model. (M3)
+- **A15. A posting that fits but does not state a term or year is a match tagged "term not stated".** One that names only another term is a no-match with that reason. (M3)
+- **A16. Model `claude-opus-5-5` by default, in one variable, with a $1.00 cap per matching run.** Postings past the cap are logged "not decided: cap reached" and go first the next day. Opus is the default because current guidance for new code is to use it unless the owner names another model, and trading quality for cost is the owner's call. The cost difference is large: about $13.80 per 1,000 postings on Opus 5.5, $6.90 on Sonnet 5.5 and $0.35 on Haiku 5.5, before caching, from token sizes that are assumed and not yet measured. A $1 run therefore judges roughly 70, 140 or 2,900 postings. Milestone 3 measures real token counts first and milestone 6 compares models on the labeled set. *Alternative:* `claude-haiku-5-5` or `claude-sonnet-5-5`; a different cap. (M3)
+- **A17. When the profile, the instructions or the model changes, only open postings are decided again, under the cap.** Old decisions are kept as history. (M3)
+
+### Receipts
+
+- **A18. The second discovery method is a public community list of openings on GitHub, used only as a checker.** Its address is configuration, not code. Search APIs were ruled out: Brave's terms forbid storing results, Google's search API closes on 2027-01-01 and Bing's is retired. The list has no licence, so it is used privately and only totals and outbound links are ever shown. *Alternative:* add a logged weekly hand search as a third method. (M5)
+- **A19. The miss rate is shown as a floor over a rolling 28 days.** With fewer than 7 postings found by both methods, only the counts are shown, marked "not enough data". With none, it reads "not estimable". (M5)
+- **A20. 100 hand labels, once.** 40 random predicted matches, 40 random model no-matches and 20 random rule rejects, labeled blind with yes or no plus an "unsure" tick. No daily labeling. With this size the check on rejected postings is weak (section 6.3). *Alternative:* 160 labels plus about 3 blind labels a day. (M6)
+- **A21. No pass or fail stop rule yet.** The receipts show the numbers with their ranges and the owner decides. A suggested bar to adopt later: the lower limit of recall at least 70%, and no match found among audited rejects. (M6)
+
+### Prep and applying
+
+- **A22. Shortlisting queues a prep packet for the next daily run,** or sooner if the owner starts the workflow by hand. Prep has its own cap of $3.00 per run. (M7)
+- **A23. Prep sources are the posting, pages on the company's own site and addresses the owner adds.** The pipeline fetches and stores its own copies. No web search in the first version. (M7)
+- **A24. Resume tailoring selects and reorders the owner's own bullets, wording unchanged.** Answers are drafted only from facts in the profile, each sentence tied to the fact it uses, and the owner edits and approves them. *Alternative:* allow rephrasing, shown side by side for approval. (M8)
+- **A25. Employer rules on AI-assisted applications are not checked automatically.** Each application packet carries a reminder and a field for the policy link. Some employers restrict this, so the check is the owner's. *Alternative:* a per-employer policy flag that switches the tool to critique-only. (M8)
+- **A26. Work-authorization answers are copied word for word from the preferences file and never generated.** Salary, demographic, equal-opportunity and legal questions are always left for the owner. (M8)
+- **A27. Application questions come from Greenhouse's public form data where it exists.** For Lever and Ashby the owner pastes them, because those feeds do not expose them. (M8)
+
+### Dashboard and operations
+
+- **A28. The dashboard is view-only.** The owner shortlists, marks applied, dismisses, labels, pastes questions and approves drafts with a small command-line tool on the laptop, which can write only to those owner-action tables. *Alternative:* buttons in the dashboard, which needs a sign-in and write rules. (M4)
+- **A29. The dashboard is locked with Vercel Authentication on every deployment.** Vercel documents this as free on Hobby, production included. It is tested at the first deploy by opening the production address in a private window. If the test fails, a sign-in is added before any real data is shown. (M4)
+- **A30. The interview demo is a separate deployment that reads only invented fixtures and holds no database credentials.** The real dashboard is never shown. (M9)
+- **A31. Node.js is not installed on the laptop.** The dashboard is built in CI or a cloud session until the owner approves `winget install OpenJS.NodeJS.LTS`. (M4)
+- **A32. Posting text is kept while a posting is listed and for 90 days after.** Rows, decisions and dates are permanent, and labeled postings keep their text. (M9)
+- **A33. A weekly encrypted database dump is made in GitHub Actions and kept 90 days.** The free database has no backups. (M9)
+- **A34. The owner learns of trouble from GitHub's failed-run email and a "data is stale" banner on the dashboard.** No other alerts. (M4)
+- **A35. The applications spreadsheet is not imported.** The owner turns it into the company list by hand, or exports it to `profile/` for a later session to help. (M2)
+
+## 2. Core flows
+
+Terms used below. A **board** is one company's job listing on one system. A **posting** is one entry on a board. A **run** is one execution of the pipeline. A **complete read** is a successful response that provably holds the whole board. A **receipt** is a figure the owner can check, with the counts it was computed from.
+
+### 2.1 Discovery
+
+The run reads each board in the company list with one request to the vendor's documented feed.
+
+| System | Request | Complete when | Documented at |
+| --- | --- | --- | --- |
+| Greenhouse | `GET https://boards-api.greenhouse.io/v1/boards/{token}/jobs?content=true` | the number of jobs equals `meta.total` | [Job Board API](https://docs.greenhouse.io/job-board.html) |
+| Lever | `GET https://api.lever.co/v0/postings/{site}?mode=json` (EU: `api.eu.lever.co`) | a follow-up request with `skip` set to the number received returns an empty list | [Postings API](https://github.com/lever/postings-api) |
+| Ashby | `GET https://api.ashbyhq.com/posting-api/job-board/{name}?includeCompensation=true` | the response parses and has a `jobs` list | [Job postings API](https://developers.ashbyhq.com/docs/public-job-posting-api) |
+
+None of the three needs credentials for these requests. Behaviour relied on but only observed: all three answer an unknown board with HTTP 404; Lever returns a whole board when no `limit` is given, which is why the follow-up request exists; Ashby's `id` field is absent from its field table, so the last segment of `jobUrl` is the fallback. Lever site names are case-sensitive, so the list stores them exactly.
+
+**Stable ID.** `<system>:<board token in lower case>:<vendor posting ID>`, for example `greenhouse:exampleco:4012345`. Titles, links and requisition numbers are never identity. Vendors do not promise that an ID survives a repost, so a role can return under a new ID. That is counted as a new posting.
+
+**What is stored per posting.** Title, link, apply link, location text and list, workplace type (onsite, remote, hybrid), employment type as the vendor words it, department, team, compensation summary where the feed has one, description as plain text, whether the vendor lists it publicly, the vendor's own date (labelled as theirs, never used for "new"), and the group key for copies of one Greenhouse job. Greenhouse sends descriptions as escaped HTML, which is unescaped and stripped to text.
+
+**Content fingerprint.** SHA-256 over the cleaned title, locations, workplace type, employment type and description, with a version prefix. A changed fingerprint is how an edit is detected, because Lever and Ashby give no edit date and Greenhouse's is unreliable.
+
+**Sync.** Each complete read is compared with what is stored for that board:
+
+| Case | Result |
+| --- | --- |
+| ID not stored | new posting, event `first_seen` (marked `backlog` on a board's first complete read) |
+| Stored open, fingerprint differs | fields updated, event `changed` |
+| Stored open, same fingerprint | `last_seen` updated, no event |
+| Stored open, absent from this read | closed, event `closed` |
+| Stored closed, present again | reopened, event `reopened` |
+
+A read that fails, or that cannot be shown to be complete, changes nothing for that board's postings and is recorded as an error with a reason. Events are append-only: the database rejects updates and deletes on them.
+
+**Politeness.** Requests are sequential, with at least 2 seconds between requests to one host (Lever's robots.txt asks for 1; the others state nothing). Only GET exists in the client, and only the three API hosts (plus Lever's EU host) are allowed. Redirects are not followed. Up to 3 attempts are made on a network error or HTTP 429, 500, 502, 503 or 504, waiting longer each time and honouring `Retry-After`; a `Retry-After` above 5 minutes defers the board to the next run. Other 4xx answers are never retried. A run sends at most twice as many requests as there are boards plus 20, and at most 200 to one host. After 3 boards in a row fail on one host for a host-level reason, the rest of that host's boards are skipped for the run. A block or CAPTCHA is a logged error and a stop, never worked around.
+
+Milestone 2 adds three things before the daily schedule is switched on: a robots.txt check per host per run (4xx means no restriction, 5xx means skip the host), `If-None-Match` revalidation so an unchanged board costs an empty 304 response, and a floor of 6 hours between reads of one board.
+
+**Company list.** A TOML file of `[[board]]` entries: `company`, `ats`, `token`, and optionally `region` (`eu` for Lever's EU host) and `enabled`. The committed `config/companies.example.toml` is the placeholder. The real list is private (A10).
+
+**Every board is accounted for.** Each board ends a run with exactly one outcome: `ok`, `ok_empty`, `not_found`, `error`, `skipped` or `unsupported` (a system with no adapter). The report's board counts always add up to the number listed.
+
+### 2.2 Decisions
+
+Every posting gets a logged decision against the owner's profile with a one-line reason. Nothing is silently dropped.
+
+**Private inputs** (all in gitignored `profile/`):
+
+| File | Holds | Leaves the laptop as |
+| --- | --- | --- |
+| `resume.yaml` | the resume in RenderCV's format, contact details included | never in full |
+| `profile_for_matching.md` | built from `resume.yaml` by a local command with name, email, phone, address and links removed; the owner reads it first | secret `PROFILE_TEXT` |
+| `preferences.toml` | what counts as in scope | secret `PREFERENCES_TOML` |
+| `companies.toml` | the real company list | secret `COMPANIES_TOML` |
+| `rubric.md` | the written definition of a match, with worked examples | never (only its fingerprint) |
+
+`preferences.toml` keys: `search.employment_types` and `search.seasons` (the kind of role and the terms wanted), `roles.families` (role types that count), `locations.country`, `locations.preferred`, `locations.anywhere_in_country_ok`, `locations.remote_ok`, `locations.hybrid_ok`, and `work_authorization.statement` (copied word for word into answers, never generated).
+
+**Steps for each posting that is new, changed, or not yet decided under the current matcher version:**
+
+1. Rules. Conservative, written rules can log a no-match with the rule's name and no model call (A14).
+2. Model. Remaining postings go to Claude with the profile and rubric as a cached prefix and the posting after it. The answer is structured: outcome, a fixed reason category, one sentence under 200 characters that cites a fact from the posting (never from the resume), and tags such as "term not stated".
+3. Log. One new row per decision, stamped with the posting's fingerprint, the matcher version, the full model ID, token usage, cost and stop reason. Decisions are never overwritten.
+
+The **matcher version** is a hash of the model ID, the instructions, the rules, the output schema, the profile fingerprint and the preferences fingerprint. A refusal, a cut-off answer or an answer that fails validation becomes "not decided" with that cause, is counted in the report and is retried first on the next run. There is no automatic switch to another model, so measured precision and recall describe one model. Current models reject sampling settings such as temperature, so repeatability comes from stored decisions, not from re-running.
+
+**Spending cap.** Before each call the pipeline reserves the worst case (counted input tokens at the input price plus the maximum output at the output price). If that would cross the cap, the posting is logged "not decided: cap reached" and the run stops calling the model. After each call the exact cost from the response's usage is added. Prices live in a table keyed by model ID, and a model with no price entry stops the run before it starts. The Claude Console offers only monthly limits, so the owner also sets one there as a backstop.
+
+### 2.3 Receipts
+
+Five receipts, each defined in section 6: the daily coverage report, the estimated miss rate, the matcher's precision and recall, the receipt inside each prep packet, and the spending receipt.
+
+### 2.4 Prep
+
+For each match the owner shortlists, a packet on the company and the role.
+
+1. The pipeline fetches each source itself with the polite client: GET only, robots.txt respected, nothing behind a login. It stores the text, its SHA-256, the address and the fetch time.
+2. Claude extracts claims with citations switched on over the stored text. Citations cannot be combined with structured output in one request, so this call returns lines of text, and any line without a citation is dropped and counted.
+3. Code checks that each quoted passage is present in the stored copy. A miss becomes "quote not found".
+4. A second pass is a fresh request that sees only the claim, the quoted sentence with its neighbours, and the source's title and date. It returns supported, partly supported, not supported or not checkable.
+5. The packet shows supported claims with quote, link and fetch time. Partly supported claims are flagged. Everything else stays visible in a "dropped" list with its reason.
+6. A separate section, marked "not source-checked", holds suggestions drawn only from the profile and the posting.
+
+What this does not catch: a source that is wrong, stale or self-promotional; a real quote about a namesake; a fact nobody extracted; pages that need JavaScript. Published audits found automatic claim checkers right about four times in five, so the packet shows its dropped claims instead of hiding them.
+
+### 2.5 Applying
+
+The agent prepares; the owner submits.
+
+- Questions come from Greenhouse's public single-job request (`questions=true`) or from the owner's paste (A27).
+- The tailored resume is a selection and ordering of bullet IDs from `resume.yaml`. Code copies the text, so nothing can be invented. It is rendered on the laptop, where the contact details are.
+- Each answer sentence carries the ID of the fact it rests on. Code rejects a sentence with no fact, or with a number, date, employer or tool name that its fact does not contain.
+- Sensitive questions follow A26.
+- The owner approves the exact text. The approval is logged with a hash of what was approved.
+- There is no submit path. A test asserts that the only HTTP method the job-board client can send is GET.
+
+### 2.6 Dashboard
+
+A view-only Next.js site on Vercel, reading the database server-side.
+
+- **Today.** One of three plain verdicts, then today's matches in the A12 order. "Complete" needs a run finished today, every board read and every posting decided. "Complete with gaps" lists each gap: failed boards, companies not covered, postings not decided. "No complete run today" appears 3 hours after the scheduled time.
+- **Decisions.** Every decision with its reason, searchable, including no-matches.
+- **Receipts.** The figures of section 6 with their counts and dates.
+- **Companies.** One coverage state per company per day.
+- **Posting.** Its text, decision history and events.
+
+## 3. Out of scope
+
+- LinkedIn in any form, and any site that needs a login or a paywall bypass.
+- Submitting applications, filling web forms, or any request other than GET to a job-board host.
+- Undocumented, internal or robots-disallowed feeds. Workday, Oracle, iCIMS and company-own sites are reported as not covered.
+- Search-engine scraping and search APIs.
+- Reading email, finding referrals or contacts, scheduling interviews, tracking stages after "applied".
+- Standalone cover letters. One is drafted only when a posting's own form asks for it.
+- Measuring the claim checker's own accuracy with hand labels. It is listed as a risk instead.
+- More than one user, a mobile app, or alerts beyond A34.
+- Any public deployment that holds real data.
+
+## 4. Where it runs and its secrets
+
+| Place | Runs | Holds |
+| --- | --- | --- |
+| GitHub Actions | CI, the daily run, every Claude call, migrations, the paid quality check, backups | repository secrets and variables |
+| Laptop | tests, discovery dry runs, the owner's command-line tool, resume rendering | `profile/`, `.env` |
+| Supabase (Free) | Postgres | the data |
+| Vercel (Hobby) | the dashboard | one read-only database address |
+
+| Name | Kind | Used by | From |
+| --- | --- | --- | --- |
+| `DATABASE_URL` | GitHub secret | daily run, migrations | M2 |
+| `COMPANIES_TOML` | GitHub secret | daily run | M2 |
+| `DAILY_RUN_ENABLED` | GitHub variable | switches the schedule on when `true` | M2 |
+| `ANTHROPIC_API_KEY` | GitHub secret | matching, prep, applying, quality check | M3 |
+| `PROFILE_TEXT`, `PREFERENCES_TOML` | GitHub secrets | matching and later | M3 |
+| `CLAUDE_MODEL`, `MATCH_RUN_CAP_USD`, `PREP_RUN_CAP_USD` | GitHub variables | matching, prep | M3 |
+| `DASHBOARD_DATABASE_URL` | Vercel variable, server-only | dashboard | M4 |
+| `OWNER_DATABASE_URL` | laptop `.env` | owner's command-line tool | M4 |
+| `SECOND_SOURCE_URL` | GitHub variable | miss rate | M5 |
+| `BACKUP_PASSPHRASE` | GitHub secret | backups | M9 |
+| `JOB_LEDGER_USER_AGENT` | optional, anywhere | discovery (A7) | M1 |
+| `TEST_DATABASE_URL` | optional, laptop and CI | Postgres tests | M1 |
+
+Facts that shape this. Supabase's direct database host is IPv6-only on the Free plan and GitHub Actions and Vercel reach it over IPv4, so both use the shared pooler: session mode on port 5432 for the pipeline, with the host copied from Supabase's Connect dialog. Free projects pause after about a week of low activity, hold 500 MB and have no automatic backups. GitHub can delay or drop a scheduled run and always runs the workflow file from the default branch. A private repository's free Actions allowance is $12 a month, about 2,000 minutes on the standard Linux runner, and with no payment method on file usage stops when it is used up. Vercel Hobby functions stop at 300 seconds, which is why Vercel serves only the dashboard. GitHub masks secret values in logs, but not reliably once a value is transformed, so the pipeline never prints them.
+
+The code reads environment variables and does not load `.env` by itself. `.claude/settings.json` denies Claude Code any read of `.env`.
+
+## 5. Data model
+
+Postgres, in a schema named `job_ledger`, not `public`, so Supabase's HTTP API does not expose it. Every table has row-level security switched on and no policy, which denies everything to roles other than the owner. The pipeline is the only writer of everything except the owner-action tables of milestone 4. Migrations are numbered SQL files applied by `python -m job_ledger migrate`, which records each file's checksum and refuses to continue if an applied file has changed.
+
+Tables built in milestone 1:
+
+| Table | One row per | Main columns |
+| --- | --- | --- |
+| `schema_migrations` | applied migration | `version`, `checksum`, `applied_at` |
+| `boards` | board | `board_id`, `ats`, `token`, `token_key` (lower case), `api_host`, `company_name`, `origin`; unique on (`ats`, `api_host`, `token_key`) |
+| `runs` | run | `run_id`, `started_at`, `finished_at`, `status` (running, complete, complete_with_errors, failed), `trigger`, `code_version`, `requests_sent` |
+| `board_fetches` | board per run | `run_id`, `board_id`, `fetched_at`, `outcome`, `error_kind`, `error_detail`, `http_status`, `first_read`, `requests_sent`, the six posting counts, `warnings` |
+| `postings` | posting | `posting_id` (the stable ID), `board_id`, `external_id`, `group_key`, the stored fields of section 2.1, `content_hash`, `status` (open, closed), `first_seen_at`, `last_seen_at`, `closed_at`, first and last run |
+| `posting_events` | change | `posting_id`, `run_id`, `event_type` (first_seen, changed, closed, reopened), `occurred_at`, `detail` |
+
+A view, `run_totals`, sums `board_fetches` per run, so the totals have one source.
+
+Tables planned for later milestones. Their columns are fixed when each milestone is built.
+
+| Milestone | Table | Purpose |
+| --- | --- | --- |
+| M2 | `companies` | one row per target company, including those with no readable board, and its coverage state |
+| M3 | `decisions` | one row per decision: posting, fingerprint, outcome, decided by rule or model, reason category, reason, tags, matcher version, model ID, usage, cost, stop reason |
+| M3 | `api_calls` | one row per Claude call: purpose, model, token counts by kind, cost, run |
+| M4 | `owner_status` | shortlisted, applied (with date) or dismissed (with reason), kept apart from the agent's decision |
+| M5 | `second_source_entries` | each entry of the public list: its link, the parsed system, board and posting ID, dates listed, and the posting it was linked to and by which rule |
+| M5 | `miss_rate_snapshots` | each computed estimate with its counts, window and status |
+| M6 | `label_sets`, `label_items` | the frozen sample: stratum, sampling probability, rubric fingerprint, the label and the unsure tick |
+| M6 | `evaluation_runs` | each paid quality check: matcher version, counts, figures, cost |
+| M7 | `sources`, `prep_packets`, `claims` | stored source copies, packets with their receipt, and each claim with quote, checks and verdict |
+| M8 | `application_questions`, `application_packets` | questions with their origin, and the selected bullets, answers, checks and the approval hash |
+
+## 6. How each receipt is computed
+
+Every figure is shown with the counts it came from and the date it was computed. A figure that cannot be computed says why instead of showing a number.
+
+### 6.1 Daily coverage report
+
+Computed from the run's `board_fetches` rows.
+
+| Figure | Definition |
+| --- | --- |
+| Boards listed | enabled entries in the company list |
+| Boards checked | boards with a complete read in this run (`ok` or `ok_empty`) |
+| Boards failed | `not_found` or `error`, each with its reason |
+| Boards skipped | not requested because the request cap was reached or the host was paused; boards on a system with no adapter are counted separately as not covered |
+| Postings seen | postings returned by the complete reads |
+| New | IDs not stored before, on boards that already had a complete read |
+| Backlog | IDs first stored on a board's first complete read, kept apart so day one does not look like a flood of new postings |
+| Changed | stored open postings whose fingerprint differs |
+| Closed | stored open postings absent from a complete read |
+| Reopened | stored closed postings present again |
+| Errors | every failed or skipped board with one reason: not found, HTTP error, network, timeout, rate limited, blocked, incomplete, invalid response, too large, redirect, request cap, host paused |
+| Warnings | a board that lost at least 5 and more than half of its open postings in one read; duplicate IDs in a feed |
+
+Checked, failed, skipped and not covered always add up to listed. In a dry run there is no database, so only boards and postings seen are computed and the others read "not computed". The report is written as JSON and as a Markdown summary. Company names and board tokens appear in logs and reports only when `--show-names` is given, which is used for the placeholder list and on the laptop. A scheduled run with the private list prints totals only and writes the detail to the database.
+
+The run exits with an error when no board could be read or more than a fifth of boards failed, so GitHub sends its failed-run email.
+
+### 6.2 Estimated miss rate
+
+Question answered: of the in-scope postings on boards the agent is able to read, what share did the agent's own discovery miss?
+
+- **Population.** Postings on the three supported systems that pass the scope rule (the same written rule as A14, applied identically to both methods) and were open during the window. The unit is one job: copies of one Greenhouse job count once.
+- **Method one.** The daily feed reads of boards the agent knew from its own sources. `n1` is the number of in-scope jobs it saw in the window.
+- **Method two.** The public list (A18). Each entry's link is parsed into system, board and posting ID. `n2` is the number of parsed, in-scope entries listed in the window. Entries on other systems are counted as "outside reach". Entries whose link cannot be parsed are listed for the owner as "unlinked".
+- **Overlap.** `m` is the number of jobs found by both, matched on the parsed ID only.
+- **Estimate.** Chapman's estimator of the total: `N = (n1 + 1)(n2 + 1) / (m + 1) - 1`.
+- **Range.** A 95% transformed-logit interval. With `a = n1 - m + 0.5`, `b = n2 - m + 0.5`, `c = m + 0.5` and `s² = 1/a + 1/b + 1/c + c/(ab)`, the limits are `(n1 + n2 - m) - 0.5 + (ab/c) · exp(∓1.96 · s)`.
+- **Figures shown.** Missed by the feeds, `1 - n1/N`, with the range from the two limits. Missed by both methods, `(N - (n1 + n2 - m)) / N`.
+- **Guards.** With `m = 0` the report reads "not estimable" and shows the counts. With `m` below 7 it shows counts and range marked "not enough data" and no headline percentage. Seven is a chosen rule of thumb: Chapman's estimator is described as nearly unbiased from about seven overlaps.
+- **Window.** Jobs are pooled over a rolling 28 days and counted once each, never by adding daily counts. A dated snapshot is stored weekly.
+
+Worked example, used as a test: `n1 = 40`, `n2 = 25`, `m = 20` gives `N = 49.76`, range 46.0 to 65.3, missed by the feeds 20% (13% to 39%), missed by both 10%.
+
+Why it is a floor. The estimate assumes the two methods find postings independently. They do not: the list's maintainers index the same public career pages, so a posting one method finds is more likely to be found by the other. That kind of dependence makes the estimated total too low and the miss rate too small. The range covers sampling error only. Three things keep the figure honest. Boards learned from the list are tagged and join method one's population only for later windows, never the one that revealed them. Every posting found only by the list is shown to the owner by name as a concrete miss. And companies the agent cannot read are reported on their own line, never folded into this number.
+
+### 6.3 Matcher precision and recall
+
+Measured on about 100 postings labeled by hand (A20).
+
+- **Sample.** Drawn at random within three groups from one frozen set of decisions: 40 from predicted matches, 40 from postings the model rejected, 20 from postings the rules rejected. The size of each group at that moment is stored. If a group is smaller than its share, all of it is taken and the rest goes to the model-rejected group.
+- **Blind labels.** The labeling tool shows only the posting, in shuffled order. The agent's decision and reason stay hidden until the label is saved. The rubric is written before any label and its fingerprint is stored with each one.
+- **Precision.** Labeled-yes among the sampled predicted matches, with a 95% Wilson interval. Example: 36 of 40 gives 77% to 96%.
+- **Recall.** Estimated true matches found, divided by estimated true matches in the pool the model judged. Found is the precision times the number of predicted matches. Missed is the share labeled yes among sampled model rejects times the number of model rejects. The range comes from 10,000 seeded draws of both shares from beta distributions with a half prior. With fewer than 10 labeled true matches the report reads "insufficient data".
+- **Rule-reject audit.** Reported apart from recall: "0 matches in 20 audited rule rejects, so at most 13.9% of rule rejects are matches (95%)". Any match found there is a rule defect and is shown.
+- **Unsure and not decided.** A second figure excludes labels ticked "unsure". Postings that were not decided are excluded and counted beside the figures.
+- **Staleness.** Each figure carries the matcher version, rubric fingerprint and date. When the matcher version changes, the figures are marked out of date until the paid check is run again. That check is started only by hand, has its own $2.00 cap and caches results by matcher version and posting fingerprint.
+
+What 100 labels can show: precision to within about 10 to 12 points, and recall only coarsely. Finding 18 of 20 labeled true matches gives 70% to 97%. The frozen set is never used to tune the instructions; tuning examples come from postings outside it.
+
+### 6.4 Prep packet receipt
+
+Per packet: sources attempted, fetched, blocked (by robots.txt or a login wall) and failed; claims extracted; claims dropped for having no citation; quote checks passed and failed; counts for each second-pass verdict; claims shown and dropped with reasons; model IDs; cost.
+
+### 6.5 Spending receipt
+
+Per run and per purpose (matching, prep, applying, quality check): calls made, tokens by kind (input, output including thinking, cache writes, cache reads), cost computed from usage, the cap, postings deferred by the cap, refusals and cut-off answers. A month-to-date total is shown beside the monthly limit the owner set in the Console.
+
+## 7. Milestones in build order
+
+Each milestone is one pull request and is not merged until its section of the done checklist passes.
+
+| # | Milestone | Builds | Needs from the owner |
+| --- | --- | --- | --- |
+| 1 | Discovery foundation | project setup, CI, the polite client, the three adapters, sync rules, the database schema and store, the coverage report, a dry-run workflow | nothing |
+| 2 | Live daily run | Supabase connection, migration workflow, the schedule, the private company list, per-company coverage states, robots.txt and 304 handling, the 6-hour floor, a command that turns a board or job link into a list entry | create the Supabase project; set `DATABASE_URL` and `COMPANIES_TOML`; the company list |
+| 3 | Decisions | profile builder, rules, the Claude matcher behind a small interface, the decision log, the cap and spending receipt | resume and preferences in `profile/`; `ANTHROPIC_API_KEY`; the model choice (A16); a monthly limit in the Console |
+| 4 | Dashboard | the view-only site, the three verdicts, the owner's command-line tool for shortlist, applied and dismiss | create the Vercel project; approve Node.js or use a cloud session |
+| 5 | Miss rate | reading the public list, link parsing, linking, the estimator and its guards, the list of concrete misses | confirm the list's address |
+| 6 | Matcher quality | the rubric, sampling, blind labeling, the estimators, the paid check | write the rubric; label 100 postings |
+| 7 | Prep packets | source fetching and storage, claim extraction, the quote check, the second pass, the packet receipt | shortlist something |
+| 8 | Applying | question intake, bullet selection, answer drafts with fact IDs, the checks, approval, local rendering | approve drafts; submit |
+| 9 | Demo and hardening | the fixture-only demo, backups and a restore test, text retention, a check that fails when no run finished | passphrase for backups; README and INTERVIEW.md |
+
+Milestone 1 depends on nothing private. Milestones 3 and 4 put matches in front of the owner before the receipts of 5 and 6, as chosen.
+
+## 8. Test plan
+
+Principles: tests never touch the network or a paid API; fixtures are invented; each receipt's arithmetic is checked against a worked example in this file.
+
+| Layer | What is tested | How |
+| --- | --- | --- |
+| Text and fingerprint | escaped HTML to text, whitespace, stable fingerprints, version prefix | unit tests |
+| Polite client | GET is the only method; hosts outside the allow-list and plain HTTP are refused; spacing per host; retry and no-retry statuses; both `Retry-After` forms; the caps; host pause; size limit; redirects refused; the default User-Agent holds no contact detail | unit tests on a fake transport with a fake clock |
+| Adapters | field mapping for each system; completeness checks; 404; missing IDs; Lever paging and EU host; Ashby ID fallback and unlisted postings | unit tests on invented responses shaped like the documented ones |
+| Sync | the five cases of section 2.1, backlog, duplicates, a fingerprint version change | unit tests of a pure function |
+| Run | one failing board does not stop the others; a failed read closes nothing; every board has one outcome; names hidden unless asked for; exit code rules | unit tests with a fake store |
+| Database | migrations apply twice without change; a changed migration is refused; three runs produce the expected rows and events; events cannot be updated or deleted; row-level security is on for every table | integration tests against Postgres 17, run in CI; skipped locally without `TEST_DATABASE_URL` |
+| Matcher (M3) | rules; request building; every stop reason; cap arithmetic including the reserve; decision logging; no secret text in logs | unit tests with the Claude client replaced by a fake transport |
+| Receipts (M5, M6) | Chapman and its interval against the worked example; all three guards; Wilson (18 of 20 gives 69.9% to 97.2%); the zero-of-n bound (0 of 100 gives 3.0%); seeded recall range | unit tests |
+| Prep and applying (M7, M8) | quote check with non-ASCII and whitespace-heavy text; uncited claims dropped; an answer with an unsupported number is rejected; the client cannot send anything but GET | unit tests |
+| Dashboard (M4) | verdict rules; a visitor who is not signed in sees no data; a new run appears without a redeploy | unit tests and one test against a preview deployment |
+| Workflows | syntax of every workflow file | `actionlint` in CI |
+
+CI runs lint, format check, the full test suite with Postgres, and `actionlint` on every pull request. Model quality is never asserted in CI: it is measured by the paid check of section 6.3, which only the owner starts.
+
+## 9. Done checklist
+
+Commands are for Git Bash in the repository folder.
+
+### Milestone 1
+
+- [ ] `.venv/Scripts/python.exe -m pytest` ends with no failures. Postgres tests are reported as skipped unless `TEST_DATABASE_URL` is set.
+- [ ] `.venv/Scripts/python.exe -m ruff check .` prints `All checks passed!`, and `.venv/Scripts/python.exe -m ruff format --check .` reports nothing to reformat.
+- [ ] `.venv/Scripts/python.exe -m job_ledger discover --companies config/companies.example.toml --dry-run --show-names` prints one row per board, each `ok`, and totals where checked equals listed.
+- [ ] `gh pr checks` shows the CI job passed. Its log shows the Postgres tests ran, not skipped.
+- [ ] `git check-ignore .env .venv profile/` prints all three paths.
+- [ ] `git grep -n -i -e "YOUR NAME" -e "YOUR EMAIL"` prints nothing, with your own name and address substituted. Run it again over history with `git log -p --all | grep -n -i -e "YOUR NAME" -e "YOUR EMAIL"` before the repository is made public.
+
+### Later milestones
+
+- [ ] M2: the Actions page shows a scheduled run that finished; the database holds its run row; starting the run again the same day adds no duplicate postings; a company on an unsupported system is listed as not covered.
+- [ ] M3: every posting from the latest run has exactly one current outcome; the run's spending receipt is at or under the cap; a run with the cap set to $0.00 logs every posting as "not decided: cap reached" and makes no call.
+- [ ] M4: the production address opened in a private window shows a login and no data; today's verdict matches the run; a shortlist made with the command-line tool appears on the site.
+- [ ] M5: the miss-rate receipt shows `n1`, `n2`, `m` and a range, or says why not; every list-only posting is named.
+- [ ] M6: 100 labels are stored with the decision hidden at labeling time; precision and recall are shown with ranges and the matcher version.
+- [ ] M7: opening three claims in a packet, each quote is found on the linked page; the packet lists what it dropped.
+- [ ] M8: every bullet in a tailored resume is word for word in `resume.yaml`; no answer exists for a sensitive question; nothing was submitted.
+- [ ] M9: the demo address shows only invented data; one backup restores into a local database.
+
+## 10. Sources
+
+- Greenhouse Job Board API: <https://docs.greenhouse.io/job-board.html>
+- Lever Postings API: <https://github.com/lever/postings-api>; robots.txt with `Crawl-delay: 1`: <https://api.lever.co/robots.txt>
+- Ashby public job postings API: <https://developers.ashbyhq.com/docs/public-job-posting-api>
+- Robots Exclusion Protocol, RFC 9309: <https://www.rfc-editor.org/rfc/rfc9309.html>; `Retry-After`, RFC 9110: <https://www.rfc-editor.org/rfc/rfc9110.html>
+- Chapman's estimator and its variance: <https://arxiv.org/abs/2510.27580>; the transformed-logit interval: <https://arxiv.org/abs/2307.11705>; the seven-overlap rule of thumb: <https://www.zoology.ubc.ca/~krebs/downloads/krebs_chapter_02_2021.pdf>
+- Wilson interval: <https://www.itl.nist.gov/div898/handbook/prc/section2/prc241.htm>; recall intervals from stratified samples: <https://arxiv.org/abs/1202.2880>
+- Claude API pricing, structured outputs and citations: <https://platform.claude.com/docs/en/about-claude/pricing>, <https://platform.claude.com/docs/en/build-with-claude/structured-outputs>, <https://platform.claude.com/docs/en/build-with-claude/citations>
+- Supabase connections and the Free plan: <https://supabase.com/docs/guides/database/connecting-to-postgres>, <https://supabase.com/docs/guides/platform/free-project-pausing>
+- GitHub Actions schedules, limits and billing: <https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows>, <https://docs.github.com/en/billing/concepts/product-billing/github-actions>
+- Vercel function limits and deployment protection: <https://vercel.com/docs/functions/limitations>, <https://vercel.com/docs/deployment-protection>

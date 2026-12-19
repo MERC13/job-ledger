@@ -221,3 +221,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# job-ledger: private inputs (resume, preferences). Never commit.
+profile/
+
+# job-ledger: other env files may hold secrets too. The example file is safe to commit.
+.env.*
+!.env.example

@@ -1,0 +1,28 @@
+# Exact versions of every package the project and its tests install, so that
+# CI and the daily run use the same code each time.
+#
+# Use:   python -m pip install -c constraints.txt -e ".[dev]"
+# Renew: in a new virtual environment, run
+#          python -m pip install -e ".[dev]"
+#          python -m pip freeze --exclude-editable
+#        and replace the list below with its output. Then run the tests.
+#
+# colorama and tzdata are installed on Windows only.
+actionlint-py==1.7.12.25
+anyio==4.16.0
+certifi==2026.11.20
+colorama==0.4.6
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.29.0
+idna==3.22
+iniconfig==2.3.1
+packaging==26.4
+pluggy==1.7.0
+psycopg==3.3.10
+psycopg-binary==3.3.10
+pygments==2.21.0
+pytest==9.2.0
+ruff==0.17.8
+typing-extensions==4.16.0
+tzdata==2026.6

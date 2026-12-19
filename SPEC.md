@@ -19,7 +19,7 @@ Contents: 1 Assumptions to confirm, 2 Core flows, 3 Out of scope, 4 Where it run
 
 Already decided by the owner: the scope is the approved company list plus a wider sweep; matches are built before the other receipts; the daily run and every Claude API call happen in GitHub Actions. Role types, terms, locations and work authorization are recorded in `profile/preferences.toml` on the laptop and are deliberately not written here.
 
-Everything below was undecided when the questions stopped. Each entry is the simpler option, followed by the alternative and the first milestone it affects. Edit this section when a choice is confirmed or changed.
+Everything below was undecided when the questions stopped. Each entry is the simpler option, followed by the alternative and the first milestone it affects. Edit this section when a choice is confirmed or changed. The numbers are fixed labels, so an entry added later (A36) sits out of order.
 
 ### Where things run
 
@@ -33,8 +33,9 @@ Everything below was undecided when the questions stopped. Each entry is the sim
 - **A5. The sweep is the list's boards plus boards the second method reveals.** No rotation through open directories of tens of thousands of boards. *Alternative:* a slow, titles-only rotation under a fixed daily request cap. (M5)
 - **A6. "Closed" means "no longer listed".** A posting closes as soon as one complete, successful read of its board does not contain it, and reopens if it returns. A failed or partial read closes nothing. It never means "filled". *Alternative:* wait for two reads in a row. (M1)
 - **A7. The client identifies itself with a generic name and version and no contact address.** No personal address lands in other companies' server logs. *Alternative:* set `JOB_LEDGER_USER_AGENT` to include a dedicated alias address, which is the more courteous form. (M1)
-- **A8. The committed company list is a placeholder.** It holds the three vendors' own job boards and Lever's demo board. They exercise the code and are unrelated to the owner's search. (M1)
+- **A8. The committed company list is a placeholder.** It holds Greenhouse's and Ashby's own job boards and Lever's public demo board on both of Lever's hosts. They exercise the code and are unrelated to the owner's search. (M1)
 - **A9. Every posting copy gets its own row and decision.** Counts are postings. Copies of one Greenhouse job (same internal job ID) are grouped only when the miss rate is estimated. (M1, M5)
+- **A36. A posting a company keeps off its public list is stored, flagged and decided like any other.** Ashby's feed marks such postings `isListed: false` ("only available via direct link"). Wherever one is shown it carries the tag "not publicly listed". *Alternative:* store them but never show them. (M1, M3)
 
 ### Profile and decisions
 
@@ -80,7 +81,7 @@ Terms used below. A **board** is one company's job listing on one system. A **po
 
 ### 2.1 Discovery
 
-The run reads each board in the company list with one request to the vendor's documented feed.
+The run reads each board in the company list with one request to the vendor's documented feed, or two for Lever, whose feed gives no total to check against.
 
 | System | Request | Complete when | Documented at |
 | --- | --- | --- | --- |
@@ -88,13 +89,13 @@ The run reads each board in the company list with one request to the vendor's do
 | Lever | `GET https://api.lever.co/v0/postings/{site}?mode=json` (EU: `api.eu.lever.co`) | a follow-up request with `skip` set to the number received returns an empty list | [Postings API](https://github.com/lever/postings-api) |
 | Ashby | `GET https://api.ashbyhq.com/posting-api/job-board/{name}?includeCompensation=true` | the response parses and has a `jobs` list | [Job postings API](https://developers.ashbyhq.com/docs/public-job-posting-api) |
 
-None of the three needs credentials for these requests. Behaviour relied on but only observed: all three answer an unknown board with HTTP 404; Lever returns a whole board when no `limit` is given, which is why the follow-up request exists; Ashby's `id` field is absent from its field table, so the last segment of `jobUrl` is the fallback. Lever site names are case-sensitive, so the list stores them exactly.
+None of the three needs credentials for these requests. Behaviour relied on but only observed: all three answer an unknown board with HTTP 404; Lever returns a whole board when no `limit` is given, which is why the follow-up request exists; Ashby's `id` field is absent from its field table, so the last segment of `jobUrl` is the fallback. Lever site names are case-sensitive, so the list stores them exactly. Three undocumented fields are used as optional extras only, never for identity or completeness: Greenhouse's `first_published`, Lever's `createdAt` and Ashby's `shouldDisplayCompensationOnJobPostings`.
 
-**Stable ID.** `<system>:<board token in lower case>:<vendor posting ID>`, for example `greenhouse:exampleco:4012345`. Titles, links and requisition numbers are never identity. Vendors do not promise that an ID survives a repost, so a role can return under a new ID. That is counted as a new posting.
+**Stable ID.** `<system>:<board token in lower case>:<vendor posting ID>`, for example `greenhouse:exampleco:4012345`. A board on Lever's EU host uses `lever.eu` as its system, because the two hosts name boards separately. Titles, links and requisition numbers are never identity. Vendors do not promise that an ID survives a repost, so a role can return under a new ID. That is counted as a new posting.
 
-**What is stored per posting.** Title, link, apply link, location text and list, workplace type (onsite, remote, hybrid), employment type as the vendor words it, department, team, compensation summary where the feed has one, description as plain text, whether the vendor lists it publicly, the vendor's own date (labelled as theirs, never used for "new"), and the group key for copies of one Greenhouse job. Greenhouse sends descriptions as escaped HTML, which is unescaped and stripped to text.
+**What is stored per posting.** Title, link, apply link, location text and list, workplace type (onsite, remote, hybrid), employment type as the vendor words it, department, team, country where the feed has one, compensation summary where the feed has one and the company displays it, description as plain text, whether the vendor lists it publicly, the vendor's own date (labelled as theirs, never used for "new"), and the group key for copies of one Greenhouse job. Greenhouse sends descriptions as escaped HTML, which is unescaped and stripped to text.
 
-**Content fingerprint.** SHA-256 over the cleaned title, locations, workplace type, employment type and description, with a version prefix. A changed fingerprint is how an edit is detected, because Lever and Ashby give no edit date and Greenhouse's is unreliable.
+**Content fingerprint.** SHA-256 over the cleaned title, locations, workplace type, employment type and description, with a version prefix. A changed fingerprint is how an edit is detected, because Lever and Ashby give no edit date and Greenhouse's is unreliable. A second fingerprint covers the details that can change without the role changing (links, department, team, country, compensation, the listed flag, the group key, the vendor's date): when only that one differs, the row is refreshed and no event is written. The same happens when the fingerprint's own version changes, so a change to the code is never reported as an edit by the company.
 
 **Sync.** Each complete read is compared with what is stored for that board:
 
@@ -102,19 +103,20 @@ None of the three needs credentials for these requests. Behaviour relied on but 
 | --- | --- |
 | ID not stored | new posting, event `first_seen` (marked `backlog` on a board's first complete read) |
 | Stored open, fingerprint differs | fields updated, event `changed` |
-| Stored open, same fingerprint | `last_seen` updated, no event |
+| Stored open, same fingerprint, other details differ | fields updated, no event |
+| Stored open, nothing differs | `last_seen` updated, no event |
 | Stored open, absent from this read | closed, event `closed` |
-| Stored closed, present again | reopened, event `reopened` |
+| Stored closed, present again | reopened with its fields updated, event `reopened` |
 
-A read that fails, or that cannot be shown to be complete, changes nothing for that board's postings and is recorded as an error with a reason. Events are append-only: the database rejects updates and deletes on them.
+A read that fails, or that cannot be shown to be complete, changes nothing for that board's postings and is recorded as an error with a reason. A feed entry that cannot be parsed fails the whole read: skipping it would make its posting look closed. Each board's changes are written in one transaction together with that board's row for the run, so the counts and the rows they describe always agree. Events are append-only: the database rejects updates, deletes and truncation on them.
 
-**Politeness.** Requests are sequential, with at least 2 seconds between requests to one host (Lever's robots.txt asks for 1; the others state nothing). Only GET exists in the client, and only the three API hosts (plus Lever's EU host) are allowed. Redirects are not followed. Up to 3 attempts are made on a network error or HTTP 429, 500, 502, 503 or 504, waiting longer each time and honouring `Retry-After`; a `Retry-After` above 5 minutes defers the board to the next run. Other 4xx answers are never retried. A run sends at most twice as many requests as there are boards plus 20, and at most 200 to one host. After 3 boards in a row fail on one host for a host-level reason, the rest of that host's boards are skipped for the run. A block or CAPTCHA is a logged error and a stop, never worked around.
+**Politeness.** Requests are sequential, with at least 2 seconds between requests to one host (Lever's robots.txt asks for 1; the others state nothing). Only GET exists in the client, and only the three API hosts (plus Lever's EU host) are allowed. Redirects are not followed. Up to 3 attempts are made on a network error, a timeout or HTTP 429, 500, 502, 503 or 504, waiting longer each time (2 to 4 seconds, then 4 to 8) or as long as `Retry-After` asks. A `Retry-After` above 60 seconds is taken as "come back later": nothing more is sent to that host in the run and its remaining boards are skipped. No other answer is retried. HTTP 401 or 403, or a challenge page, is recorded as blocked and never worked around. A run sends at most twice as many requests as there are boards plus 20, retries included, and at most 200 to one host. A response over 32 MB, or one that takes more than 120 seconds, is an error. After 3 boards in a row fail on one host for a reason that belongs to the host (network, timeout, rate limit, block, HTTP 5xx), the rest of that host's boards are skipped for the run. Cookies are discarded after every request, and error text never contains an address.
 
 Milestone 2 adds three things before the daily schedule is switched on: a robots.txt check per host per run (4xx means no restriction, 5xx means skip the host), `If-None-Match` revalidation so an unchanged board costs an empty 304 response, and a floor of 6 hours between reads of one board.
 
-**Company list.** A TOML file of `[[board]]` entries: `company`, `ats`, `token`, and optionally `region` (`eu` for Lever's EU host) and `enabled`. The committed `config/companies.example.toml` is the placeholder. The real list is private (A10).
+**Company list.** A TOML file of `[[board]]` entries: `company`, `ats`, `token`, and optionally `region` (`eu` for Lever's EU host) and `enabled`. A token may hold only letters, digits, spaces, dots, hyphens and underscores, so it can never change the address that is requested. A list with an unknown key, a repeated board or no enabled board is refused before any request is sent. The committed `config/companies.example.toml` is the placeholder. The real list is private (A10).
 
-**Every board is accounted for.** Each board ends a run with exactly one outcome: `ok`, `ok_empty`, `not_found`, `error`, `skipped` or `unsupported` (a system with no adapter). The report's board counts always add up to the number listed.
+**Every board is accounted for.** Each board ends a run with exactly one outcome: `ok`, `ok_empty`, `not_found`, `error`, `skipped` or `unsupported` (a system with no adapter). The report's board counts always add up to the number listed. A run's status is `failed` when no board was read, `complete_with_errors` when some boards failed or were skipped, and `complete` otherwise.
 
 ### 2.2 Decisions
 
@@ -214,7 +216,8 @@ A view-only Next.js site on Vercel, reading the database server-side.
 | `SECOND_SOURCE_URL` | GitHub variable | miss rate | M5 |
 | `BACKUP_PASSPHRASE` | GitHub secret | backups | M9 |
 | `JOB_LEDGER_USER_AGENT` | optional, anywhere | discovery (A7) | M1 |
-| `TEST_DATABASE_URL` | optional, laptop and CI | Postgres tests | M1 |
+| `TEST_DATABASE_URL` | optional, laptop and CI | Postgres tests; the database name must end in `_test` | M1 |
+| `REQUIRE_POSTGRES_TESTS` | set to `1` in the CI workflow | turns skipped Postgres tests into failures | M1 |
 
 Facts that shape this. Supabase's direct database host is IPv6-only on the Free plan and GitHub Actions and Vercel reach it over IPv4, so both use the shared pooler: session mode on port 5432 for the pipeline, with the host copied from Supabase's Connect dialog. Free projects pause after about a week of low activity, hold 500 MB and have no automatic backups. GitHub can delay or drop a scheduled run and always runs the workflow file from the default branch. A private repository's free Actions allowance is $12 a month, about 2,000 minutes on the standard Linux runner, and with no payment method on file usage stops when it is used up. Vercel Hobby functions stop at 300 seconds, which is why Vercel serves only the dashboard. GitHub masks secret values in logs, but not reliably once a value is transformed, so the pipeline never prints them.
 
@@ -222,18 +225,18 @@ The code reads environment variables and does not load `.env` by itself. `.claud
 
 ## 5. Data model
 
-Postgres, in a schema named `job_ledger`, not `public`, so Supabase's HTTP API does not expose it. Every table has row-level security switched on and no policy, which denies everything to roles other than the owner. The pipeline is the only writer of everything except the owner-action tables of milestone 4. Migrations are numbered SQL files applied by `python -m job_ledger migrate`, which records each file's checksum and refuses to continue if an applied file has changed.
+Postgres, in a schema named `job_ledger`, not `public`, so Supabase's HTTP API does not expose it. Every table has row-level security switched on and no policy, which denies everything to roles other than the owner. The pipeline is the only writer of everything except the owner-action tables of milestone 4. Migrations are numbered SQL files applied by `python -m job_ledger migrate`, which records each file's checksum and refuses to continue if an applied file has changed. `discover` refuses to run while a migration is waiting. Only one run writes at a time: a run takes a database lock, and a run that a later run finds still marked `running` is marked `failed`. Supabase's two API roles are stripped of every privilege on the schema, whatever a project's defaults grant.
 
 Tables built in milestone 1:
 
 | Table | One row per | Main columns |
 | --- | --- | --- |
-| `schema_migrations` | applied migration | `version`, `checksum`, `applied_at` |
-| `boards` | board | `board_id`, `ats`, `token`, `token_key` (lower case), `api_host`, `company_name`, `origin`; unique on (`ats`, `api_host`, `token_key`) |
-| `runs` | run | `run_id`, `started_at`, `finished_at`, `status` (running, complete, complete_with_errors, failed), `trigger`, `code_version`, `requests_sent` |
+| `schema_migrations` | applied migration | `version`, `name`, `checksum`, `applied_at` |
+| `boards` | board | `board_id`, `ats`, `token`, `token_key` (lower case), `api_host`, `company_name`, `vendor_company_name`, `origin`, `created_at`, `first_read_at`, `last_read_at`; unique on (`ats`, `api_host`, `token_key`) |
+| `runs` | run | `run_id`, `started_at`, `finished_at`, `status` (running, complete, complete_with_errors, failed), `triggered_by`, `code_version`, `boards_listed`, `requests_sent` |
 | `board_fetches` | board per run | `run_id`, `board_id`, `fetched_at`, `outcome`, `error_kind`, `error_detail`, `http_status`, `first_read`, `requests_sent`, the six posting counts, `warnings` |
-| `postings` | posting | `posting_id` (the stable ID), `board_id`, `external_id`, `group_key`, the stored fields of section 2.1, `content_hash`, `status` (open, closed), `first_seen_at`, `last_seen_at`, `closed_at`, first and last run |
-| `posting_events` | change | `posting_id`, `run_id`, `event_type` (first_seen, changed, closed, reopened), `occurred_at`, `detail` |
+| `postings` | posting | `posting_id` (the stable ID), `board_id`, `external_id`, `group_key`, the stored fields of section 2.1, `content_hash`, `meta_hash`, `status` (open, closed), `first_seen_at`, `last_seen_at`, `closed_at`, first and last run |
+| `posting_events` | change | `event_id`, `posting_id`, `run_id`, `event_type` (first_seen, changed, closed, reopened), `occurred_at`, `detail` |
 
 A view, `run_totals`, sums `board_fetches` per run, so the totals have one source.
 
@@ -265,19 +268,19 @@ Computed from the run's `board_fetches` rows.
 | Boards listed | enabled entries in the company list |
 | Boards checked | boards with a complete read in this run (`ok` or `ok_empty`) |
 | Boards failed | `not_found` or `error`, each with its reason |
-| Boards skipped | not requested because the request cap was reached or the host was paused; boards on a system with no adapter are counted separately as not covered |
+| Boards skipped | not read because the request cap was reached or the host was paused; boards on a system with no adapter are counted separately as not covered |
 | Postings seen | postings returned by the complete reads |
 | New | IDs not stored before, on boards that already had a complete read |
 | Backlog | IDs first stored on a board's first complete read, kept apart so day one does not look like a flood of new postings |
 | Changed | stored open postings whose fingerprint differs |
 | Closed | stored open postings absent from a complete read |
 | Reopened | stored closed postings present again |
-| Errors | every failed or skipped board with one reason: not found, HTTP error, network, timeout, rate limited, blocked, incomplete, invalid response, too large, redirect, request cap, host paused |
+| Errors | every failed or skipped board with one reason: not found, HTTP error, network, timeout, rate limited, blocked, incomplete, invalid response, too large, redirect, request cap, host paused, internal (a fault in this program, recorded by its type only) |
 | Warnings | a board that lost at least 5 and more than half of its open postings in one read; duplicate IDs in a feed |
 
 Checked, failed, skipped and not covered always add up to listed. In a dry run there is no database, so only boards and postings seen are computed and the others read "not computed". The report is written as JSON and as a Markdown summary. Company names and board tokens appear in logs and reports only when `--show-names` is given, which is used for the placeholder list and on the laptop. A scheduled run with the private list prints totals only and writes the detail to the database.
 
-The run exits with an error when no board could be read or more than a fifth of boards failed, so GitHub sends its failed-run email.
+The run exits with an error when no board could be read, or when more than a fifth of the boards on supported systems were not read (failed or skipped), so GitHub sends its failed-run email. The share is set with `--max-unread-share`. Exit codes: 0 success, 1 this rule, 2 a usage or configuration error, 3 a database error.
 
 ### 6.2 Estimated miss rate
 
@@ -346,9 +349,10 @@ Principles: tests never touch the network or a paid API; fixtures are invented; 
 | Text and fingerprint | escaped HTML to text, whitespace, stable fingerprints, version prefix | unit tests |
 | Polite client | GET is the only method; hosts outside the allow-list and plain HTTP are refused; spacing per host; retry and no-retry statuses; both `Retry-After` forms; the caps; host pause; size limit; redirects refused; the default User-Agent holds no contact detail | unit tests on a fake transport with a fake clock |
 | Adapters | field mapping for each system; completeness checks; 404; missing IDs; Lever paging and EU host; Ashby ID fallback and unlisted postings | unit tests on invented responses shaped like the documented ones |
-| Sync | the five cases of section 2.1, backlog, duplicates, a fingerprint version change | unit tests of a pure function |
-| Run | one failing board does not stop the others; a failed read closes nothing; every board has one outcome; names hidden unless asked for; exit code rules | unit tests with a fake store |
-| Database | migrations apply twice without change; a changed migration is refused; three runs produce the expected rows and events; events cannot be updated or deleted; row-level security is on for every table | integration tests against Postgres 17, run in CI; skipped locally without `TEST_DATABASE_URL` |
+| Sync | the cases of section 2.1, backlog, duplicates, a fingerprint version change, the mass-closure warning | unit tests of a pure function |
+| Run | one failing board does not stop the others; a failed read closes nothing; every board has one outcome; the host pause; names hidden unless asked for; exit code rules | unit tests with a fake store, and the command line on a fake transport |
+| Database | migrations apply twice without change; a changed migration is refused; a failed migration leaves nothing behind; a four-day story produces the expected rows, events and totals; a board is written completely or not at all; events cannot be updated, deleted or truncated; row-level security is on for every table and the API roles hold no privilege; one run writes at a time | integration tests against Postgres 17, run in CI; skipped locally without `TEST_DATABASE_URL` |
+| Repository | no email-shaped text in tracked files; `.env`, `.venv` and `profile/` ignored; every action pinned to a commit; workflows cannot write to the repository; test data is small and invented | unit tests |
 | Matcher (M3) | rules; request building; every stop reason; cap arithmetic including the reserve; decision logging; no secret text in logs | unit tests with the Claude client replaced by a fake transport |
 | Receipts (M5, M6) | Chapman and its interval against the worked example; all three guards; Wilson (18 of 20 gives 69.9% to 97.2%); the zero-of-n bound (0 of 100 gives 3.0%); seeded recall range | unit tests |
 | Prep and applying (M7, M8) | quote check with non-ASCII and whitespace-heavy text; uncited claims dropped; an answer with an unsupported number is rejected; the client cannot send anything but GET | unit tests |
@@ -366,7 +370,8 @@ Commands are for Git Bash in the repository folder.
 - [ ] `.venv/Scripts/python.exe -m pytest` ends with no failures. Postgres tests are reported as skipped unless `TEST_DATABASE_URL` is set.
 - [ ] `.venv/Scripts/python.exe -m ruff check .` prints `All checks passed!`, and `.venv/Scripts/python.exe -m ruff format --check .` reports nothing to reformat.
 - [ ] `.venv/Scripts/python.exe -m job_ledger discover --companies config/companies.example.toml --dry-run --show-names` prints one row per board, each `ok`, and totals where checked equals listed.
-- [ ] `gh pr checks` shows the CI job passed. Its log shows the Postgres tests ran, not skipped.
+- [ ] `.venv/Scripts/actionlint.exe` prints nothing.
+- [ ] `gh pr checks` shows `Lint and test` and `Read the placeholder boards` passed. The first one's log shows no skipped test, so the Postgres tests ran.
 - [ ] `git check-ignore .env .venv profile/` prints all three paths.
 - [ ] `git grep -n -i -e "YOUR NAME" -e "YOUR EMAIL"` prints nothing, with your own name and address substituted. Run it again over history with `git log -p --all | grep -n -i -e "YOUR NAME" -e "YOUR EMAIL"` before the repository is made public.
 

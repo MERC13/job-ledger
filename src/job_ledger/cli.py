@@ -1,0 +1,198 @@
+"""Command line: ``python -m job_ledger discover`` and ``python -m job_ledger migrate``.
+
+Settings come from environment variables. This program does not read ``.env``.
+
+Exit codes: 0 success; 1 the run finished but read no board, or too many
+boards could not be read; 2 a usage or configuration error; 3 a database
+error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import sys
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+
+import psycopg
+
+from job_ledger import __version__, report
+from job_ledger.config import ConfigError, load_boards
+from job_ledger.discovery import run_discovery
+from job_ledger.http import DEFAULT_USER_AGENT, Limits, PoliteClient, request_cap_for
+from job_ledger.migrate import MigrationError, migrate, pending_migrations
+from job_ledger.models import BoardRecord
+from job_ledger.store import PgStore, RunInProgress, connect
+
+EXIT_OK, EXIT_RUN_FAILED, EXIT_USAGE, EXIT_DATABASE = 0, 1, 2, 3
+MAX_USER_AGENT_LENGTH = 200
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m job_ledger",
+        description="Read public job boards and report what was checked.",
+    )
+    parser.add_argument("--version", action="version", version=f"job-ledger {__version__}")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    discover = commands.add_parser(
+        "discover", help="read every board in a company list and report coverage"
+    )
+    discover.add_argument(
+        "--companies", required=True, metavar="PATH", help="the company list (TOML)"
+    )
+    discover.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="read the boards and report, without a database: nothing is stored",
+    )
+    discover.add_argument(
+        "--show-names",
+        action="store_true",
+        help="show company names and board tokens in output (off by default: the real list is private)",
+    )
+    discover.add_argument("--report-json", metavar="PATH", help="write the report as JSON")
+    discover.add_argument(
+        "--summary-file", metavar="PATH", help="append the report as Markdown, for a job summary"
+    )
+    discover.add_argument(
+        "--triggered-by",
+        default="manual",
+        metavar="NAME",
+        help="what started the run (default: manual)",
+    )
+    discover.add_argument(
+        "--max-unread-share",
+        type=float,
+        default=0.2,
+        metavar="SHARE",
+        help="exit with an error when more than this share of boards could not be read (default: 0.2)",
+    )
+    discover.add_argument("--verbose", action="store_true", help="log details of unexpected errors")
+
+    commands.add_parser("migrate", help="apply database migrations that are not applied yet")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    logging.basicConfig(
+        level=logging.DEBUG if getattr(args, "verbose", False) else logging.INFO,
+        format="%(message)s",
+        stream=sys.stderr,
+    )
+    # These libraries log every request address, which would name the boards.
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+    try:
+        if args.command == "migrate":
+            return _migrate()
+        return _discover(args)
+    except ConfigError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return EXIT_USAGE
+    except RunInProgress as error:
+        print(f"error: {error}", file=sys.stderr)
+        return EXIT_DATABASE
+    except MigrationError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return EXIT_DATABASE
+    except psycopg.Error as error:
+        # The full message can name the database host and user, so it is
+        # shown only on request.
+        code = f" (SQLSTATE {error.sqlstate})" if error.sqlstate else ""
+        print(f"error: database failure: {type(error).__name__}{code}", file=sys.stderr)
+        logging.getLogger(__name__).debug("database error", exc_info=True)
+        return EXIT_DATABASE
+
+
+def _database_url() -> str:
+    url = os.environ.get("DATABASE_URL", "").strip()
+    if not url:
+        raise ConfigError(
+            "DATABASE_URL is not set. Use --dry-run to read boards without a database."
+        )
+    return url
+
+
+def _user_agent() -> str:
+    value = os.environ.get("JOB_LEDGER_USER_AGENT", "").strip()
+    if not value:
+        return DEFAULT_USER_AGENT
+    if len(value) > MAX_USER_AGENT_LENGTH or not all(32 <= ord(ch) < 127 for ch in value):
+        raise ConfigError(
+            "JOB_LEDGER_USER_AGENT must be one line of plain ASCII, at most "
+            f"{MAX_USER_AGENT_LENGTH} characters"
+        )
+    return value
+
+
+def _code_version() -> str:
+    commit = os.environ.get("GITHUB_SHA", "").strip()[:12]
+    return f"{__version__}+{commit}" if commit else __version__
+
+
+def _migrate() -> int:
+    with connect(_database_url()) as conn:
+        applied = migrate(conn)
+    if applied:
+        for name in applied:
+            print(f"applied {name}")
+    else:
+        print("nothing to apply: the database is up to date")
+    return EXIT_OK
+
+
+def _discover(args: argparse.Namespace) -> int:
+    if not 0 <= args.max_unread_share <= 1:
+        raise ConfigError("--max-unread-share must be between 0 and 1")
+    boards = load_boards(args.companies)
+    user_agent = _user_agent()
+    request_cap = request_cap_for(len(boards))
+    total = len(boards)
+    position = 0
+
+    def progress(record: BoardRecord) -> None:
+        nonlocal position
+        position += 1
+        line = report.board_line(record, position, total, show_names=args.show_names)
+        print(line, file=sys.stderr, flush=True)
+
+    def run(store: PgStore | None) -> int:
+        with PoliteClient(user_agent=user_agent, limits=Limits(max_requests=request_cap)) as client:
+            result = run_discovery(
+                boards,
+                client=client,
+                store=store,
+                now=lambda: datetime.now(UTC),
+                triggered_by=args.triggered_by,
+                code_version=_code_version(),
+                request_cap=request_cap,
+                on_record=progress,
+            )
+        sys.stdout.write(report.to_text(result, show_names=args.show_names))
+        if args.report_json:
+            Path(args.report_json).write_text(
+                json.dumps(report.to_dict(result, show_names=args.show_names), indent=2) + "\n",
+                encoding="utf-8",
+            )
+        if args.summary_file:
+            with open(args.summary_file, "a", encoding="utf-8") as handle:
+                handle.write(report.to_markdown(result, show_names=args.show_names))
+        return EXIT_OK if result.succeeded(args.max_unread_share) else EXIT_RUN_FAILED
+
+    if args.dry_run:
+        return run(None)
+    with connect(_database_url()) as conn:
+        waiting = pending_migrations(conn)
+        if waiting:
+            raise MigrationError(
+                f"the database is {len(waiting)} migration(s) behind the code: "
+                "run `python -m job_ledger migrate` first"
+            )
+        return run(PgStore(conn))

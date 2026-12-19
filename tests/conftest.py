@@ -1,0 +1,56 @@
+"""Shared test setup. Tests never reach the network and never call a paid API."""
+
+from __future__ import annotations
+
+import os
+import socket
+from collections.abc import Iterator
+
+import pytest
+
+_LOOPBACK = ("127.0.0.1", "::1", "localhost")
+
+
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail any test that tries to open a connection beyond this machine."""
+    real_connect = socket.socket.connect
+
+    def guarded_connect(self: socket.socket, address: object) -> None:
+        host = address[0] if isinstance(address, tuple) else address
+        if host not in _LOOPBACK:
+            raise RuntimeError("tests must not open network connections")
+        real_connect(self, address)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(socket.socket, "connect", guarded_connect)
+
+
+@pytest.fixture
+def pg_conn() -> Iterator[object]:
+    """A connection to an empty test database, for tests marked ``postgres``.
+
+    Set TEST_DATABASE_URL to run them. The database name must end in ``_test``,
+    because the ``job_ledger`` schema is dropped before every test.
+    """
+    url = os.environ.get("TEST_DATABASE_URL", "").strip()
+    if not url:
+        if os.environ.get("REQUIRE_POSTGRES_TESTS") == "1":
+            pytest.fail("REQUIRE_POSTGRES_TESTS is set but TEST_DATABASE_URL is not")
+        pytest.skip("TEST_DATABASE_URL is not set")
+
+    from psycopg import conninfo
+
+    from job_ledger.store import connect
+
+    name = str(conninfo.conninfo_to_dict(url).get("dbname") or "")
+    if not name.endswith("_test"):
+        pytest.fail("TEST_DATABASE_URL must name a database whose name ends in _test")
+    with connect(url) as conn:
+        conn.execute("drop schema if exists job_ledger cascade")
+        try:
+            yield conn
+        finally:
+            # A closed connection gives up its locks a moment later; the next
+            # test must not have to wait for that.
+            if not conn.closed:
+                conn.execute("select pg_advisory_unlock_all()")

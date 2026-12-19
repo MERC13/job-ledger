@@ -27,3 +27,15 @@ These come from the project brief and the owner's later instructions.
 - `.env` must not be read: a permission rule in `.claude/settings.json` denies it. `.env`, `.venv` and `profile/` are gitignored and stay that way.
 - The daily run, and anything that calls the Claude API, runs in GitHub Actions with a repository secret. Agent sessions do not call paid APIs.
 - Work on a branch and open a pull request. Nothing is pushed straight to `main`.
+
+## Commands
+
+Run these from the repository root in Git Bash. Each was run and its output checked on 2026-12-17.
+
+- Install: `.venv/Scripts/python.exe -m pip install -c constraints.txt -e ".[dev]"`
+- Tests: `.venv/Scripts/python.exe -m pytest`. Tests marked `postgres` are skipped unless `TEST_DATABASE_URL` names a database ending in `_test`. CI runs them against a PostgreSQL service and fails if they are skipped.
+- Lint and format: `.venv/Scripts/python.exe -m ruff check .` and `.venv/Scripts/python.exe -m ruff format .`
+- Workflow check: `.venv/Scripts/actionlint.exe`
+- Dry run, which reads the placeholder boards and stores nothing: `.venv/Scripts/python.exe -m job_ledger discover --companies config/companies.example.toml --dry-run --show-names`
+
+Test data is invented. Never copy a real job-board response into the repository.

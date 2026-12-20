@@ -74,6 +74,11 @@ class SyncPlan:
         return len(self.closed) >= MASS_CLOSURE_MIN and len(self.closed) * 2 > self.open_before
 
     @property
+    def empties_board(self) -> bool:
+        """The read lists nothing, and the board had open postings."""
+        return self.open_before > 0 and self.seen == 0
+
+    @property
     def mass_change(self) -> bool:
         return len(self.changed) >= MASS_CHANGE_MIN and len(self.changed) * 2 > self.open_before
 

@@ -760,3 +760,216 @@ def test_a_read_stopped_by_robots_rules_partway_is_skipped_and_closes_nothing() 
     record = later.records[0]
     assert (record.outcome, record.error_kind) == (Outcome.SKIPPED, ErrorKind.ROBOTS)
     assert store.open_ids() == {"greenhouse:co1:1"}
+
+
+# --- A feed that cannot show a read is complete (Ashby) -----------------------
+
+
+def unproven(source: FakeSource) -> dict[str, Adapter]:
+    return {"greenhouse": source.adapter(proves_complete=False)}
+
+
+def test_an_unproven_read_that_empties_a_board_waits_for_the_next_read() -> None:
+    store = MemoryStore()
+    of = board("greenhouse", "co1")
+    source = FakeSource(boards={"co1": [posting(of, "1"), posting(of, "2")]})
+    run([of], unproven(source), store)
+    source.boards["co1"] = []
+    [held] = run([of], unproven(source), store).records
+    assert (held.outcome, held.error_kind) == (Outcome.ERROR, ErrorKind.UNCONFIRMED)
+    assert held.error_detail is not None
+    assert held.error_detail.startswith("not applied: this read would close 2 of 2 open postings")
+    assert held.requests_sent == 1
+    assert store.open_ids() == {"greenhouse:co1:1", "greenhouse:co1:2"}
+    assert store.events_of("greenhouse:co1:1") == ["first_seen"]
+    [confirmed] = run([of], unproven(source), store).records
+    assert (confirmed.outcome, confirmed.postings_closed) == (Outcome.OK_EMPTY, 2)
+    assert store.open_ids() == set()
+
+
+def test_an_unproven_board_that_recovers_closes_nothing() -> None:
+    store = MemoryStore()
+    of = board("greenhouse", "co1")
+    everything = [posting(of, str(n)) for n in range(1, 7)]
+    source = FakeSource(boards={"co1": everything})
+    run([of], unproven(source), store)
+    source.boards["co1"] = everything[:1]
+    [held] = run([of], unproven(source), store).records
+    assert held.error_kind is ErrorKind.UNCONFIRMED
+    assert held.error_detail is not None and "close 5 of 6 open postings" in held.error_detail
+    source.boards["co1"] = everything
+    [back] = run([of], unproven(source), store).records
+    assert (back.outcome, back.postings_seen, back.postings_closed) == (Outcome.OK, 6, 0)
+    assert all(store.events_of(item.posting_id) == ["first_seen"] for item in everything)
+
+
+def test_an_unproven_board_closes_a_few_postings_at_once() -> None:
+    store = MemoryStore()
+    of = board("greenhouse", "co1")
+    source = FakeSource(boards={"co1": [posting(of, "1"), posting(of, "2"), posting(of, "3")]})
+    run([of], unproven(source), store)
+    source.boards["co1"] = [posting(of, "1"), posting(of, "2")]
+    [record] = run([of], unproven(source), store).records
+    assert (record.outcome, record.postings_closed) == (Outcome.OK, 1)
+
+
+def test_a_board_whose_feed_proves_a_read_complete_is_emptied_at_once() -> None:
+    store = MemoryStore()
+    of = board("greenhouse", "co1")
+    source = FakeSource(boards={"co1": [posting(of, "1"), posting(of, "2")]})
+    run([of], {"greenhouse": source.adapter()}, store)
+    source.boards["co1"] = []
+    [record] = run([of], {"greenhouse": source.adapter()}, store).records
+    assert (record.outcome, record.postings_closed) == (Outcome.OK_EMPTY, 2)
+
+
+def test_a_dry_run_of_an_unproven_board_holds_nothing_back() -> None:
+    of = board("greenhouse", "co1")
+    source = FakeSource(boards={"co1": []})
+    [record] = run([of], unproven(source), store=None).records
+    assert record.outcome is Outcome.OK_EMPTY
+
+
+# --- Boards that leave the list -----------------------------------------------
+
+
+def test_a_board_that_leaves_the_list_no_longer_counts_as_open() -> None:
+    store = MemoryStore()
+    source = FakeSource()
+    first, second = boards_on(source, 2)
+    adapters = {"greenhouse": source.adapter()}
+    run([first, second], adapters, store)
+    run([first], adapters, store)
+    assert store.listed_open_ids() == {"greenhouse:co1:1"}
+    # The posting itself stays as its last read left it.
+    assert store.open_ids() == {"greenhouse:co1:1", "greenhouse:co2:1"}
+    run([first, second], adapters, store)
+    assert store.listed_open_ids() == {"greenhouse:co1:1", "greenhouse:co2:1"}
+
+
+def test_a_run_that_stops_early_leaves_the_list_marks_alone() -> None:
+    store = MemoryStore()
+    source = FakeSource()
+    first, second = boards_on(source, 2)
+    adapters = {"greenhouse": source.adapter()}
+    run([first, second], adapters, store)
+    store.fail_on_record = lambda record: True
+    with pytest.raises(RuntimeError):
+        run([first], adapters, store)
+    assert store.listed_open_ids() == {"greenhouse:co1:1", "greenhouse:co2:1"}
+
+
+def test_only_ashby_cannot_show_a_read_is_complete() -> None:
+    from job_ledger.boards import ADAPTERS
+
+    assert {name: adapter.proves_complete for name, adapter in ADAPTERS.items()} == {
+        "greenhouse": True,
+        "lever": True,
+        "ashby": False,
+    }
+
+
+def test_a_held_read_waits_out_the_floor_and_the_next_read_applies() -> None:
+    store = MemoryStore()
+    of = board("greenhouse", "co1")
+    source = FakeSource(boards={"co1": [posting(of, "1"), posting(of, "2")]})
+    floor = timedelta(hours=6)
+    run([of], unproven(source), store, read_floor=floor)
+    source.boards["co1"] = []
+    later = START + timedelta(days=1)
+    [held] = run([of], unproven(source), store, now=later, read_floor=floor).records
+    assert held.error_kind is ErrorKind.UNCONFIRMED
+    [soon] = run(
+        [of], unproven(source), store, now=later + timedelta(hours=1), read_floor=floor
+    ).records
+    assert (soon.outcome, soon.error_kind) == (Outcome.SKIPPED, ErrorKind.TOO_SOON)
+    [applied] = run(
+        [of], unproven(source), store, now=later + timedelta(hours=7), read_floor=floor
+    ).records
+    assert (applied.outcome, applied.postings_closed) == (Outcome.OK_EMPTY, 2)
+
+
+def test_a_failed_request_after_a_held_read_does_not_hold_the_next_read() -> None:
+    store = MemoryStore()
+    of = board("greenhouse", "co1")
+    source = FakeSource(boards={"co1": [posting(of, "1"), posting(of, "2")]})
+    run([of], unproven(source), store)
+    source.boards["co1"] = []
+    [held] = run([of], unproven(source), store).records
+    assert held.error_kind is ErrorKind.UNCONFIRMED
+    source.boards["co1"] = error(ErrorKind.NETWORK)
+    [failed] = run([of], unproven(source), store).records
+    assert (failed.error_kind, failed.requests_sent) == (ErrorKind.NETWORK, 1)
+    source.boards["co1"] = []
+    [applied] = run([of], unproven(source), store).records
+    assert (applied.outcome, applied.postings_closed) == (Outcome.OK_EMPTY, 2)
+
+
+def test_a_board_that_recovers_answers_not_modified_and_closes_nothing() -> None:
+    store = MemoryStore()
+    of = board("greenhouse", "co1")
+    everything = [posting(of, "1"), posting(of, "2")]
+    source = FakeSource(boards={"co1": everything}, etags={"co1": "first"})
+    run([of], unproven(source), store)
+    source.boards["co1"] = []
+    source.etags["co1"] = "faulty"
+    [held] = run([of], unproven(source), store).records
+    assert held.error_kind is ErrorKind.UNCONFIRMED
+    # The held read stored no validator, so the stored one still names the last applied read.
+    source.boards["co1"] = everything
+    source.etags["co1"] = "first"
+    [back] = run([of], unproven(source), store).records
+    assert (back.outcome, back.not_modified, back.postings_closed) == (Outcome.OK, True, 0)
+    assert store.open_ids() == {"greenhouse:co1:1", "greenhouse:co1:2"}
+
+
+def test_a_held_read_keeps_its_warnings() -> None:
+    store = MemoryStore()
+    of = board("greenhouse", "co1")
+    source = FakeSource(boards={"co1": [posting(of, str(n)) for n in range(1, 7)]})
+    run([of], unproven(source), store)
+    source.boards["co1"] = [posting(of, "1"), posting(of, "1")]
+    [held] = run([of], unproven(source), store).records
+    assert held.error_kind is ErrorKind.UNCONFIRMED
+    assert held.warnings == ("1 duplicate posting IDs in the feed",)
+
+
+def test_a_board_back_in_the_list_counts_as_open_only_once_a_read_is_applied() -> None:
+    store = MemoryStore()
+    of = board("greenhouse", "co1", index=1)
+    other = board("greenhouse", "co2", index=2)
+    stale = [posting(of, str(n)) for n in range(1, 7)]
+    source = FakeSource(boards={"co1": stale, "co2": [posting(other, "1")]})
+    run([of, other], unproven(source), store)
+    run([other], unproven(source), store)
+    assert store.listed_open_ids() == {"greenhouse:co2:1"}
+    source.boards["co1"] = [posting(of, "9")]
+    [held, _] = run([of, other], unproven(source), store).records
+    assert held.error_kind is ErrorKind.UNCONFIRMED
+    assert store.listed_open_ids() == {"greenhouse:co2:1"}
+    run([of, other], unproven(source), store)
+    assert store.listed_open_ids() == {"greenhouse:co1:9", "greenhouse:co2:1"}
+
+
+# --- A misspelt system name ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("ats", "meant"), [("greenhose", "greenhouse"), ("levr", "lever"), ("ashbyhq", "ashby")]
+)
+def test_a_misspelt_system_name_is_not_covered_with_a_warning(ats: str, meant: str) -> None:
+    from job_ledger.boards import ADAPTERS
+
+    [record] = run([board(ats, "co1")], dict(ADAPTERS), MemoryStore()).records
+    assert record.outcome is Outcome.UNSUPPORTED
+    assert record.warnings == (
+        f"the system name looks like a misspelling of {meant}, which is read",
+    )
+
+
+@pytest.mark.parametrize("ats", ["workday", "greenhouse-eu", "own", "other"])
+def test_other_system_names_get_no_misspelling_warning(ats: str) -> None:
+    from job_ledger.boards import ADAPTERS
+
+    [record] = run([board(ats, "co1")], dict(ADAPTERS), MemoryStore()).records
+    assert (record.outcome, record.warnings) == (Outcome.UNSUPPORTED, ())

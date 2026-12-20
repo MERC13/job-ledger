@@ -45,7 +45,9 @@ To add a company, give `add-board` a link to its job board or to one of its post
 .venv/Scripts/python.exe -m job_ledger add-board LINK --company NAME --to profile/companies.toml
 ```
 
-A link to a system that is not read yet, such as Workday, still gives an entry, so the company is reported every day as not covered.
+A link to a system that is not read yet, such as Workday, still gives an entry, so the company is reported every day as not covered. Links to Greenhouse's EU host and Workable's `/j/` short links are refused.
+
+To stop tracking a company, delete its entry or set `enabled = false`, then set the `COMPANIES_TOML` secret again. After the next run its postings no longer count as open.
 
 Exit codes: 0 the run succeeded; 1 no board was read or recently read, or more than a fifth of the boards on supported systems failed or were skipped (set with `--max-unread-share`), even if the run itself is stored as complete with errors; 2 a usage or configuration error; 3 a database error; 4 an unexpected error in the program (run again with `--verbose` for details).
 
@@ -58,7 +60,7 @@ Exit codes: 0 the run succeeded; 1 no board was read or recently read, or more t
 .venv/Scripts/actionlint.exe
 ```
 
-Tests use invented data and cannot open a network connection. The tests that need PostgreSQL are skipped unless `TEST_DATABASE_URL` names a database whose name ends in `_test`; CI always runs them.
+Tests use invented data and cannot open a network connection. The tests that need PostgreSQL are skipped when `TEST_DATABASE_URL` is not set. When it is set, it must name a database whose name ends in `_test`, or those tests fail rather than touch another database. CI always runs them.
 
 ## How it treats the job boards
 
@@ -68,7 +70,8 @@ Tests use invented data and cannot open a network connection. The tests that nee
 - A run that stores its results requests a board at most once every 6 hours, counted from the last stored run that sent it any request. Dry runs store nothing, so they are not held back. A run sends back the board's last ETag, so that an unchanged board costs an empty answer.
 - Every request is checked against the host's robots.txt, not only a board's first address.
 - A read that fails, or cannot be shown to be complete, closes nothing. A response that does not have the documented shape fails the read instead of being stored as empty fields.
-- Each board is read in one response of at most 128 MB, several thousand postings. A larger board is reported as an error on every run.
+- Ashby's feed has no total to check against, so an Ashby read that would empty a board, or close at least 5 and more than half of its open postings, stores nothing. The next read is applied, whatever it finds.
+- Each board is read in one response of at most 128 MiB, several thousand postings. A larger board is reported as an error on every run.
 - No LinkedIn, and no site that needs a login.
 
 ## Privacy
@@ -83,7 +86,8 @@ The resume, the preferences and the real company list live in `profile/`, which 
 | `src/job_ledger/boards/` | one adapter per job-board system |
 | `src/job_ledger/sync.py` | the rules for new, changed, closed and reopened |
 | `src/job_ledger/store.py`, `migrate.py`, `migrations/` | PostgreSQL storage |
-| `src/job_ledger/discovery.py`, `report.py`, `cli.py` | the run, its report and the command line |
+| `src/job_ledger/config.py`, `models.py`, `text.py` | the company list, the shared data types, and text cleaning and fingerprints |
+| `src/job_ledger/discovery.py`, `report.py`, `cli.py`, `__main__.py` | the run, its report and the command line |
 | `src/job_ledger/links.py` | turning a job-board link into a list entry |
 | `config/companies.example.toml` | the placeholder company list |
 | `tests/` | the tests |

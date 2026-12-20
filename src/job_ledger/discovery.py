@@ -12,6 +12,7 @@ changed" (HTTP 304) to the next read.
 
 from __future__ import annotations
 
+import difflib
 import logging
 import math
 from collections import Counter
@@ -215,7 +216,17 @@ def run_discovery(
             host = adapter.api_host(board) if adapter else ""
             state = store.ensure_board(board, host) if store is not None else None
             if adapter is None:
-                record = BoardRecord(board, Outcome.UNSUPPORTED, now())
+                hint = _misspelt(board.ats, adapters)
+                record = BoardRecord(
+                    board,
+                    Outcome.UNSUPPORTED,
+                    now(),
+                    warnings=(
+                        (f"the system name looks like a misspelling of {hint}, which is read",)
+                        if hint
+                        else ()
+                    ),
+                )
                 _save(store, run_id, state, record)
             elif (recent := _too_soon(board, state, now(), read_floor)) is not None:
                 record = recent
@@ -281,6 +292,19 @@ def run_discovery(
             requests_sent=report.requests_sent,
         )
     return report
+
+
+def _misspelt(ats: str, adapters: Mapping[str, Adapter]) -> str | None:
+    """The system that is read which ``ats`` looks like a misspelling of, if any.
+
+    Any other system is reported as not covered, so a misspelt name would
+    quietly go unread. A name with a deliberate suffix, such as
+    ``greenhouse-eu``, is not a misspelling.
+    """
+    if any(ats.startswith(f"{name}{sep}") for name in adapters for sep in "-_."):
+        return None
+    close = difflib.get_close_matches(ats, list(adapters), n=1, cutoff=0.8)
+    return close[0] if close else None
 
 
 def _mark_failed(store: Store, run_id: int, finished_at: datetime, requests_sent: int) -> None:
@@ -515,6 +539,29 @@ def _read_board(
         )
 
     plan = plan_sync(store.load_postings(state.board_id), postings, first_read=state.first_read)
+    if (
+        not adapter.proves_complete
+        and (plan.empties_board or plan.mass_closure)
+        and not state.last_read_held
+    ):
+        # Nothing shows this read is whole, and losing most of a board at
+        # once is also what a faulty response looks like. The next read
+        # confirms it or corrects it (SPEC.md, A46).
+        record = BoardRecord(
+            board,
+            Outcome.ERROR,
+            fetched_at,
+            requests_sent=requests_sent,
+            error_kind=ErrorKind.UNCONFIRMED,
+            warnings=tuple(warnings),
+            error_detail=(
+                f"not applied: this read would close {len(plan.closed)} of "
+                f"{plan.open_before} open postings, and this system's feed cannot show "
+                "that a read is complete; the next read confirms or corrects it"
+            ),
+        )
+        _save(store, run_id, state, record)
+        return record
     if plan.mass_closure:
         warnings.append(
             f"{len(plan.closed)} of {plan.open_before} open postings are no longer listed"

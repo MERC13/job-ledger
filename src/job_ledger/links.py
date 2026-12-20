@@ -3,7 +3,8 @@
 Used by ``python -m job_ledger add-board``. The link is only read, never
 requested. A link to a system that is not read yet still gives an entry, so
 that the company is reported every run as "not covered" instead of being
-forgotten.
+forgotten. Links to Greenhouse's EU host, which is not read yet and has no
+region in the company list, are refused.
 """
 
 from __future__ import annotations

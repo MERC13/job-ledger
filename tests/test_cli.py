@@ -460,7 +460,9 @@ def test_migrate_applies_once_then_has_nothing_to_do(
     database: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert cli.main(["migrate"]) == cli.EXIT_OK
-    assert capsys.readouterr().out == "applied 0001_discovery\napplied 0002_daily_run\n"
+    assert capsys.readouterr().out == (
+        "applied 0001_discovery\napplied 0002_daily_run\napplied 0003_listed_boards\n"
+    )
     assert cli.main(["migrate"]) == cli.EXIT_OK
     assert capsys.readouterr().out == "nothing to apply: the database is up to date\n"
 
@@ -471,7 +473,7 @@ def test_discover_before_migrate_stops_before_any_request(
 ) -> None:
     assert cli.main(["discover", "--companies", str(companies)]) == cli.EXIT_DATABASE
     assert (
-        "2 migration(s) behind the code: run the migrate command first" in capsys.readouterr().err
+        "3 migration(s) behind the code: run the migrate command first" in capsys.readouterr().err
     )
     assert wire.requests == []
 

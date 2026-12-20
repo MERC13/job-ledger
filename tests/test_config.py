@@ -156,3 +156,12 @@ def test_the_example_list_has_no_line_github_would_hide_everywhere() -> None:
     # throughout the log (SPEC.md, A10).
     lines = EXAMPLE_LIST.read_text(encoding="utf-8").splitlines()
     assert [line for line in lines if 0 < len(line.strip()) <= 3] == []
+
+
+@pytest.mark.parametrize(
+    "ats", ["workday", "smartrecruiters", "icims", "gem", "oracle", "own", "other", "greenhose"]
+)
+def test_other_systems_are_accepted_and_left_not_covered(ats: str) -> None:
+    # A misspelling is accepted too; the run warns about it.
+    [only] = parse_boards({"board": [entry(ats=ats)]})
+    assert only.ats == ats

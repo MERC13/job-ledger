@@ -3,9 +3,10 @@ name: Migrate the database
 # Applies the migrations in src/job_ledger/migrations that the database does
 # not have yet. Runs when a change to them reaches main, and by hand. Only
 # main's migrations are applied: one from an unmerged branch would be
-# recorded with its checksum and break main's runs. Each migration runs in
-# one transaction, so a failed one leaves the database as it was. The daily
-# run applies any that are still waiting, too. Repository secret: DATABASE_URL.
+# recorded with its checksum and break main's runs. The migrations still
+# waiting run together in one transaction, so a failure leaves the database
+# as it was. The daily run applies any that are still waiting, too.
+# Repository secret: DATABASE_URL.
 
 on:
   push:

@@ -147,3 +147,12 @@ def test_the_placeholder_list_holds_only_the_vendors_own_boards() -> None:
         ("Ashby", "ashby", "ashby", "global"),
     ]
     assert {board.ats for board in boards} == set(ADAPTERS), "one board or more per system"
+
+
+def test_the_example_list_has_no_line_github_would_hide_everywhere() -> None:
+    # A copy of this file may become the COMPANIES_TOML secret. GitHub hides
+    # each line of a secret wherever it appears in a run's log, so a line of a
+    # few characters, such as a lone "#", would hide those characters
+    # throughout the log (SPEC.md, A10).
+    lines = EXAMPLE_LIST.read_text(encoding="utf-8").splitlines()
+    assert [line for line in lines if 0 < len(line.strip()) <= 3] == []

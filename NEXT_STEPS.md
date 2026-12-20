@@ -15,6 +15,7 @@ For the repository owner, in order. The indented notes are details added during 
    - Milestone 1 was merged on 2026-12-18 (pull request #1).
    - Milestone 2 was merged on 2026-12-19 (pull request #2). "Migrate the database" then applied `0001_discovery` and `0002_daily_run` to Supabase (SPEC.md, A39).
    - Follow-ups merged since: #3 raised the response size limit to 128 MiB (A45); #4 warns about company-list lines that GitHub would hide.
+   - #5 holds back unconfirmed Ashby closures (A46), stops counting boards that left the list (A47) and warns about misspelt system names. Its merge applies migration `0003_listed_boards` to Supabase: "Migrate the database" should log `applied 0003_listed_boards`.
    - Before merging on GitHub's website, turn on "Keep my email addresses private" and "Block command line pushes that expose my email" (profile picture > Settings > Emails), so the merge commit uses your no-reply address like the branch's commits, which were rewritten to it on 2026-12-18.
    - GitHub still serves the three commits from before that rewrite, with the old address, through this pull request's history and by their IDs. Before the code is made public, push only the cleaned branches to a new repository and publish that one, or first ask GitHub Support to remove the pull request's references to them.
 5. Deploy to Vercel and Supabase while I watch.

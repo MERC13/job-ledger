@@ -1,4 +1,6 @@
-"""Command line: ``discover``, ``migrate`` and ``add-board``, run as ``python -m job_ledger``.
+"""Command line: ``discover``, ``migrate``, ``add-board`` and ``build-profile``.
+
+Run as ``python -m job_ledger``.
 
 Settings come from environment variables. This program does not read ``.env``.
 
@@ -30,7 +32,16 @@ from job_ledger.http import DEFAULT_USER_AGENT, Limits, PoliteClient, request_ca
 from job_ledger.links import board_from_link, entry_text
 from job_ledger.migrate import MigrationError, migrate, pending_migrations
 from job_ledger.models import BoardRecord
+from job_ledger.preferences import preferences_fingerprint, read_preferences
+from job_ledger.profile import (
+    build_profile,
+    contact_details_in,
+    load_resume,
+    profile_fingerprint,
+    upload_command,
+)
 from job_ledger.robots import product_token
+from job_ledger.rules import rule_status
 from job_ledger.store import PgStore, RunLockError, connect
 
 EXIT_OK, EXIT_RUN_FAILED, EXIT_USAGE, EXIT_DATABASE, EXIT_INTERNAL = 0, 1, 2, 3, 4
@@ -128,6 +139,31 @@ def build_parser() -> argparse.ArgumentParser:
     add_board.add_argument(
         "--verbose", action="store_true", help="log details of unexpected errors"
     )
+
+    build = commands.add_parser(
+        "build-profile",
+        help="build the profile text for matching from the resume, on this computer "
+        "(nothing is sent)",
+    )
+    build.add_argument(
+        "--resume",
+        default="profile/resume.yaml",
+        metavar="PATH",
+        help="the resume in RenderCV's format (default: profile/resume.yaml)",
+    )
+    build.add_argument(
+        "--preferences",
+        default="profile/preferences.toml",
+        metavar="PATH",
+        help="the preferences, checked here (default: profile/preferences.toml)",
+    )
+    build.add_argument(
+        "--out",
+        default="profile/profile_for_matching.md",
+        metavar="PATH",
+        help="where to write the profile text (default: profile/profile_for_matching.md)",
+    )
+    build.add_argument("--verbose", action="store_true", help="log details of unexpected errors")
     return parser
 
 
@@ -149,6 +185,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _migrate()
         if args.command == "add-board":
             return _add_board(args)
+        if args.command == "build-profile":
+            return _build_profile(args)
         return _discover(args)
     except ConfigError as error:
         print(f"error: {error}", file=sys.stderr)
@@ -275,6 +313,47 @@ def _add_board(args: argparse.Namespace) -> int:
         f"added to {path}, which now lists {len(boards)} enabled boards. Nothing was "
         "requested: a dry run of discover shows whether the board can be read.",
         file=sys.stderr,
+    )
+    return EXIT_OK
+
+
+def _build_profile(args: argparse.Namespace) -> int:
+    """Write the profile text and check the preferences, printing counts only.
+
+    Nothing from the resume or the preferences is printed: the owner reads
+    the written file itself.
+    """
+    built = build_profile(load_resume(args.resume))
+    left = contact_details_in(built.text)
+    if left:
+        raise ConfigError(
+            f"the profile text would still hold {' and '.join(left)}; nothing was written"
+        )
+    prefs = read_preferences(args.preferences)
+    _check_output(args.out, "--out")
+    out = Path(args.out)
+    if not _write_output(
+        lambda: out.write_text(built.text, encoding="utf-8", newline="\n"), "profile text"
+    ):
+        return EXIT_USAGE
+    lines = built.text.count("\n")
+    print(f"wrote {out.as_posix()}: {lines} lines, {profile_fingerprint(built.text)[:15]}")
+    header = sorted(k.removeprefix("header:") for k in built.left_out if k.startswith("header:"))
+    others = sorted((k, n) for k, n in built.left_out.items() if not k.startswith("header:"))
+    dropped = [f"the resume's {', '.join(header)}"] if header else []
+    dropped += [f"{kind} x{count}" for kind, count in others]
+    if dropped:
+        print(f"left out: {'; '.join(dropped)}")
+    print(f"the preferences are valid: {preferences_fingerprint(prefs)[:15]}")
+    for rule, off in rule_status(prefs):
+        print(f"rule {rule}: " + (f"off ({off})" if off else "on"))
+    print(
+        f"\nRead all of {out.as_posix()} before uploading it. This command removes contact\n"
+        'details, links and names in "(w/ ...)" notes, but it cannot find a person\'s\n'
+        "name in an ordinary sentence.\n"
+        "Then upload both, in Git Bash from the repository folder:\n"
+        f"  {upload_command(out, 'PROFILE_TEXT')}\n"
+        f"  {upload_command(args.preferences, 'PREFERENCES_TOML')}"
     )
     return EXIT_OK
 

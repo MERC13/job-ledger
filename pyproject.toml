@@ -14,9 +14,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# build-profile reads the resume as YAML. Only the laptop needs it, so the
+# daily run's install leaves it out.
+profile = [
+    "PyYAML>=6.0,<7",
+]
 dev = [
     "actionlint-py>=1.7.12",
     "pytest>=9.2,<10",
+    "PyYAML>=6.0,<7",
     "ruff>=0.17,<0.18",
 ]
 

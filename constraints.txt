@@ -24,6 +24,7 @@ psycopg==3.3.10
 psycopg-binary==3.3.10
 pygments==2.21.0
 pytest==9.2.0
+pyyaml==6.0.5
 ruff==0.17.8
 typing-extensions==4.16.0
 tzdata==2026.6

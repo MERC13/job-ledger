@@ -87,6 +87,10 @@ class Adapter:
     fetch: Callable[[JsonClient, BoardConfig, Validator | None], FetchResult]
     # The address of a board's main request, path and query, as robots.txt rules see it.
     board_path: Callable[[BoardConfig], str] = _whole_board
+    # False when nothing in the feed shows that a read holds the whole board,
+    # so a read that would empty it, or close most of it, waits for the next
+    # read to confirm it (SPEC.md, A46).
+    proves_complete: bool = True
 
 
 def etag_of(validator: Validator | None) -> str | None:

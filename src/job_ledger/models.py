@@ -64,6 +64,11 @@ class ErrorKind(StrEnum):
     # Requested less than 6 hours earlier, and that request did not end in a
     # complete read, so there is no read to stand in for this run.
     TOO_SOON = "too_soon"
+    # The read would empty the board, or close at least 5 and more than half
+    # of its open postings, and the system's feed has no total to check it
+    # against (Ashby). Nothing from it is stored; the next read is applied
+    # whatever it finds.
+    UNCONFIRMED = "unconfirmed"
     INTERNAL = "internal"
 
 

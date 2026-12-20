@@ -10,7 +10,8 @@ ADAPTERS: dict[str, Adapter] = {
         "greenhouse", greenhouse.api_host, greenhouse.fetch, greenhouse.board_path
     ),
     "lever": Adapter("lever", lever.api_host, lever.fetch, lever.board_path),
-    "ashby": Adapter("ashby", ashby.api_host, ashby.fetch, ashby.board_path),
+    # Ashby's feed has no total to check a read against.
+    "ashby": Adapter("ashby", ashby.api_host, ashby.fetch, ashby.board_path, proves_complete=False),
 }
 
 # Regions a system offers besides its default host.

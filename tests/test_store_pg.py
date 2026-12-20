@@ -41,8 +41,8 @@ TABLES = {
     "posting_events",
     "companies",
 }
-VIEWS = {"run_totals", "company_coverage"}
-MIGRATIONS = ["0001_discovery", "0002_daily_run"]
+VIEWS = {"run_totals", "company_coverage", "open_postings"}
+MIGRATIONS = ["0001_discovery", "0002_daily_run", "0003_listed_boards"]
 # Supabase's API roles. service_role bypasses row-level security, so only
 # missing privileges keep it out.
 API_ROLES = ("anon", "authenticated", "service_role")
@@ -360,6 +360,7 @@ def run_boards(
     *,
     hours: float = 0,
     read_floor: timedelta = timedelta(0),
+    proves_complete: bool = True,
 ) -> RunReport:
     return run_discovery(
         boards,
@@ -369,7 +370,7 @@ def run_boards(
         triggered_by="test",
         code_version="test",
         request_cap=2 * len(boards) + 20,
-        adapters={"greenhouse": source.adapter()},
+        adapters={"greenhouse": source.adapter(proves_complete=proves_complete)},
         read_floor=read_floor,
     )
 
@@ -782,3 +783,115 @@ def test_a_company_renamed_in_the_list_keeps_its_boards(pg_conn: Any) -> None:
         " join job_ledger.companies c using (company_id)"
     ).fetchone()
     assert row == ("New Name", "New Name")
+
+
+def test_an_unconfirmed_read_is_stored_and_confirmed_by_the_next(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    store = PgStore(pg_conn)
+    of = board("greenhouse", "co1", company="First Co")
+    source = FakeSource(boards={"co1": [posting(of, "1"), posting(of, "2")]})
+    run_boards(store, [of], source, proves_complete=False)
+    source.boards["co1"] = []
+    held = run_boards(store, [of], source, day=1, proves_complete=False)
+    assert [(r.outcome, r.error_kind) for r in held.records] == [
+        (Outcome.ERROR, ErrorKind.UNCONFIRMED)
+    ]
+    row = pg_conn.execute(
+        "select outcome, error_kind, requests_sent from job_ledger.board_fetches where run_id = %s",
+        (held.run_id,),
+    ).fetchone()
+    assert row == ("error", "unconfirmed", 1)
+    assert store.ensure_board(of, "boards.test").last_read_held
+    assert scalar(pg_conn, "select count(*) from job_ledger.postings where status = 'open'") == 2
+    # A failed request in between reads nothing, so the next read still confirms.
+    source.boards["co1"] = FetchError(ErrorKind.NETWORK, "it failed")
+    run_boards(store, [of], source, day=2, proves_complete=False)
+    assert store.ensure_board(of, "boards.test").last_read_held
+    source.boards["co1"] = []
+    confirmed = run_boards(store, [of], source, day=3, proves_complete=False)
+    assert [(r.outcome, r.postings_closed) for r in confirmed.records] == [(Outcome.OK_EMPTY, 2)]
+    assert scalar(pg_conn, "select count(*) from job_ledger.postings where status = 'open'") == 0
+    assert not store.ensure_board(of, "boards.test").last_read_held
+
+
+def listed(conn: Any) -> list[tuple[str, bool]]:
+    return conn.execute("select token, listed from job_ledger.boards order by token").fetchall()
+
+
+def open_postings(conn: Any) -> list[str]:
+    rows = conn.execute("select posting_id from job_ledger.open_postings order by 1").fetchall()
+    return [row[0] for row in rows]
+
+
+def test_a_board_that_leaves_the_list_leaves_the_open_postings(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    store = PgStore(pg_conn)
+    first = board("greenhouse", "co1", company="First Co", index=1)
+    second = board("greenhouse", "co2", company="Second Co", index=2)
+    source = FakeSource(boards={"co1": [posting(first, "1")], "co2": [posting(second, "1")]})
+    run_boards(store, [first, second], source)
+    assert open_postings(pg_conn) == ["greenhouse:co1:1", "greenhouse:co2:1"]
+    run_boards(store, [first], source, day=1)
+    assert listed(pg_conn) == [("co1", True), ("co2", False)]
+    assert open_postings(pg_conn) == ["greenhouse:co1:1"]
+    # The posting itself stays as its last read left it.
+    assert (
+        scalar(
+            pg_conn, "select status from job_ledger.postings where posting_id = 'greenhouse:co2:1'"
+        )
+        == "open"
+    )
+    run_boards(store, [first, second], source, day=2)
+    assert listed(pg_conn) == [("co1", True), ("co2", True)]
+    assert open_postings(pg_conn) == ["greenhouse:co1:1", "greenhouse:co2:1"]
+
+
+def test_a_run_that_did_not_record_its_whole_list_leaves_the_marks_alone(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    store = PgStore(pg_conn)
+    first = board("greenhouse", "co1", company="First Co", index=1)
+    second = board("greenhouse", "co2", company="Second Co", index=2)
+    source = FakeSource(boards={"co1": [posting(first, "1")], "co2": [posting(second, "1")]})
+    run_boards(store, [first, second], source)
+    at = START + timedelta(days=1)
+    run_id = store.start_run(
+        started_at=at, triggered_by="test", code_version="test", boards_listed=2
+    )
+    state = store.ensure_board(first, "boards.test")
+    store.record_fetch(
+        run_id,
+        state.board_id,
+        BoardRecord(first, Outcome.SKIPPED, at, error_kind=ErrorKind.REQUEST_CAP, error_detail="x"),
+    )
+    store.finish_run(run_id, finished_at=at, status="failed", requests_sent=0)
+    assert listed(pg_conn) == [("co1", True), ("co2", True)]
+
+
+def test_a_board_back_in_the_list_is_listed_once_a_read_is_applied(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    store = PgStore(pg_conn)
+    first = board("greenhouse", "co1", company="First Co", index=1)
+    second = board("greenhouse", "co2", company="Second Co", index=2)
+    source = FakeSource(boards={"co1": [posting(first, "1")], "co2": [posting(second, "1")]})
+    run_boards(store, [first, second], source)
+    run_boards(store, [first], source, day=1)
+    source.boards["co2"] = FetchError(ErrorKind.NETWORK, "it failed")
+    run_boards(store, [first, second], source, day=2)
+    assert listed(pg_conn) == [("co1", True), ("co2", False)]
+    assert open_postings(pg_conn) == ["greenhouse:co1:1"]
+    source.boards["co2"] = [posting(second, "1")]
+    run_boards(store, [first, second], source, day=3)
+    assert listed(pg_conn) == [("co1", True), ("co2", True)]
+
+
+def test_only_boards_of_the_owners_list_are_unlisted(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    store = PgStore(pg_conn)
+    first = board("greenhouse", "co1", company="First Co", index=1)
+    second = board("greenhouse", "co2", company="Second Co", index=2)
+    source = FakeSource(boards={"co1": [posting(first, "1")], "co2": [posting(second, "1")]})
+    run_boards(store, [first, second], source)
+    # A board found another way, as the sweep of milestone 5 will add them.
+    pg_conn.execute("update job_ledger.boards set origin = 'sweep' where token = 'co2'")
+    run_boards(store, [first], source, day=1)
+    assert listed(pg_conn) == [("co1", True), ("co2", True)]

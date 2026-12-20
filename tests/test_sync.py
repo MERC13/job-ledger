@@ -128,3 +128,11 @@ def test_mass_change_needs_five_and_more_than_half(
     plan = plan_sync(stored(*((item, True) for item in items)), rewritten, first_read=False)
     assert len(plan.changed) == changed
     assert plan.mass_change is expected
+
+
+def test_a_read_that_lists_nothing_empties_a_board_that_had_open_postings() -> None:
+    item = posting(BOARD, "1")
+    assert plan_sync(stored((item, True)), [], first_read=False).empties_board
+    assert not plan_sync({}, [], first_read=True).empties_board
+    assert not plan_sync(stored((item, False)), [], first_read=False).empties_board
+    assert not plan_sync(stored((item, True)), [item], first_read=False).empties_board

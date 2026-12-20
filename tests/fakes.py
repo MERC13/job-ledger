@@ -13,7 +13,9 @@ from job_ledger.models import (
     READ_OUTCOMES,
     BoardConfig,
     BoardRecord,
+    ErrorKind,
     FetchError,
+    Outcome,
     Posting,
     make_posting,
 )
@@ -122,7 +124,7 @@ class FakeSource:
     requests_per_read: int = 1
     path: str = "/"
 
-    def adapter(self, name: str = "greenhouse") -> Adapter:
+    def adapter(self, name: str = "greenhouse", *, proves_complete: bool = True) -> Adapter:
         def fetch(client: Any, of: BoardConfig, validator: Validator | None = None) -> FetchResult:
             client.requests_sent += self.requests_per_read
             etag = self.etags.get(of.token)
@@ -133,7 +135,13 @@ class FakeSource:
                 raise content
             return FetchResult(postings=tuple(content), validator=Validator(etag) if etag else None)
 
-        return Adapter(name, lambda of: self.host, fetch, lambda of: f"{self.path}{of.token}")
+        return Adapter(
+            name,
+            lambda of: self.host,
+            fetch,
+            lambda of: f"{self.path}{of.token}",
+            proves_complete=proves_complete,
+        )
 
 
 class CountingClient:
@@ -218,6 +226,7 @@ class MemoryStore:
                 "first_read_at": None,
                 "last_read_at": None,
                 "validator": None,
+                "listed": True,
             },
         )
         row.update(token=board.token, api_host=api_host, company_name=board.company)
@@ -228,12 +237,24 @@ class MemoryStore:
         ]
         # As in SQL: the latest, and among equal times the one stored last.
         last = sorted(requested, key=lambda record: record.fetched_at)[-1] if requested else None
+        # As in SQL: the latest read, applied or held back.
+        reads = [
+            fetch["record"]
+            for fetch in self.fetches
+            if fetch["board_id"] == row["board_id"]
+            and (
+                fetch["record"].outcome in READ_OUTCOMES
+                or fetch["record"].error_kind is ErrorKind.UNCONFIRMED
+            )
+        ]
+        last_read = sorted(reads, key=lambda record: record.fetched_at)[-1] if reads else None
         return BoardState(
             board_id=row["board_id"],
             first_read=row["first_read_at"] is None,
             validator=row["validator"],
             last_request_at=last.fetched_at if last else None,
             last_request_read=last is not None and last.outcome in READ_OUTCOMES,
+            last_read_held=last_read is not None and last_read.error_kind is ErrorKind.UNCONFIRMED,
         )
 
     def load_postings(self, board_id: int) -> dict[str, StoredPosting]:
@@ -296,6 +317,11 @@ class MemoryStore:
                     row["first_read_at"] = row["first_read_at"] or at
                     row["last_read_at"] = at
                     row["validator"] = validator
+        if plan is not None or record.outcome is Outcome.UNSUPPORTED:
+            # As in SQL: its postings are up to date again, or it has none.
+            for row in self.boards.values():
+                if row["board_id"] == board_id:
+                    row["listed"] = True
         self.fetches.append({"run_id": run_id, "board_id": board_id, "record": record})
 
     def finish_run(
@@ -304,6 +330,12 @@ class MemoryStore:
         self.runs[run_id].update(
             finished_at=finished_at, status=status, requests_sent=requests_sent
         )
+        recorded = {fetch["board_id"] for fetch in self.fetches if fetch["run_id"] == run_id}
+        if len(recorded) == self.runs[run_id]["boards_listed"]:
+            # As in SQL: a run that recorded its whole list marks what left it.
+            for row in self.boards.values():
+                if row["board_id"] not in recorded:
+                    row["listed"] = False
 
     def _event(
         self, posting_id: str, run_id: int, kind: str, at: datetime, detail: dict[str, Any]
@@ -320,6 +352,15 @@ class MemoryStore:
 
     def events_of(self, posting_id: str) -> list[str]:
         return [event["event_type"] for event in self.events if event["posting_id"] == posting_id]
+
+    def listed_open_ids(self) -> set[str]:
+        """Open postings on boards the list still holds, as the open_postings view."""
+        listed = {row["board_id"] for row in self.boards.values() if row["listed"]}
+        return {
+            posting_id
+            for posting_id, row in self.postings.items()
+            if row["status"] == "open" and row["board_id"] in listed
+        }
 
     def open_ids(self) -> set[str]:
         return {posting_id for posting_id, row in self.postings.items() if row["status"] == "open"}

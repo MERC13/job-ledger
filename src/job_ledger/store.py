@@ -21,7 +21,7 @@ from psycopg.types.json import Jsonb
 
 from job_ledger.boards import Validator
 from job_ledger.config import ConfigError
-from job_ledger.models import BoardConfig, BoardRecord, Posting
+from job_ledger.models import BoardConfig, BoardRecord, Outcome, Posting
 from job_ledger.sync import StoredPosting, SyncPlan
 
 # An arbitrary constant: only one discovery run writes at a time.
@@ -53,6 +53,9 @@ class BoardState:
     last_request_at: datetime | None = None
     # Whether that request ended in a complete read.
     last_request_read: bool = False
+    # Whether the latest read, applied or held back, was held back as
+    # unconfirmed (SPEC.md, A46).
+    last_read_held: bool = False
 
 
 class Store(Protocol):
@@ -256,6 +259,33 @@ limit 1
 """
 
 
+# Whether the board's latest read, applied or held back, was held back. A
+# failed request in between reads nothing, so it does not count (A46).
+_LAST_READ_HELD = """
+select error_kind = 'unconfirmed' from job_ledger.board_fetches
+where board_id = %s and (outcome in ('ok', 'ok_empty') or error_kind = 'unconfirmed')
+order by fetched_at desc, run_id desc
+limit 1
+"""
+
+
+# A run that recorded every board of its list knows the list: a board it
+# did not record has left the list, and its postings are no longer read
+# (SPEC.md, A47). A run that stopped early leaves the marks as they were.
+_UNLIST_BOARDS = """
+update job_ledger.boards b
+set listed = false
+where b.listed
+  and b.origin = 'list'
+  and (select count(*) from job_ledger.board_fetches f where f.run_id = %(run_id)s)
+      = (select r.boards_listed from job_ledger.runs r where r.run_id = %(run_id)s)
+  and not exists (
+      select 1 from job_ledger.board_fetches f
+      where f.run_id = %(run_id)s and f.board_id = b.board_id
+  )
+"""
+
+
 def _posting_arrays(postings: Sequence[Posting]) -> dict[str, list[Any]]:
     arrays: dict[str, list[Any]] = {name: [] for name in _NAMES}
     for posting in postings:
@@ -311,6 +341,7 @@ class PgStore:
             assert row is not None
             board_id, first_read, etag, etag_items, etag_version = row
             last = self._conn.execute(_LAST_REQUEST, (board_id,)).fetchone()
+            held = self._conn.execute(_LAST_READ_HELD, (board_id,)).fetchone()
         validator = (
             Validator(etag, items=etag_items, version=etag_version)
             if etag is not None and etag_version is not None
@@ -322,6 +353,7 @@ class PgStore:
             validator=validator,
             last_request_at=last[0] if last else None,
             last_request_read=bool(last[1]) if last else False,
+            last_read_held=bool(held[0]) if held else False,
         )
 
     def load_postings(self, board_id: int) -> dict[str, StoredPosting]:
@@ -369,6 +401,12 @@ class PgStore:
             )
             if inserted.rowcount != 1:
                 raise ValueError("a fetch was recorded for a board that is not stored")
+            if plan is not None or record.outcome is Outcome.UNSUPPORTED:
+                # Its postings are up to date again, or it has none (A47).
+                self._conn.execute(
+                    "update job_ledger.boards set listed = true where board_id = %s and not listed",
+                    (board_id,),
+                )
 
     def finish_run(
         self, run_id: int, *, finished_at: datetime, status: str, requests_sent: int
@@ -379,6 +417,8 @@ class PgStore:
                 " where run_id = %s and status = 'running' returning run_id",
                 (finished_at, status, requests_sent, run_id),
             ).fetchone()
+            if finished is not None:
+                self._conn.execute(_UNLIST_BOARDS, {"run_id": run_id})
             # The run's row stays locked until this transaction ends, so a run
             # that takes the lock the moment it is released cannot mark this
             # one failed in between.

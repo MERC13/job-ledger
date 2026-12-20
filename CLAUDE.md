@@ -33,7 +33,7 @@ These come from the project brief and the owner's later instructions.
 Run these from the repository root in Git Bash. Each was run and its output checked on 2026-12-18.
 
 - Install: `.venv/Scripts/python.exe -m pip install -c constraints.txt --build-constraint build-constraints.txt -e ".[dev]"`
-- Tests: `.venv/Scripts/python.exe -m pytest`. Tests marked `postgres` are skipped unless `TEST_DATABASE_URL` names a database ending in `_test`. CI runs them against a PostgreSQL service and fails if they are skipped.
+- Tests: `.venv/Scripts/python.exe -m pytest`. Tests marked `postgres` are skipped when `TEST_DATABASE_URL` is unset; when it is set, it must name a database ending in `_test`, or they fail. CI runs them against a PostgreSQL service and fails if they are skipped.
 - Lint and format: `.venv/Scripts/python.exe -m ruff check .` and `.venv/Scripts/python.exe -m ruff format .`
 - Workflow check: `.venv/Scripts/actionlint.exe`
 - Dry run, which reads the placeholder boards and stores nothing: `.venv/Scripts/python.exe -m job_ledger discover --companies config/companies.example.toml --dry-run --show-names`

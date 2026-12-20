@@ -2,12 +2,17 @@ from __future__ import annotations
 
 import json
 from datetime import timedelta
+from decimal import Decimal
 from typing import Any
 
+import pytest
+
 import scenario
-from fakes import CountingClient, FakeSource, MemoryStore, board, posting
+from fakes import CountingClient, FakeClaude, FakeSource, MemoryStore, board, model_reply, posting
 from job_ledger import report
 from job_ledger.boards import Adapter, FetchResult, Validator
+from job_ledger.claude import ApiFailure, ApiFailureKind
+from job_ledger.decide import DecisionSummary
 from job_ledger.discovery import RunReport, run_discovery
 from job_ledger.models import BoardConfig, ErrorKind, FetchError
 
@@ -162,7 +167,7 @@ def test_markdown_is_a_valid_table_even_with_odd_names() -> None:
 
 def test_json_report_can_be_written_and_read_back() -> None:
     data = json.loads(json.dumps(report.to_dict(stored_report())))
-    assert data["report_version"] == 2
+    assert data["report_version"] == 3
     assert data["requests"] == {"sent": 2, "cap": 26}
     assert data["started_at"].startswith("2026-01-06T13:17:00")
 
@@ -331,3 +336,141 @@ def test_a_partly_covered_company_is_named_as_the_counts_table_names_it() -> Non
     shown = report.to_markdown(result, show_names=True)
     assert "| Partly covered | 1 |" in shown
     assert "| Example Co | partly covered |" in shown
+
+
+# --- Decisions and the spending receipt (SPEC.md 6.5) ----------------------------
+
+
+def test_without_decide_the_decisions_are_not_computed() -> None:
+    for result, reason in (
+        (stored_report(), "--decide was not given"),
+        (dry_report(), "a dry run stores nothing"),
+    ):
+        data = report.to_dict(result)
+        assert data["decisions"] == {"computed": False, "skipped_because": reason}
+        assert data["spending"] is None
+        markdown = report.to_markdown(result)
+        assert f"### Decisions\n\nNot computed: {reason}.\n" in markdown
+        assert "Spending receipt" not in markdown
+        assert f"Decisions: not computed ({reason})" in report.to_text(result)
+
+
+def test_skipped_decisions_say_why() -> None:
+    skipped = DecisionSummary.skipped("PREFERENCES_TOML is empty")
+    data = report.to_dict(stored_report(), decisions=skipped)
+    assert data["decisions"] == {"computed": False, "skipped_because": "PREFERENCES_TOML is empty"}
+    assert data["spending"] is None
+
+
+def test_the_worked_example_of_spec_6_5_in_every_format() -> None:
+    result, summary = scenario.worked_example()
+    data = report.to_dict(result, decisions=summary)
+    assert data["report_version"] == 3
+    decisions = data["decisions"]
+    assert decisions["computed"] is True
+    assert decisions["candidates"] == 7
+    assert decisions["model"] == {"match": 1, "no_match": 1}
+    assert {k: v for k, v in decisions["not_decided"].items() if v} == {
+        "cap_reached": 4,
+        "output_cut_off": 1,
+    }
+    assert len(decisions["matcher_version"]) == len(decisions["profile_fingerprint"]) == 12
+    spending = data["spending"]
+    assert spending["tokens"] == {
+        "input": 5_500,
+        "output": 5_050,
+        "cache_write": 3_000,
+        "cache_read": 6_000,
+    }
+    assert spending["average_per_call"] == {
+        "input": 1_833,
+        "output": 1_683,
+        "cache_write": 1_000,
+        "cache_read": 2_000,
+    }
+    assert (spending["cost_usd"], spending["run_cap_usd"]) == ("0.1392", "0.20")
+    assert (spending["deferred_by_cap"], spending["cut_off"]) == (4, 1)
+    assert spending["stopped"] == "cap_reached"
+    assert spending["window_31_days"]["budget_usd"] == "35.00"
+    assert spending["window_31_days"]["share_usd"] == "25.00"
+    assert spending["window_31_days"]["note"] is None
+    assert spending["month_to_date"]["from"] == "2026-01-01T00:00:00+00:00"
+    assert json.loads(json.dumps(data)) == data
+
+    markdown = report.to_markdown(result, decisions=summary)
+    for line in (
+        "| Candidates | 7 |",
+        "| Not decided: cap reached | 4 |",
+        "| Not decided: output cut off | 1 |",
+        "| Open postings with a current outcome | 7 |",
+        "| Calls | 3, after 3 token counts |",
+        "| Input tokens | 5500 (1833 per call) |",
+        "| Output tokens, thinking included | 5050 (1683 per call) |",
+        "| Cost | $0.1392 of a $0.20 cap |",
+        "| Deferred by the cap | 4 |",
+        "| Calls stopped | cap reached |",
+        "| Month to date | $0.1392 since 2026-01-01 00:00 UTC; compare with the Console's "
+        "spend limit |",
+    ):
+        assert f"\n{line}\n" in markdown
+    # Causes that did not happen are left out of the table.
+    assert "Not decided: no API credit" not in markdown
+    text = report.to_text(result, decisions=summary)
+    assert (
+        "Decisions: 7 candidates: 0 no match by rule, 1 match, 1 no match by the model,"
+        " 5 not decided (cap reached 4, output cut off 1); 7 of 7 open postings have an outcome"
+    ) in text
+    assert (
+        "Spending: 3 calls, $0.1392 of a $0.20 cap; last 31 days $0.1392 of $35.00"
+        " (matching $0.1392 of $25.00); calls stopped: cap reached"
+    ) in text
+
+
+def test_a_clamped_share_and_a_refused_call_are_explained() -> None:
+    claude = FakeClaude([ApiFailure(ApiFailureKind.NO_API_CREDIT, http_status=402)])
+    settings = scenario.story_settings(CLAUDE_MONTHLY_BUDGET_USD="10", MATCH_MONTHLY_CAP_USD="25")
+    result, summary = scenario.decide_once(MemoryStore(), [scenario.intern(1)], settings, claude)
+    data = report.to_dict(result, decisions=summary)
+    window = data["spending"]["window_31_days"]
+    assert (window["share_usd"], window["share_clamped"]) == ("10.00", True)
+    assert data["spending"]["api_refused"] is True
+    assert data["decisions"]["not_decided"]["no_api_credit"] == 1
+    markdown = report.to_markdown(result, decisions=summary)
+    assert f"\n{report.SHARE_CLAMPED_NOTE}.\n" in markdown
+    assert "\nThe Claude API refused calls, so the run exits 5.\n" in markdown
+    assert "| Not decided: no API credit | 1 |" in markdown
+    assert "| Calls stopped | no API credit |" in markdown
+
+
+@pytest.mark.parametrize(
+    ("amount", "shown"),
+    [
+        ("0", "0.00"),
+        ("35", "35.00"),
+        ("0.1", "0.10"),
+        ("0.1392", "0.1392"),
+        ("0.115000", "0.115"),
+        ("0.0000004", "0.00"),
+        ("0.0000006", "0.000001"),
+        ("1234.5", "1234.50"),
+    ],
+)
+def test_money_is_shown_with_two_to_six_places(amount: str, shown: str) -> None:
+    assert report.usd(Decimal(amount)) == shown
+
+
+def test_the_decisions_report_holds_no_reason_title_or_posting_id() -> None:
+    claude = FakeClaude([model_reply("match", reason="SENTINEL-REASON fits the profile.")])
+    result, summary = scenario.decide_once(
+        MemoryStore(),
+        [scenario.intern(1, title="SENTINEL-TITLE Intern")],
+        scenario.story_settings(),
+        claude,
+    )
+    for output in (
+        json.dumps(report.to_dict(result, decisions=summary)),
+        report.to_markdown(result, decisions=summary),
+        report.to_text(result, decisions=summary),
+    ):
+        for secret in ("SENTINEL", "storyco", "Story Co", "Example Studies", "Harbor City"):
+            assert secret not in output

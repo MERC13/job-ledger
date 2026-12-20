@@ -194,8 +194,14 @@ def run_discovery(
     on_record: Callable[[BoardRecord], None] | None = None,
     read_floor: timedelta = READ_FLOOR,
     robots_agent: str = ROBOTS_AGENT,
+    before_finish: Callable[[int], None] | None = None,
 ) -> RunReport:
-    """Read every board once. ``store=None`` is a dry run: nothing is written."""
+    """Read every board once. ``store=None`` is a dry run: nothing is written.
+
+    ``before_finish`` is called with the run's ID after the last board, while
+    the run still holds its lock (``discover --decide``). If it fails, the
+    run is marked failed, as for any other failure.
+    """
     started_at = now()
     run_id = None
     if store is not None:
@@ -267,6 +273,8 @@ def run_discovery(
                     # Progress output is a courtesy; the run itself goes on.
                     log.warning("progress output failed; the run continues without it")
                     on_record = None
+        if before_finish is not None and store is not None and run_id is not None:
+            before_finish(run_id)
     except BaseException:
         # Most likely the database failed. Record how the run ended if it can.
         if store is not None and run_id is not None:

@@ -25,6 +25,20 @@ def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(socket.socket, "connect", guarded_connect)
 
 
+@pytest.fixture(autouse=True)
+def _no_claude_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail any test in which the command line would build a real Claude client.
+
+    A test of ``--decide`` hands the command line a fake transport instead.
+    """
+    from job_ledger import cli
+
+    def refuse(api_key: str) -> object:
+        raise AssertionError("tests must hand the command line a fake Claude transport")
+
+    monkeypatch.setattr(cli, "make_transport", refuse)
+
+
 @pytest.fixture
 def pg_conn() -> Iterator[object]:
     """A connection to an empty test database, for tests marked ``postgres``.

@@ -2,17 +2,27 @@
 
 The report holds counts and reasons only: no posting titles or text. Company
 names and board tokens appear only when ``show_names`` is set, because the
-real company list is private and reports reach logs.
+real company list is private and reports reach logs. Decisions and the
+spending receipt (SPEC.md 6.5) are counts and amounts too: never a decision's
+reason, a posting ID, the profile or the preferences.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from datetime import datetime
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any
 
 from job_ledger.discovery import COVERAGE_STATES, RunReport
 from job_ledger.models import BoardRecord, Outcome, public_system
 
+if TYPE_CHECKING:
+    from job_ledger.decide import DecisionSummary
+
+REPORT_VERSION = 3
 NOT_COMPUTED = "not computed"
+# How much of a fingerprint the report shows.
+FINGERPRINT_CHARS = 12
 
 _POSTING_FIELDS = (
     ("seen", "postings_seen"),
@@ -38,8 +48,13 @@ def _reason(record: BoardRecord) -> str:
     return f"{kind}: {record.error_detail}" if record.error_detail else kind
 
 
-def to_dict(report: RunReport, *, show_names: bool = False) -> dict[str, Any]:
-    """Return the report as plain data, ready to be written as JSON."""
+def to_dict(
+    report: RunReport, *, show_names: bool = False, decisions: DecisionSummary | None = None
+) -> dict[str, Any]:
+    """Return the report as plain data, ready to be written as JSON.
+
+    Without ``decisions``, the decisions are reported as not computed.
+    """
     rows = []
     for record in report.records:
         row: dict[str, Any] = {
@@ -65,7 +80,7 @@ def to_dict(report: RunReport, *, show_names: bool = False) -> dict[str, Any]:
         {state: sum(found == state for found in coverage.values()) for state in COVERAGE_STATES}
     )
     data: dict[str, Any] = {
-        "report_version": 2,
+        "report_version": REPORT_VERSION,
         "dry_run": report.dry_run,
         "run_id": report.run_id,
         "status": report.status,
@@ -103,6 +118,8 @@ def to_dict(report: RunReport, *, show_names: bool = False) -> dict[str, Any]:
             for warning in record.warnings
         ],
         "board_results": rows,
+        "decisions": _decisions(report, decisions),
+        "spending": _spending(decisions),
     }
     if show_names:
         data["company_results"] = [
@@ -111,12 +128,120 @@ def to_dict(report: RunReport, *, show_names: bool = False) -> dict[str, Any]:
     return data
 
 
+def _skip_reason(report: RunReport, decisions: DecisionSummary | None) -> str | None:
+    if decisions is None:
+        return "a dry run stores nothing" if report.dry_run else "--decide was not given"
+    return decisions.skipped_because
+
+
+def _decisions(report: RunReport, decisions: DecisionSummary | None) -> dict[str, Any]:
+    reason = _skip_reason(report, decisions)
+    if decisions is None or reason is not None:
+        return {"computed": False, "skipped_because": reason}
+    return {
+        "computed": True,
+        "matcher_version": decisions.matcher_version[:FINGERPRINT_CHARS],
+        "profile_fingerprint": decisions.profile_fingerprint[:FINGERPRINT_CHARS],
+        "candidates": decisions.candidates,
+        "by_rule": dict(decisions.by_rule),
+        "model": {"match": decisions.match, "no_match": decisions.no_match},
+        # Every not-decided outcome of this run, no_description included, and
+        # repeats that wrote no new row.
+        "not_decided": dict(decisions.not_decided),
+        "rows_written": decisions.rows_written,
+        "waiting_after_run": dict(decisions.waiting_after_run),
+        "open_total": decisions.open_total,
+        "open_with_outcome": decisions.open_with_outcome,
+    }
+
+
+def usd(amount: Decimal) -> str:
+    """An amount in dollars, with two to six decimal places: ``0.1392``, ``35.00``."""
+    whole, _, places = f"{amount.quantize(Decimal('0.000001')):f}".partition(".")
+    return f"{whole}.{places.rstrip('0').ljust(2, '0')}"
+
+
+_TOKEN_KINDS = ("input", "output", "cache_write", "cache_read")
+SHARE_CLAMPED_NOTE = (
+    "MATCH_MONTHLY_CAP_USD is above the monthly budget, so the matching share is the budget"
+)
+MONTH_NOTE = "compare with the Console's spend limit"
+
+
+def _spending(decisions: DecisionSummary | None) -> dict[str, Any] | None:
+    if decisions is None or decisions.spending is None:
+        return None
+    receipt = decisions.spending
+    tokens = {
+        "input": receipt.input_tokens,
+        "output": receipt.output_tokens,
+        "cache_write": receipt.cache_write_tokens,
+        "cache_read": receipt.cache_read_tokens,
+    }
+    return {
+        "purpose": "matching",
+        "model": receipt.model,
+        "prices_checked": receipt.prices_checked,
+        "token_counts": receipt.token_counts,
+        "calls": receipt.calls,
+        # Output includes thinking.
+        "tokens": tokens,
+        "average_per_call": (
+            {kind: round(count / receipt.calls) for kind, count in tokens.items()}
+            if receipt.calls
+            else None
+        ),
+        "cost_usd": usd(receipt.cost),
+        "run_cap_usd": usd(receipt.run_cap),
+        "deferred_by_cap": receipt.deferred_by_cap,
+        "refusals": receipt.refusals,
+        "cut_off": receipt.cut_off,
+        "invalid": receipt.invalid,
+        "unavailable": receipt.unavailable,
+        "reserve_exceeded": receipt.reserve_exceeded,
+        "stopped": receipt.stopped,
+        "window_31_days": {
+            "from": _iso(receipt.window_from),
+            "to": _iso(receipt.window_to),
+            "calls": receipt.window_calls,
+            "total_usd": usd(receipt.window_total),
+            "budget_usd": usd(receipt.budget),
+            "matching_usd": usd(receipt.window_matching),
+            "share_usd": usd(receipt.share),
+            "share_clamped": receipt.share_clamped,
+            "note": SHARE_CLAMPED_NOTE if receipt.share_clamped else None,
+        },
+        "month_to_date": {
+            "from": _iso(receipt.month_from),
+            "total_usd": usd(receipt.month_total),
+            "note": MONTH_NOTE,
+        },
+        "api_refused": decisions.api_refused,
+    }
+
+
+def _iso(moment: datetime | None) -> str | None:
+    return moment.isoformat() if moment is not None else None
+
+
 _BOARD_LABELS = {"recent": "Recently read", "not_covered": "Not covered"}
 _COMPANY_LABELS = {
     "partial": "Partly covered",
     "not_read": "Not read",
     "not_covered": "Not covered",
 }
+# Causes and stop kinds as they read mid-sentence.
+_CAUSE_LABELS = {
+    "no_api_credit": "no API credit",
+    "api_unavailable": "API unavailable",
+    "unavailable": "API unavailable",
+    "request_rejected": "request rejected by the API",
+    "reserve_exceeded": "a call cost more than its reserve",
+}
+
+
+def _cause(name: str) -> str:
+    return _CAUSE_LABELS.get(name, name.replace("_", " "))
 
 
 def _label(name: str, labels: dict[str, str]) -> str:
@@ -144,9 +269,97 @@ def _when(report: RunReport) -> str:
     return f"{report.started_at:%Y-%m-%d %H:%M} UTC, {seconds} s"
 
 
-def to_markdown(report: RunReport, *, show_names: bool = False) -> str:
+def _decisions_markdown(data: dict[str, Any]) -> list[str]:
+    decisions = data["decisions"]
+    lines = ["### Decisions", ""]
+    if not decisions["computed"]:
+        return [*lines, f"Not computed: {_cell(decisions['skipped_because'])}.", ""]
+    lines += [
+        f"Matcher version {decisions['matcher_version']}, profile "
+        f"{decisions['profile_fingerprint']}.",
+        "",
+        "| Decisions | Count |",
+        "| --- | ---: |",
+        f"| Candidates | {decisions['candidates']} |",
+        *(
+            f"| No match by rule: {_label(rule, {}).lower()} | {count} |"
+            for rule, count in decisions["by_rule"].items()
+        ),
+        f"| Match | {decisions['model']['match']} |",
+        f"| No match by the model | {decisions['model']['no_match']} |",
+        *(
+            f"| Not decided: {_cause(cause)} | {count} |"
+            for cause, count in decisions["not_decided"].items()
+            if count
+        ),
+        f"| Rows written | {decisions['rows_written']} |",
+        f"| Open postings | {decisions['open_total']} |",
+        f"| Open postings with a current outcome | {decisions['open_with_outcome']} |",
+        *(
+            f"| Waiting after the run: {_cause(cause)} | {count} |"
+            for cause, count in decisions["waiting_after_run"].items()
+            if count
+        ),
+        "",
+    ]
+    return lines
+
+
+def _spending_markdown(data: dict[str, Any]) -> list[str]:
+    spending = data["spending"]
+    if spending is None:
+        return []
+    calls = spending["calls"]
+    average = spending["average_per_call"] or {}
+
+    def tokens(kind: str) -> str:
+        count = spending["tokens"][kind]
+        return f"{count} ({average[kind]} per call)" if calls else str(count)
+
+    window = spending["window_31_days"]
+    month = spending["month_to_date"]
+    stopped = spending["stopped"]
+    lines = [
+        "### Spending receipt",
+        "",
+        "| Matching | Value |",
+        "| --- | --- |",
+        f"| Model | {_cell(spending['model'])} (prices checked {spending['prices_checked']}) |",
+        f"| Calls | {calls}, after {spending['token_counts']} token counts |",
+        f"| Input tokens | {tokens('input')} |",
+        f"| Output tokens, thinking included | {tokens('output')} |",
+        f"| Cache writes | {tokens('cache_write')} |",
+        f"| Cache reads | {tokens('cache_read')} |",
+        f"| Cost | ${spending['cost_usd']} of a ${spending['run_cap_usd']} cap |",
+        f"| Deferred by the cap | {spending['deferred_by_cap']} |",
+        f"| Refused by the model | {spending['refusals']} |",
+        f"| Cut off | {spending['cut_off']} |",
+        f"| Invalid answers | {spending['invalid']} |",
+        f"| API unavailable | {spending['unavailable']} |",
+        f"| Over their reserve | {spending['reserve_exceeded']} |",
+        f"| Calls stopped | {_cause(stopped) if stopped else 'no'} |",
+        f"| Last 31 days | ${window['total_usd']} of the ${window['budget_usd']} budget; "
+        f"matching ${window['matching_usd']} of the ${window['share_usd']} share; "
+        f"{window['calls']} calls since {_moment(window['from'])} |",
+        f"| Month to date | ${month['total_usd']} since {_moment(month['from'])}; {MONTH_NOTE} |",
+        "",
+    ]
+    if window["note"]:
+        lines += [f"{window['note']}.", ""]
+    if spending["api_refused"]:
+        lines += ["The Claude API refused calls, so the run exits 5.", ""]
+    return lines
+
+
+def _moment(iso: str | None) -> str:
+    return f"{datetime.fromisoformat(iso):%Y-%m-%d %H:%M} UTC" if iso else NOT_COMPUTED
+
+
+def to_markdown(
+    report: RunReport, *, show_names: bool = False, decisions: DecisionSummary | None = None
+) -> str:
     """Return the report as Markdown, for a GitHub Actions job summary."""
-    data = to_dict(report, show_names=show_names)
+    data = to_dict(report, show_names=show_names, decisions=decisions)
     lines = [
         f"## {_heading(report)}",
         "",
@@ -177,6 +390,8 @@ def to_markdown(report: RunReport, *, show_names: bool = False) -> str:
             "A dry run writes nothing and has no stored state, so only boards and postings seen are computed.",
             "",
         ]
+    lines += _decisions_markdown(data)
+    lines += _spending_markdown(data)
     for title, items in (
         ("Errors", [f"{item['board']}: {item['reason']}" for item in data["errors"]]),
         ("Not covered", list(data["not_covered"])),
@@ -248,9 +463,44 @@ def _postings_line(postings: dict[str, int | None]) -> str:
     )
 
 
-def to_text(report: RunReport, *, show_names: bool = False) -> str:
+def _decisions_line(data: dict[str, Any]) -> str:
+    decisions = data["decisions"]
+    if not decisions["computed"]:
+        return f"Decisions: {NOT_COMPUTED} ({decisions['skipped_because']})"
+    waiting = sum(decisions["not_decided"].values())
+    causes = ", ".join(
+        f"{_cause(cause)} {count}" for cause, count in decisions["not_decided"].items() if count
+    )
+    return (
+        f"Decisions: {decisions['candidates']} candidates: "
+        f"{sum(decisions['by_rule'].values())} no match by rule, "
+        f"{decisions['model']['match']} match, "
+        f"{decisions['model']['no_match']} no match by the model, {waiting} not decided"
+        + (f" ({causes})" if causes else "")
+        + f"; {decisions['open_with_outcome']} of {decisions['open_total']} open postings "
+        "have an outcome"
+    )
+
+
+def _spending_line(data: dict[str, Any]) -> str | None:
+    spending = data["spending"]
+    if spending is None:
+        return None
+    window = spending["window_31_days"]
+    stopped = spending["stopped"]
+    return (
+        f"Spending: {spending['calls']} calls, ${spending['cost_usd']} of a "
+        f"${spending['run_cap_usd']} cap; last 31 days ${window['total_usd']} of "
+        f"${window['budget_usd']} (matching ${window['matching_usd']} of "
+        f"${window['share_usd']})" + (f"; calls stopped: {_cause(stopped)}" if stopped else "")
+    )
+
+
+def to_text(
+    report: RunReport, *, show_names: bool = False, decisions: DecisionSummary | None = None
+) -> str:
     """Return the totals as plain text, for the terminal."""
-    data = to_dict(report, show_names=show_names)
+    data = to_dict(report, show_names=show_names, decisions=decisions)
     boards = data["boards"]
     companies = data["companies"]
     postings = data["postings"]
@@ -266,7 +516,11 @@ def to_text(report: RunReport, *, show_names: bool = False) -> str:
         f"{companies['not_covered']} not covered",
         "Postings: " + _postings_line(postings),
         f"Requests: {report.requests_sent} sent of at most {report.request_cap}",
+        _decisions_line(data),
     ]
+    spending = _spending_line(data)
+    if spending is not None:
+        lines.append(spending)
     for item in data["errors"]:
         lines.append(f"Error:    {item['board']}: {item['reason']}")
     for item in data["warnings"]:

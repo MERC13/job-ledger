@@ -1,0 +1,185 @@
+"""The spending limits and the check before each call (SPEC.md 6.5, A48)."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from decimal import Decimal
+
+import pytest
+
+from job_ledger.budget import (
+    CAP_REACHED,
+    DEFAULT_BUDGET,
+    DEFAULT_RUN_CAP,
+    DEFAULT_SHARE,
+    MATCHING_SHARE_REACHED,
+    MAX_BUDGET,
+    MONTHLY_BUDGET_REACHED,
+    WINDOW,
+    Ledger,
+    Limits,
+    limits_from_env,
+)
+from job_ledger.claude import Usage
+from job_ledger.config import ConfigError
+from job_ledger.matcher import MAX_TOKENS
+from job_ledger.pricing import cost_usd, lower_bound_usd, reserve_usd
+
+OPUS = "claude-opus-5-5"
+VARIABLES = ("MATCH_RUN_CAP_USD", "CLAUDE_MONTHLY_BUDGET_USD", "MATCH_MONTHLY_CAP_USD")
+
+
+def limits(run_cap: str = "1.00", budget: str = "35", share: str = "25") -> Limits:
+    return limits_from_env(
+        {
+            "MATCH_RUN_CAP_USD": run_cap,
+            "CLAUDE_MONTHLY_BUDGET_USD": budget,
+            "MATCH_MONTHLY_CAP_USD": share,
+        }
+    )
+
+
+def test_the_constants() -> None:
+    assert timedelta(days=31) == WINDOW
+    assert Decimal("1.00") == DEFAULT_RUN_CAP
+    assert Decimal("0") == DEFAULT_BUDGET
+    assert Decimal("25") == DEFAULT_SHARE
+    assert Decimal("40") == MAX_BUDGET
+
+
+@pytest.mark.parametrize(
+    "environ", [{}, dict.fromkeys(VARIABLES, ""), dict.fromkeys(VARIABLES, " ")]
+)
+def test_unset_or_empty_variables_give_the_defaults(environ: dict[str, str]) -> None:
+    # GitHub Actions passes an unset variable as "".
+    found = limits_from_env(environ)
+    # An unset budget means no call; the default share is then lowered to it.
+    assert found == Limits(
+        run_cap=Decimal("1.00"), budget=Decimal("0"), share=Decimal("0"), share_clamped=True
+    )
+
+
+def test_set_values_are_read() -> None:
+    assert limits(" 0.20 ", "35", "25") == Limits(
+        run_cap=Decimal("0.20"), budget=Decimal("35"), share=Decimal("25"), share_clamped=False
+    )
+    assert limits("0", "40", "40").share == Decimal("40")
+    assert limits("40", "0.5", "0").share == Decimal("0")
+
+
+def test_a_share_above_the_budget_is_lowered_to_it() -> None:
+    found = limits(budget="10", share="25")
+    assert found.share == Decimal("10")
+    assert found.share_clamped is True
+    # On 2027-03-01 the budget goes to 0 and the share variable stays set.
+    assert limits(budget="0", share="25").share == Decimal("0")
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "message"),
+    [
+        ("MATCH_RUN_CAP_USD", "abc", "amount in dollars"),
+        ("MATCH_RUN_CAP_USD", "-1", "amount in dollars"),
+        ("MATCH_RUN_CAP_USD", "$1", "amount in dollars"),
+        ("MATCH_RUN_CAP_USD", "1,00", "amount in dollars"),
+        ("MATCH_RUN_CAP_USD", "1e1", "amount in dollars"),
+        ("MATCH_RUN_CAP_USD", "NaN", "amount in dollars"),
+        ("MATCH_RUN_CAP_USD", ".5", "amount in dollars"),
+        ("MATCH_RUN_CAP_USD", "0.125", "at most 2 digits"),
+        ("MATCH_RUN_CAP_USD", "40.01", "from 0 to 40"),
+        ("CLAUDE_MONTHLY_BUDGET_USD", "-0.01", "amount in dollars"),
+        ("CLAUDE_MONTHLY_BUDGET_USD", "40.5", "from 0 to 40"),
+        ("CLAUDE_MONTHLY_BUDGET_USD", "100", "from 0 to 40"),
+        ("MATCH_MONTHLY_CAP_USD", "-5", "amount in dollars"),
+        ("MATCH_MONTHLY_CAP_USD", "lots", "amount in dollars"),
+    ],
+)
+def test_bad_values_are_refused_naming_the_variable(name: str, value: str, message: str) -> None:
+    with pytest.raises(ConfigError, match=message) as caught:
+        limits_from_env({name: value})
+    assert name in str(caught.value)
+
+
+def test_a_share_above_40_is_allowed_and_lowered_to_the_budget() -> None:
+    found = limits(budget="35", share="100")
+    assert (found.share, found.share_clamped) == (Decimal("35"), True)
+
+
+def test_the_worked_example_stops_at_the_run_cap() -> None:
+    # SPEC.md 6.5: Opus, 5,000 counted tokens per call, a $0.20 run cap.
+    ledger = Ledger(limits(run_cap="0.20"), window_all=Decimal(0), window_matching=Decimal(0))
+    reserve = reserve_usd(OPUS, 5_000, MAX_TOKENS)
+    calls = [
+        Usage(input_tokens=1_800, cache_write_5m=3_000, output_tokens=600),
+        Usage(input_tokens=2_200, cache_read=3_000, output_tokens=450),
+        Usage(input_tokens=1_500, cache_read=3_000, output_tokens=4_000),
+    ]
+    spent_before = []
+    for usage in calls:
+        assert ledger.refusal(reserve) is None
+        spent_before.append(ledger.run_spent)
+        ledger.add(cost_usd(OPUS, usage))
+    assert spent_before == [Decimal(0), Decimal("0.0342"), Decimal("0.0526")]
+    assert ledger.run_spent == Decimal("0.1392")
+    # 0.1392 + 0.115 = 0.2542 > 0.20
+    assert ledger.refusal(reserve) == CAP_REACHED
+
+
+def test_the_share_binds_before_the_budget() -> None:
+    # 31-day totals of $24.95, of which $24.90 is matching.
+    ledger = Ledger(limits(), window_all=Decimal("24.95"), window_matching=Decimal("24.90"))
+    reserve = Decimal("0.115")
+    # Budget: 24.95 + 0.115 = 25.065 <= 35. Share: 24.90 + 0.115 = 25.015 > 25.
+    assert ledger.refusal(reserve) == MATCHING_SHARE_REACHED
+
+
+def test_the_budget_binds_at_35() -> None:
+    ledger = Ledger(limits(), window_all=Decimal("34.90"), window_matching=Decimal("10"))
+    # 34.90 + 0.115 = 35.015 > 35
+    assert ledger.refusal(Decimal("0.115")) == MONTHLY_BUDGET_REACHED
+
+
+def test_the_budget_is_checked_before_the_share() -> None:
+    ledger = Ledger(limits(), window_all=Decimal("34.95"), window_matching=Decimal("24.95"))
+    assert ledger.refusal(Decimal("0.115")) == MONTHLY_BUDGET_REACHED
+
+
+def test_the_cap_is_checked_first() -> None:
+    ledger = Ledger(limits(run_cap="0.10"), window_all=Decimal(35), window_matching=Decimal(25))
+    assert ledger.refusal(Decimal("0.115")) == CAP_REACHED
+
+
+def test_the_run_spending_counts_against_the_window() -> None:
+    ledger = Ledger(limits(), window_all=Decimal("24.70"), window_matching=Decimal("24.70"))
+    assert ledger.refusal(Decimal("0.115")) is None
+    ledger.add(Decimal("0.2"))
+    # 24.70 + 0.2 + 0.115 = 25.015 > 25
+    assert ledger.refusal(Decimal("0.115")) == MATCHING_SHARE_REACHED
+
+
+def test_a_spend_exactly_at_a_limit_is_allowed() -> None:
+    ledger = Ledger(limits(run_cap="0.23"), window_all=Decimal(0), window_matching=Decimal(0))
+    assert ledger.refusal(Decimal("0.23")) is None
+    assert ledger.refusal(Decimal("0.230001")) == CAP_REACHED
+
+
+def test_a_zero_cap_refuses_at_the_check_that_needs_no_call() -> None:
+    ledger = Ledger(limits(run_cap="0.00"), window_all=Decimal(0), window_matching=Decimal(0))
+    assert ledger.refusal(lower_bound_usd(OPUS, MAX_TOKENS)) == CAP_REACHED
+
+
+@pytest.mark.parametrize(
+    "environ", [{}, {"CLAUDE_MONTHLY_BUDGET_USD": ""}, {"CLAUDE_MONTHLY_BUDGET_USD": "0"}]
+)
+def test_an_unset_or_zero_budget_refuses_at_the_check_that_needs_no_call(
+    environ: dict[str, str],
+) -> None:
+    ledger = Ledger(limits_from_env(environ), window_all=Decimal(0), window_matching=Decimal(0))
+    assert ledger.refusal(lower_bound_usd(OPUS, MAX_TOKENS)) == MONTHLY_BUDGET_REACHED
+
+
+def test_a_negative_cost_is_refused() -> None:
+    ledger = Ledger(limits(), window_all=Decimal(0), window_matching=Decimal(0))
+    with pytest.raises(ValueError):
+        ledger.add(Decimal("-0.01"))
+    assert ledger.run_spent == 0

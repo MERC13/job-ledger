@@ -1,0 +1,147 @@
+name: Back up the database
+
+# Storage milestone (SPEC.md, A33 and A55 to A59). Every Sunday, and when
+# started by hand, dumps the job_ledger schema with pg_dump 17 from the
+# PostgreSQL image that CI pins, encrypts it with gpg and keeps it for 90
+# days as this run's artifact "database-backup": the encrypted dump,
+# counts.json (table and sequence names, numbers and digests only) and
+# SHA256SUMS. A second job then restores that artifact into a throwaway
+# PostgreSQL and compares it with counts.json, so every backup is tested
+# when it is made. Neither job prints row content, the database host or its
+# user.
+#
+# Repository secrets: DATABASE_URL (only the dump step) and BACKUP_PASSPHRASE
+# (only the encrypt and decrypt steps; NEXT_STEPS.md says how to make it).
+# Repository variable: BACKUP_MAX_MB, the size limit for the encrypted dump,
+# 30 when unset. A missed or failed backup is noticed through GitHub's
+# failed-run email. Only main's code reads the database.
+
+on:
+  schedule:
+    # Sunday 02:23 UTC: away from the daily run (13:17 UTC) and the hour.
+    - cron: "23 2 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dump:
+    name: Dump and encrypt the database
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Waits for the daily run and migrations, so nothing writes while the
+    # dump reads. Set on the job, as in daily.yml and migrate.yml.
+    concurrency:
+      group: database
+      cancel-in-progress: false
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            constraints.txt
+            build-constraints.txt
+      - name: Install
+        run: >-
+          python -m pip install -c constraints.txt
+          --build-constraint build-constraints.txt .
+      - name: Dump the database
+        # pg_dump 17.12 runs in the same image as CI's PostgreSQL service.
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: >-
+          python -m job_ledger backup-dump
+          --image postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
+          --out "$RUNNER_TEMP/backup"
+          --summary-file "$GITHUB_STEP_SUMMARY"
+      - name: Encrypt the dump and check its size
+        env:
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+          BACKUP_MAX_MB: ${{ vars.BACKUP_MAX_MB }}
+        run: >-
+          python -m job_ledger backup-encrypt
+          --dir "$RUNNER_TEMP/backup"
+          --summary-file "$GITHUB_STEP_SUMMARY"
+      - name: Remove the unencrypted dump
+        if: always()
+        run: rm -f "$RUNNER_TEMP/backup/job_ledger.dump"
+      - name: Keep the backup
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: database-backup
+          path: |
+            ${{ runner.temp }}/backup/job_ledger.dump.gpg
+            ${{ runner.temp }}/backup/counts.json
+            ${{ runner.temp }}/backup/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 90
+          # Encrypted data does not compress.
+          compression-level: 0
+
+  restore-test:
+    name: Restore the backup into a throwaway database
+    needs: dump
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # No database address here: this job reads only the artifact.
+    services:
+      postgres:
+        image: postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: job_ledger_restore_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            constraints.txt
+            build-constraints.txt
+      - name: Install
+        run: >-
+          python -m pip install -c constraints.txt
+          --build-constraint build-constraints.txt .
+      - name: Fetch the backup this run kept
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: database-backup
+          path: ${{ runner.temp }}/backup
+      - name: Check and decrypt the backup
+        env:
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: python -m job_ledger backup-decrypt --dir "$RUNNER_TEMP/backup"
+      - name: Restore it and compare
+        env:
+          # The service container above. This is not a secret.
+          RESTORE_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/job_ledger_restore_test
+        run: >-
+          python -m job_ledger backup-check
+          --dir "$RUNNER_TEMP/backup"
+          --image postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
+          --summary-file "$GITHUB_STEP_SUMMARY"
+      - name: Remove the decrypted dump
+        if: always()
+        run: rm -f "$RUNNER_TEMP/backup/job_ledger.dump"

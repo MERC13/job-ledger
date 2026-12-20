@@ -57,6 +57,8 @@ Matching reads a profile built from the resume, without contact details. `build-
 .venv/Scripts/python.exe -m job_ledger build-profile
 ```
 
+Every Sunday "Back up the database" dumps the database's `job_ledger` schema with pg_dump 17, encrypts it with gpg and the passphrase in the repository secret `BACKUP_PASSPHRASE`, and keeps it for 90 days as the run's artifact. A second job of the same run restores that backup into a throwaway database and compares every table's rows and digest with the counts taken at the dump; it never sees the database address. "Backup round trip" runs the same commands on invented data for pull requests that change them. The backup commands exit 1 when a step fails or the restore differs, 2 on a usage or configuration error and 3 on a database error. SPEC.md, A33 and A55 to A59, gives the details, and NEXT_STEPS.md, item 3, how to make the passphrase.
+
 Exit codes: 0 the run succeeded; 1 no board was read or recently read, or more than a fifth of the boards on supported systems failed or were skipped (set with `--max-unread-share`), even if the run itself is stored as complete with errors; 2 a usage or configuration error; 3 a database error; 4 an unexpected error in the program (run again with `--verbose` for details), including a Claude API request the API rejected as faulty; 5 with `--decide`, the Claude API refused calls (no API credit, the Console spend limit, or the key) while `CLAUDE_MONTHLY_BUDGET_USD` is above 0. When several apply, the first in this order wins: 2, 1, 4, 5.
 
 ## Check it
@@ -99,6 +101,7 @@ The resume, the preferences and the real company list live in `profile/`, which 
 | `src/job_ledger/links.py` | turning a job-board link into a list entry |
 | `src/job_ledger/profile.py`, `preferences.py`, `rules.py` | the profile builder, the preferences and the free rules |
 | `src/job_ledger/decide.py`, `matcher.py`, `claude.py`, `budget.py`, `pricing.py` | decisions: the queue, the prompt and the answer, the only module that calls Claude, the spending limits, and the prices with the reserve |
+| `src/job_ledger/backup.py` | the weekly backup: the dump, the counts, encryption and the restore check |
 | `config/companies.example.toml` | the placeholder company list |
 | `tests/` | the tests |
-| `.github/workflows/` | CI, the dry run, the daily run and migrations |
+| `.github/workflows/` | CI, the dry run, the daily run, migrations, the weekly backup and its round trip on invented data |

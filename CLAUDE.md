@@ -2,7 +2,7 @@
 
 A job-search agent whose point is trust: it shows what it checked and estimates what it missed.
 
-- `SPEC.md` is the source of truth for scope, data model, receipts, milestones and the test plan. Its first section, "Assumptions to confirm", lists choices the owner has not confirmed yet. Update that section when a choice is confirmed or changed.
+- `SPEC.md` is the source of truth for scope, data model, receipts, milestones and the test plan. Its first section, "Assumptions to confirm", lists the choices made for the owner and says which ones the owner has confirmed. Update that section when a choice is confirmed or changed.
 - `NEXT_STEPS.md` is the owner's own to-do list.
 
 ## About me and limits

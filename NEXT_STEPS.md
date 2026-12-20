@@ -5,12 +5,20 @@ For the repository owner, in order. The indented notes are details added during 
 1. Review SPEC.md and its "Assumptions to confirm"; put my resume in profile/.
    - Done 2026-12-18 for the resume: it is `profile/resume.pdf`, and `profile/` is gitignored. Milestone 3 starts by turning it into `profile/resume.yaml`, the one structured file that matching and resume rendering both read (SPEC.md section 2.2).
    - `profile/preferences.toml` already exists on this laptop as a draft written from the setup interview. Check it.
+   - Done 2026-12-19: you read SPEC.md section 1 and the preferences and replied "looks good". The same day you decided the budget, the free filter before the model, and to build as fast as possible (SPEC.md, A48 to A50).
    - The applications spreadsheet's jobs/research tab was read on 2026-12-19 and turned into `profile/companies.toml` (step 5).
 2. Run: gh secret set ANTHROPIC_API_KEY
-   - Done 2026-12-18. Nothing uses the key until milestone 3; milestone 1 makes no Claude calls.
-   - Also set a monthly limit in the Claude Console, on a workspace used only for this project. The Console has no per-run limit, so the pipeline enforces that one itself.
+   - Done 2026-12-18. Nothing uses the key until milestone 3; milestones 1 and 2 make no Claude calls.
+   - Decided 2026-12-19: nothing is paid out of pocket. Claude calls are paid only from your plan's $200 of monthly API credits, and this project takes at most $40 a month of them (SPEC.md, A48). Done the same day: billing checked (no payment method, no purchased credits, auto-reload off), a workspace used only for job-ledger created, and a new key from it uploaded with `gh secret set ANTHROPIC_API_KEY` (GitHub shows the secret updated at 04:57 UTC on 2026-12-20).
+   - Still to do:
+     1. If not done yet, set the workspace's monthly spend limit to $40: on platform.claude.com/spending/spend-limits, under Workspace limits, pick the workspace and click Set limit.
+     2. Delete the key from 2026-12-18 in the Console; nothing uses it now.
+     3. Optionally give your other projects' workspaces limits too, so they cannot use up the shared $200 this project relies on.
+     4. Note the day your credits refresh: the paid quality check (milestone 6) must run before the last ones expire.
+     5. Once milestone 3 is merged: `gh variable set CLAUDE_MONTHLY_BUDGET_USD --body 35`. Until it is set, nothing calls Claude.
+     6. When the plan ends on 2027-03-01: `gh variable set CLAUDE_MONTHLY_BUDGET_USD --body 0`. Discovery keeps running; nothing calls Claude.
 3. Build the remaining milestones, locally or with claude --cloud after /web-setup.
-   - They are listed in build order in SPEC.md, section 7. Node.js 26.15.1, which the dashboard milestone needs, was installed on this laptop on 2026-12-18.
+   - They are listed in build order in SPEC.md, section 7 (A50): matching, storage, the dashboard, prep, applying, the quality check, the miss rate, the demo. Build them as fast as possible; 2027-03-01 is the hard deadline, when Claude Code and the API credits end. Node.js 26.15.1, which the dashboard milestone needs, was installed on this laptop on 2026-12-18.
 4. Run /code-review on each pull request, then merge.
    - Milestone 1 was merged on 2026-12-18 (pull request #1).
    - Milestone 2 was merged on 2026-12-19 (pull request #2). "Migrate the database" then applied `0001_discovery` and `0002_daily_run` to Supabase (SPEC.md, A39).

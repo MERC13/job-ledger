@@ -1,4 +1,4 @@
-"""Command line: ``discover``, ``migrate``, ``add-board`` and ``build-profile``.
+"""Command line: ``discover``, ``migrate``, ``add-board``, ``build-profile`` and the backup commands.
 
 Run as ``python -m job_ledger``.
 
@@ -10,7 +10,9 @@ output file that cannot be written; 3 a database error; 4 an unexpected
 error in this program, including a Claude API request the API rejected as
 faulty; 5 the Claude API refused calls (no API credit, the Console spend
 limit, or the key) while the monthly budget is above 0. When several apply,
-the first in this order wins: 2, 1, 4, 5.
+the first in this order wins: 2, 1, 4, 5. The backup commands exit 1 when a
+step fails or the restored copy differs, 2 on a usage error, 3 on a
+database error and 4 on an unexpected error in this program.
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ from typing import TYPE_CHECKING, Any
 
 import psycopg
 
-from job_ledger import __version__, report
+from job_ledger import __version__, backup, report
 from job_ledger.config import ConfigError, load_boards, parse_list_text, read_list_text
 from job_ledger.discovery import READ_FLOOR, run_discovery
 from job_ledger.http import DEFAULT_USER_AGENT, Limits, PoliteClient, request_cap_for
@@ -184,7 +186,55 @@ def build_parser() -> argparse.ArgumentParser:
         help="where to write the profile text (default: profile/profile_for_matching.md)",
     )
     build.add_argument("--verbose", action="store_true", help="log details of unexpected errors")
+    _add_backup_commands(commands)
     return parser
+
+
+def _add_backup_commands(commands: Any) -> None:
+    """The four steps of the weekly backup (SPEC.md, A33), each run in its own workflow step."""
+    folder = {"metavar": "FOLDER", "required": True}
+    image = {
+        "metavar": "IMAGE",
+        "required": True,
+        "help": "the PostgreSQL image whose pg_dump and pg_restore are used, pinned by digest",
+    }
+    summary = {"metavar": "PATH", "help": "append what was done as Markdown, for a job summary"}
+    verbose = {"action": "store_true", "help": "log details of unexpected errors"}
+
+    dump = commands.add_parser(
+        "backup-dump",
+        help="dump the job_ledger schema and take its counts in the same snapshot (DATABASE_URL)",
+    )
+    dump.add_argument("--image", **image)
+    dump.add_argument("--out", help="where to write the dump and counts.json", **folder)
+    dump.add_argument("--summary-file", **summary)
+    dump.add_argument("--verbose", **verbose)
+
+    encrypt = commands.add_parser(
+        "backup-encrypt",
+        help=f"encrypt the dump with {backup.PASSPHRASE_NAME}, delete the plaintext and check "
+        f"the size against {backup.MAX_MB_NAME}",
+    )
+    encrypt.add_argument("--dir", help="the folder backup-dump wrote", **folder)
+    encrypt.add_argument("--summary-file", **summary)
+    encrypt.add_argument("--verbose", **verbose)
+
+    decrypt = commands.add_parser(
+        "backup-decrypt",
+        help=f"check SHA256SUMS and decrypt the dump with {backup.PASSPHRASE_NAME}",
+    )
+    decrypt.add_argument("--dir", help="the folder that holds the backup", **folder)
+    decrypt.add_argument("--verbose", **verbose)
+
+    check = commands.add_parser(
+        "backup-check",
+        help=f"restore the decrypted dump into the empty throwaway database "
+        f"{backup.RESTORE_URL_NAME} and compare it with counts.json",
+    )
+    check.add_argument("--dir", help="the folder that holds the decrypted backup", **folder)
+    check.add_argument("--image", **image)
+    check.add_argument("--summary-file", **summary)
+    check.add_argument("--verbose", **verbose)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -205,6 +255,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _add_board(args)
         if args.command == "build-profile":
             return _build_profile(args)
+        if args.command.startswith("backup-"):
+            return _backup(args)
         return _discover(args)
     except ConfigError as error:
         print(f"error: {error}", file=sys.stderr)
@@ -212,6 +264,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (RunLockError, MigrationError) as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_DATABASE
+    except backup.BackupError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return EXIT_RUN_FAILED
     except psycopg.Error as error:
         # The full message can name the database host, user and database, so
         # it is shown only on request.
@@ -386,6 +441,40 @@ def _build_profile(args: argparse.Namespace) -> int:
         f"  {upload_command(args.preferences, 'PREFERENCES_TOML')}"
     )
     return EXIT_OK
+
+
+def _backup(args: argparse.Namespace) -> int:
+    """Run one backup step and print what it did: names and numbers, never row content."""
+    summary_file = getattr(args, "summary_file", None)
+    _check_output(summary_file, "--summary-file")
+    ok = True
+    if args.command == "backup-dump":
+        outcome = backup.dump(_database_url(), Path(args.out), _tools(args.image))
+    elif args.command == "backup-encrypt":
+        outcome, ok = backup.encrypt(Path(args.dir), os.environ)
+    elif args.command == "backup-decrypt":
+        outcome = backup.decrypt(Path(args.dir), os.environ)
+    else:
+        url = os.environ.get(backup.RESTORE_URL_NAME, "").strip()
+        if not url:
+            raise ConfigError(f"{backup.RESTORE_URL_NAME} is not set")
+        outcome, ok = backup.check(Path(args.dir), url, _tools(args.image))
+    for warning in outcome.warnings:
+        print(f"warning: {warning}", file=sys.stderr)
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            print(f"::warning::{warning}", flush=True)
+    for line in outcome.lines:
+        print(line, flush=True)
+    if summary_file and outcome.summary:
+        text = "\n".join(outcome.summary) + "\n\n"
+        if not _write_output(lambda: _append(Path(summary_file), text), "summary file"):
+            return EXIT_USAGE
+    return EXIT_OK if ok else EXIT_RUN_FAILED
+
+
+def _tools(image: str) -> backup.Tools:
+    """Where pg_dump and pg_restore run. Tests replace it."""
+    return backup.DockerTools(backup.require_pinned(image))
 
 
 def _append(path: Path, text: str) -> None:

@@ -1,7 +1,9 @@
 {
   "permissions": {
     "deny": [
-      "Read(**/.env)"
+      "Read(**/.env)",
+      "Read(~/backup-passphrase.txt)",
+      "Read(**/backup-passphrase.txt)"
     ]
   },
   "worktree": {

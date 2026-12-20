@@ -1,5 +1,5 @@
-"""Guards on the repository itself: nothing private is tracked, workflows are pinned, and the
-daily run hands decisions exactly what they read."""
+"""Guards on the repository itself: nothing private is tracked, workflows are pinned, the
+daily run hands decisions exactly what they read, and backups keep secrets to their steps."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ import pytest
 import yaml
 
 import scenario
+from job_ledger import backup
 from job_ledger.budget import BUDGET_VARIABLE, RUN_CAP_VARIABLE, SHARE_VARIABLE
 from job_ledger.claude import API_KEY_NAME
 from job_ledger.cli import build_parser
@@ -295,12 +296,12 @@ def test_the_schedule_does_nothing_until_it_is_turned_on() -> None:
     assert "--dry-run" not in text
 
 
-@pytest.mark.parametrize("name", ["daily.yml", "migrate.yml"])
+@pytest.mark.parametrize("name", ["daily.yml", "migrate.yml", "backup.yml"])
 def test_only_mains_code_writes_to_the_database(name: str) -> None:
     assert "github.ref == 'refs/heads/main'" in _workflow(name)
 
 
-@pytest.mark.parametrize("name", ["daily.yml", "migrate.yml"])
+@pytest.mark.parametrize("name", ["daily.yml", "migrate.yml", "backup.yml"])
 def test_writers_to_the_database_wait_for_each_other(name: str) -> None:
     # Set on the job, not the workflow: GitHub keeps one waiting run per
     # group, so a skipped scheduled run at workflow level could cancel a
@@ -483,3 +484,193 @@ def test_the_names_handed_over_are_the_ones_the_code_reads() -> None:
         Decimal("10"),
         Decimal("5"),
     )
+
+
+# --- The weekly backup (SPEC.md, A33 and A55 to A59) ----------------------------
+
+_MAIN_ONLY = "github.ref == 'refs/heads/main'"
+_BACKUP_COMMAND = re.compile(r"\bjob_ledger\s+(backup-[a-z]+)\b")
+# Not the user name in an address such as postgresql://postgres:...
+_POSTGRES_IMAGE = re.compile(r"(?<![/\w])postgres:[^\s\"']+")
+_DATABASE_ADDRESS = re.compile(r"postgres(?:ql)?://\S+")
+
+
+def _jobs(name: str) -> dict[str, Any]:
+    return _load(ROOT / ".github" / "workflows" / name)["jobs"]
+
+
+def _backup_steps(name: str) -> list[tuple[str, dict[str, Any]]]:
+    """Each step that runs a backup command, with the command's name."""
+    return [
+        (match[1], step)
+        for job in _jobs(name).values()
+        for step in job.get("steps", [])
+        if (match := _BACKUP_COMMAND.search(str(step.get("run", ""))))
+    ]
+
+
+def _ci_postgres_image() -> str:
+    image = _jobs("ci.yml")["test"]["services"]["postgres"]["image"]
+    assert re.fullmatch(r"postgres:17@sha256:[0-9a-f]{64}", image)
+    return str(image)
+
+
+def test_backups_read_the_database_only_from_main() -> None:
+    jobs = _jobs("backup.yml")
+    assert jobs["dump"]["if"] == _MAIN_ONLY
+    # The restore test runs only after a dump, so only from main too.
+    assert jobs["restore-test"]["needs"] == "dump"
+    assert set(jobs) == {"dump", "restore-test"}
+
+
+def test_the_backup_waits_for_the_daily_run_and_migrations() -> None:
+    data = _load(ROOT / ".github" / "workflows" / "backup.yml")
+    assert "concurrency" not in data
+    database = {"group": "database", "cancel-in-progress": False}
+    assert data["jobs"]["dump"]["concurrency"] == database
+    # The restore test never touches the database, so it does not wait.
+    assert "concurrency" not in data["jobs"]["restore-test"]
+    for other in ("daily.yml", "migrate.yml"):
+        assert [job.get("concurrency") for job in _jobs(other).values()] == [database], other
+
+
+@pytest.mark.parametrize("name", ["backup.yml", "backup-round-trip.yml"])
+def test_the_backup_tools_are_the_image_ci_tests_against(name: str) -> None:
+    expected = _ci_postgres_image()
+    text = "\n".join(without_comments(_workflow(name)))
+    found = _POSTGRES_IMAGE.findall(text)
+    # backup.yml: the restore test's service, and pg_dump and pg_restore.
+    assert len(found) >= 3
+    assert set(found) == {expected}, f"{name}: every PostgreSQL image must be CI's, by digest"
+    for command, step in _backup_steps(name):
+        args, unknown = build_parser().parse_known_args(shlex.split(step["run"])[3:])
+        assert unknown == [] and args.command == command
+        if hasattr(args, "image"):
+            assert args.image == expected
+
+
+@pytest.mark.parametrize("name", ["backup.yml", "backup-round-trip.yml"])
+def test_the_backup_steps_run_the_four_commands_in_order_and_never_verbose(name: str) -> None:
+    steps = _backup_steps(name)
+    assert [command for command, _ in steps] == [
+        "backup-dump",
+        "backup-encrypt",
+        "backup-decrypt",
+        "backup-check",
+    ]
+    for _, step in steps:
+        words = shlex.split(step["run"])
+        assert words[:3] == ["python", "-m", "job_ledger"]
+        args, unknown = build_parser().parse_known_args(words[3:])
+        assert unknown == []
+        assert not args.verbose, "--verbose prints error details that can name the database"
+
+
+def test_no_passphrase_is_ever_given_as_an_argument() -> None:
+    # gpg reads it from a file descriptor; --passphrase and --passphrase-file
+    # would put it, or its file, on a command line.
+    argument = re.compile(r"--passphrase(?!-fd\b)")
+    sources = sorted((ROOT / "src" / "job_ledger").rglob("*.py"))
+    for path in [*workflows(), *sources]:
+        assert not argument.search(path.read_text(encoding="utf-8")), path.name
+    assert "--passphrase-fd" in " ".join(backup.GPG_OPTIONS)
+
+
+def test_the_restore_job_never_sees_the_database_address() -> None:
+    job = _jobs("backup.yml")["restore-test"]
+    texts = list(_strings(job))
+    assert not [text for text in texts if re.search(r"(?<![A-Z_])DATABASE_URL", text)]
+    assert not {ref for ref in _references(job) if ref != "secrets.BACKUP_PASSPHRASE"}
+    (address,) = [address for text in texts for address in _DATABASE_ADDRESS.findall(text)]
+    assert address == "postgresql://postgres:postgres@localhost:5432/job_ledger_restore_test"
+    service = job["services"]["postgres"]["env"]
+    assert service["POSTGRES_DB"] == "job_ledger_restore_test"
+
+
+def test_only_the_encrypted_dump_is_kept_and_for_90_days() -> None:
+    uploads = [
+        step
+        for job in _jobs("backup.yml").values()
+        for step in job.get("steps", [])
+        if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+    ]
+    assert len(uploads) == 1
+    options = uploads[0]["with"]
+    paths = str(options["path"]).splitlines()
+    names = [path.rsplit("/", 1)[1] for path in paths]
+    assert names == [backup.ENCRYPTED_NAME, backup.COUNTS_NAME, backup.SUMS_NAME]
+    assert not [path for path in paths if path.endswith(backup.DUMP_NAME) or "*" in path]
+    assert options["retention-days"] == 90
+    assert options["compression-level"] == 0
+    assert options["if-no-files-found"] == "error"
+    assert options["name"] == "database-backup"
+    # With no condition the upload runs only if every step before it passed,
+    # so a dump over BACKUP_MAX_MB, which fails the encrypt step, is not kept.
+    steps = _jobs("backup.yml")["dump"]["steps"]
+    assert "if" not in uploads[0]
+    encrypt = next(step for step in steps if "backup-encrypt" in str(step.get("run", "")))
+    assert steps.index(encrypt) < steps.index(uploads[0])
+    downloads = [
+        step["with"]["name"]
+        for step in _jobs("backup.yml")["restore-test"]["steps"]
+        if str(step.get("uses", "")).startswith("actions/download-artifact@")
+    ]
+    assert downloads == ["database-backup"]
+
+
+@pytest.mark.parametrize("job", ["dump", "restore-test"])
+def test_the_plaintext_dump_is_removed_whatever_happens(job: str) -> None:
+    steps = _jobs("backup.yml")[job]["steps"]
+    removals = [step for step in steps if "rm -f" in str(step.get("run", ""))]
+    assert [step["run"] for step in removals] == [f'rm -f "$RUNNER_TEMP/backup/{backup.DUMP_NAME}"']
+    assert removals[0]["if"] == "always()"
+    if job == "dump":
+        upload = next(step for step in steps if "upload-artifact" in str(step.get("uses", "")))
+        assert steps.index(removals[0]) < steps.index(upload)
+
+
+def test_each_backup_secret_reaches_only_the_steps_that_need_it() -> None:
+    found: dict[str, list[str]] = {}
+    for job in _jobs("backup.yml").values():
+        for step in job.get("steps", []):
+            match = _BACKUP_COMMAND.search(str(step.get("run", "")))
+            for reference in _references(step):
+                found.setdefault(reference, []).append(match[1] if match else step["name"])
+    assert found == {
+        "secrets.DATABASE_URL": ["backup-dump"],
+        "secrets.BACKUP_PASSPHRASE": ["backup-encrypt", "backup-decrypt"],
+        "vars.BACKUP_MAX_MB": ["backup-encrypt"],
+    }
+    for path in workflows():
+        if path.name != "backup.yml":
+            refs = _references(_load(path))
+            assert "secrets.BACKUP_PASSPHRASE" not in refs, path.name
+
+
+def test_a_failed_backup_fails_its_job() -> None:
+    # A failed backup sends GitHub's failed-run email; a cancelled or dropped
+    # one sends nothing (A59).
+    for name, job in _jobs("backup.yml").items():
+        assert "continue-on-error" not in job, name
+        for step in job.get("steps", []):
+            assert "continue-on-error" not in step, step.get("name")
+
+
+def test_the_round_trip_uses_no_secret_and_only_throwaway_local_databases() -> None:
+    data = _load(ROOT / ".github" / "workflows" / "backup-round-trip.yml")
+    text = _workflow("backup-round-trip.yml")
+    assert _references(data) == set()
+    assert "secrets" not in "\n".join(without_comments(text)).lower()
+    addresses = _DATABASE_ADDRESS.findall(text)
+    assert len(addresses) == 3
+    for address in addresses:
+        assert re.fullmatch(r"postgresql://postgres:postgres@localhost:543[23]/\w+_test", address)
+    # It runs on the pull requests that change what it tries ("on" reads as True in YAML).
+    paths = data[True]["pull_request"]["paths"]
+    for path in (
+        "src/job_ledger/backup.py",
+        "src/job_ledger/migrations/**",
+        ".github/workflows/backup.yml",
+        ".github/workflows/backup-round-trip.yml",
+    ):
+        assert path in paths

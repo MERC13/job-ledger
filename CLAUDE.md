@@ -24,7 +24,7 @@ These come from the project brief and the owner's later instructions.
 
 - The owner works on Windows with Git Bash. Write commands for them in Git Bash syntax.
 - Python runs through the project virtual environment (`.venv`, Python 3.13), never a global interpreter. Ask before installing anything system-wide; installs inside the project are fine.
-- `.env` must not be read: a permission rule in `.claude/settings.json` denies it. `.env`, `.venv` and `profile/` are gitignored and stay that way.
+- `.env` must not be read: a permission rule in `.claude/settings.json` denies it. The same file denies reading `backup-passphrase.txt`, where the owner makes the backup passphrase; it must never appear in a session. `.env`, `.venv` and `profile/` are gitignored and stay that way.
 - The daily run, and anything that calls the Claude API, runs in GitHub Actions with a repository secret. Agent sessions do not call paid APIs.
 - Work on a branch and open a pull request. Nothing is pushed straight to `main`.
 

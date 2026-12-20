@@ -1,18 +1,19 @@
-"""Command line: ``discover``, ``migrate``, ``add-board``, ``build-profile`` and the backup commands.
+"""Command line: ``discover``, ``migrate``, ``prune-text``, ``add-board``, ``build-profile`` and the backup commands.
 
 Run as ``python -m job_ledger``.
 
 Settings come from environment variables. This program does not read ``.env``.
 
 Exit codes: 0 success; 1 the run finished but read no board, or too many
-boards could not be read; 2 a usage or configuration error, including an
-output file that cannot be written; 3 a database error; 4 an unexpected
-error in this program, including a Claude API request the API rejected as
-faulty; 5 the Claude API refused calls (no API credit, the Console spend
-limit, or the key) while the monthly budget is above 0. When several apply,
-the first in this order wins: 2, 1, 4, 5. The backup commands exit 1 when a
-step fails or the restored copy differs, 2 on a usage error, 3 on a
-database error and 4 on an unexpected error in this program.
+boards could not be read, or, for ``prune-text``, the database is above
+450 MB; 2 a usage or configuration error, including an output file that
+cannot be written; 3 a database error, or another run holds the run lock;
+4 an unexpected error in this program, including a Claude API request the
+API rejected as faulty; 5 the Claude API refused calls (no API credit, the
+Console spend limit, or the key) while the monthly budget is above 0. When
+several apply, the first in this order wins: 2, 1, 4, 5. The backup commands
+exit 1 when a step fails or the restored copy differs, 2 on a usage error, 3
+on a database error and 4 on an unexpected error in this program.
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ from typing import TYPE_CHECKING, Any
 
 import psycopg
 
-from job_ledger import __version__, backup, report
+from job_ledger import __version__, backup, report, retention
 from job_ledger.config import ConfigError, load_boards, parse_list_text, read_list_text
 from job_ledger.discovery import READ_FLOOR, run_discovery
 from job_ledger.http import DEFAULT_USER_AGENT, Limits, PoliteClient, request_cap_for
@@ -48,7 +49,7 @@ from job_ledger.profile import (
 )
 from job_ledger.robots import product_token
 from job_ledger.rules import rule_status
-from job_ledger.store import PgStore, RunLockError, connect
+from job_ledger.store import PgStore, RemovedTextError, RunLockError, connect
 
 if TYPE_CHECKING:
     from job_ledger.claude import ClaudeTransport
@@ -142,6 +143,30 @@ def build_parser() -> argparse.ArgumentParser:
     migrate_command.add_argument(
         "--verbose", action="store_true", help="log details of unexpected errors"
     )
+
+    prune = commands.add_parser(
+        "prune-text",
+        help="remove the descriptions of postings no longer listed for 90 days (SPEC.md A32); "
+        "their rows, dates and decisions stay",
+    )
+    prune.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="count and report what would be removed; change nothing",
+    )
+    prune.add_argument(
+        "--max-postings",
+        type=int,
+        default=retention.PRUNE_CAP,
+        metavar="N",
+        help=f"remove at most this many descriptions, oldest first (1 to {retention.PRUNE_CAP}; "
+        f"default {retention.PRUNE_CAP})",
+    )
+    prune.add_argument("--report-json", metavar="PATH", help="write the report as JSON")
+    prune.add_argument(
+        "--summary-file", metavar="PATH", help="append the report as Markdown, for a job summary"
+    )
+    prune.add_argument("--verbose", action="store_true", help="log details of unexpected errors")
 
     add_board = commands.add_parser(
         "add-board",
@@ -257,10 +282,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _build_profile(args)
         if args.command.startswith("backup-"):
             return _backup(args)
+        if args.command == "prune-text":
+            return _prune_text(args)
         return _discover(args)
     except ConfigError as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_USAGE
+    except RemovedTextError as error:
+        # A fault in this program, with a message that names no posting.
+        print(f"error: {error}", file=sys.stderr)
+        return EXIT_INTERNAL
     except (RunLockError, MigrationError) as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_DATABASE
@@ -312,12 +343,10 @@ def _tolerate_unprintable(stream: Any) -> None:
             reconfigure(errors="backslashreplace")
 
 
-def _database_url() -> str:
+def _database_url(hint: str = "Use --dry-run to read boards without a database.") -> str:
     url = os.environ.get("DATABASE_URL", "").strip()
     if not url:
-        raise ConfigError(
-            "DATABASE_URL is not set. Use --dry-run to read boards without a database."
-        )
+        raise ConfigError(f"DATABASE_URL is not set. {hint}")
     return url
 
 
@@ -477,6 +506,57 @@ def _tools(image: str) -> backup.Tools:
     return backup.DockerTools(backup.require_pinned(image))
 
 
+def _refuse_waiting_migrations(conn: psycopg.Connection) -> None:
+    waiting = pending_migrations(conn)
+    if waiting:
+        raise MigrationError(
+            f"the database is {len(waiting)} migration(s) behind the code: "
+            "run the migrate command first"
+        )
+
+
+def _prune_text(args: argparse.Namespace) -> int:
+    """Remove old posting text and report counts and sizes (SPEC.md A32)."""
+    if not 1 <= args.max_postings <= retention.PRUNE_CAP:
+        raise ConfigError(f"--max-postings must be between 1 and {retention.PRUNE_CAP}")
+    _check_output(args.report_json, "--report-json")
+    _check_output(args.summary_file, "--summary-file")
+    url = _database_url("prune-text needs the database, with --dry-run too.")
+    with connect(url) as conn:
+        _refuse_waiting_migrations(conn)
+        store = PgStore(conn)
+        summary = retention.prune_text(
+            store, now=store.database_now(), cap=args.max_postings, dry_run=args.dry_run
+        )
+    sys.stdout.write(retention.to_text(summary))
+    written = True
+    if args.report_json:
+        data = json.dumps(retention.to_dict(summary), indent=2)
+        written &= _write_output(
+            lambda: Path(args.report_json).write_text(data + "\n", encoding="utf-8"),
+            "JSON report",
+        )
+    if args.summary_file:
+        markdown = retention.to_markdown(summary)
+
+        def append_summary() -> None:
+            with open(args.summary_file, "a", encoding="utf-8") as handle:
+                handle.write(markdown)
+
+        written &= _write_output(append_summary, "summary file")
+    if not written:
+        return EXIT_USAGE
+    message = summary.size_message()
+    if message is None:
+        return EXIT_OK
+    over = summary.size_status == "over_limit"
+    print(f"{'error' if over else 'warning'}: {message}", file=sys.stderr)
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        # GitHub shows these on the run; a failed run also emails the owner (A34).
+        print(f"::{'error' if over else 'warning'}::{message}", flush=True)
+    return EXIT_RUN_FAILED if over else EXIT_OK
+
+
 def _append(path: Path, text: str) -> None:
     with open(path, "a", encoding="utf-8", newline="") as handle:
         handle.write(text)
@@ -606,10 +686,5 @@ def _discover(args: argparse.Namespace) -> int:
     if args.dry_run:
         return run(None)
     with connect(_database_url()) as conn:
-        waiting = pending_migrations(conn)
-        if waiting:
-            raise MigrationError(
-                f"the database is {len(waiting)} migration(s) behind the code: "
-                "run the migrate command first"
-            )
+        _refuse_waiting_migrations(conn)
         return run(PgStore(conn))

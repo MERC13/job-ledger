@@ -40,6 +40,12 @@ The daily run happens in GitHub Actions ("Daily run"), with the private company 
 
 The daily run passes `--decide`: after the last board it decides the open postings, with the free rules first and then Claude, within a cap per run and a 31-day budget. That needs the Claude key, the profile and the preferences as repository secrets, so it runs in GitHub Actions only; the laptop holds no Claude key. While `CLAUDE_MONTHLY_BUDGET_USD` is unset or 0, nothing calls Claude. SPEC.md lists the secrets and variables (section 4) and the spending rules (section 6.5).
 
+After reading the boards, the daily run removes the description of every posting that closed, or whose board left the list, more than 90 days ago, and reports the database's size against the Supabase Free plan's 500 MB: a warning above 400 MB, a failed run above 450 MB. Rows, dates and decisions stay, and a posting read again gets its text back. With `DATABASE_URL` set, `prune-text --dry-run` shows what would be removed and changes nothing (SPEC.md, A32 and A60 to A67):
+
+```bash
+.venv/Scripts/python.exe -m job_ledger prune-text --dry-run
+```
+
 To add a company, give `add-board` a link to its job board or to one of its postings. It prints the list entry and sends no request; `--to` appends it to a list file:
 
 ```bash
@@ -102,6 +108,7 @@ The resume, the preferences and the real company list live in `profile/`, which 
 | `src/job_ledger/profile.py`, `preferences.py`, `rules.py` | the profile builder, the preferences and the free rules |
 | `src/job_ledger/decide.py`, `matcher.py`, `claude.py`, `budget.py`, `pricing.py` | decisions: the queue, the prompt and the answer, the only module that calls Claude, the spending limits, and the prices with the reserve |
 | `src/job_ledger/backup.py` | the weekly backup: the dump, the counts, encryption and the restore check |
+| `src/job_ledger/retention.py` | removing old posting text, and the storage report |
 | `config/companies.example.toml` | the placeholder company list |
 | `tests/` | the tests |
 | `.github/workflows/` | CI, the dry run, the daily run, migrations, the weekly backup and its round trip on invented data |

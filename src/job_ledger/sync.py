@@ -27,6 +27,10 @@ class StoredPosting:
     content_hash: str
     meta_hash: str
     is_open: bool
+    # Its description was removed (SPEC.md, A32). The fingerprints still
+    # describe the text it had, so a read with the same content refreshes
+    # the row, which brings the text back without an event.
+    text_cleared: bool = False
 
 
 @dataclass(frozen=True)
@@ -40,8 +44,8 @@ class SyncPlan:
     changed: tuple[Posting, ...] = ()
     # Stored closed and listed again: updated and opened, with a "reopened" event.
     reopened: tuple[Posting, ...] = ()
-    # Same content, but a link or label changed, or the fingerprint version
-    # did: updated without an event.
+    # Same content, but a link or label changed, the fingerprint version did,
+    # or the stored text was removed: updated without an event.
     refreshed: tuple[Posting, ...] = ()
     # Stored open and identical: only "last seen" moves.
     unchanged: tuple[str, ...] = ()
@@ -113,7 +117,7 @@ def plan_sync(
         elif not known.is_open:
             reopened.append(posting)
         elif known.content_hash == posting.content_hash:
-            if known.meta_hash == posting.meta_hash:
+            if known.meta_hash == posting.meta_hash and not known.text_cleared:
                 unchanged.append(posting.posting_id)
             else:
                 refreshed.append(posting)

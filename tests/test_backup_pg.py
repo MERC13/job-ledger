@@ -21,12 +21,14 @@ from psycopg import sql
 import scenario
 from job_ledger import backup, cli
 from job_ledger.backup import BackupError, Counts, Facts
-from job_ledger.migrate import migrate
+from job_ledger.migrate import load_migrations, migrate
 from job_ledger.store import PgStore, connect
 
 pytestmark = pytest.mark.postgres
 
 IMAGE = "postgres:17@sha256:" + "cd" * 32
+# Every migration this code holds is applied before the dump.
+APPLIED = f"migrations: {len(load_migrations())} applied, each checksum matches the code"
 TABLES = {
     "schema_migrations",
     "boards",
@@ -423,7 +425,7 @@ def test_a_faithful_restore_matches_line_by_line(story: Any, url: str, tmp_path:
     assert f"postings: {rows} rows at dump, {rows} restored, same" in outcome.lines
     assert "row-level security: on for 10 of 10 tables" in outcome.lines
     assert "append-only triggers: in place on 3 of 3 tables" in outcome.lines
-    assert "migrations: 4 applied, each checksum matches the code" in outcome.lines
+    assert APPLIED in outcome.lines
     assert len(outcome.lines) == len(TABLES) + len(SEQUENCES) + 4
 
 
@@ -514,7 +516,7 @@ def _is_ok_line(line: str) -> bool:
         line.endswith(", same")
         or re.fullmatch(r"row-level security: on for (\d+) of \1 tables", line) is not None
         or line == "append-only triggers: in place on 3 of 3 tables"
-        or line.startswith("migrations: 4 applied")
+        or line.startswith(APPLIED)
     )
 
 

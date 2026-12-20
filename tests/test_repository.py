@@ -430,6 +430,8 @@ def test_the_daily_run_removes_old_text_after_reading_the_boards() -> None:
     assert found[0] > steps.index(_discover_step())
     # Also after a failed read, but not after a cancelled run (SPEC.md A32).
     assert step.get("if") == "${{ !cancelled() }}"
+    # A stuck removal or VACUUM is stopped after 20 minutes, inside the job's 45.
+    assert step.get("timeout-minutes") == 20
     # Only the database: never the company list, the profile or the key.
     assert step.get("env") == {"DATABASE_URL": "${{ secrets.DATABASE_URL }}"}
     words = shlex.split(step["run"])

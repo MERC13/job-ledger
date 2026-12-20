@@ -204,6 +204,23 @@ def test_api_roles_get_nothing_even_with_generous_defaults(pg_conn: Any) -> None
         pg_conn.execute(f"alter default privileges revoke usage on schemas from {roles}")
 
 
+def test_the_functions_run_with_fixed_settings(pg_conn: Any) -> None:
+    # An empty search_path, so a name a caller defines can never stand in for
+    # one the function means; and the removal check counts its days in UTC (A65).
+    migrate(pg_conn)
+    settings = dict(
+        pg_conn.execute(
+            "select p.oid::regprocedure::text, p.proconfig from pg_proc p"
+            " join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'job_ledger'"
+        ).fetchall()
+    )
+    assert settings == {
+        "job_ledger.reject_change()": ['search_path=""'],
+        "job_ledger.check_text_removal()": ['search_path=""', "TimeZone=UTC"],
+    }
+    assert sorted(settings) == sorted(f"job_ledger.{function}" for function in FUNCTIONS)
+
+
 # --- The store ----------------------------------------------------------------
 
 

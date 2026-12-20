@@ -31,6 +31,7 @@ from retention_story import (
     posting_id,
     read,
     story,
+    unsupported_story,
 )
 
 pytestmark = pytest.mark.postgres
@@ -106,7 +107,24 @@ def test_both_stores_keep_held_text_alike(pg_conn: Any) -> None:
     memory = MemoryStore()
     pg_result = hold_story(PgStore(pg_conn), lambda: pg_state(pg_conn), hold_in_pg(pg_conn))
     assert pg_result == hold_story(memory, lambda: memory_state(memory), memory.text_holds.add)
+    # The held k1 closed a day before the free k2, and only k2 sets the next date.
+    assert pg_result[0]["next_eligible_at"] == day(2) + TEXT_KEPT_FOR
     assert pg_result[2] == [K2]
+
+
+def test_both_stores_put_a_board_back_alike_on_a_system_not_read(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    memory = MemoryStore()
+    pg_seen = unsupported_story(PgStore(pg_conn), lambda: pg_state(pg_conn))
+    memory_seen = unsupported_story(memory, lambda: memory_state(memory))
+    assert pg_seen.keys() == memory_seen.keys()
+    for key in pg_seen:
+        assert pg_seen[key] == memory_seen[key], key
+    # Gone Co, with its open g1, stays unlisted; Drop Co, with none open, is listed again.
+    assert pg_seen["day 30"]["boards"]["goneco"] == (False, day(1), False)
+    assert pg_seen["day 30"]["boards"]["dropco"] == (True, None, False)
+    assert pg_seen["day 91"]["removed"] == 2
+    assert pg_seen["candidates on day 92"] == [K1]
 
 
 # --- The trigger: the database refuses what A32 forbids ------------------------
@@ -186,20 +204,98 @@ def test_the_trigger_refuses_a_removal_dated_in_the_future(pg_conn: Any) -> None
     refused(pg_conn, "text_cleared_at is in the future", K1, future)
 
 
-@pytest.mark.parametrize(
-    "changes",
-    [
-        {"content_hash": "1:" + "a" * 64},
-        {"meta_hash": "1:" + "b" * 64},
-        {"status": "open", "closed_at": None},
-        {"title": "Another title"},
-    ],
-)
-def test_the_trigger_refuses_a_removal_that_changes_anything_else(
-    pg_conn: Any, changes: dict[str, Any]
+def test_the_trigger_judges_the_row_as_it_was_not_as_the_removal_would_leave_it(
+    pg_conn: Any,
 ) -> None:
     _closed_on_day_1(pg_conn)
-    refused(pg_conn, "removing text must change nothing else", K1, day(91), **changes)
+    gone = scalar(pg_conn, "select board_id from job_ledger.boards where token = 'goneco'")
+    # k1 closed on day 1, so on day 10 its text is kept, even when the same
+    # update dates the close 100 days earlier.
+    refused(pg_conn, "removing text must change nothing else", K1, day(10), closed_at=day(-100))
+    # k3 is open on Keep Co, which is listed, so its text is kept, even when the
+    # same update moves it to Gone Co, which left the list 90 days earlier.
+    refused(pg_conn, "removing text must change nothing else", K3, day(91), board_id=gone)
+    refused(
+        pg_conn,
+        "removing text must change nothing else",
+        K1,
+        day(91),
+        status="open",
+        closed_at=None,
+    )
+
+
+# A change to each other column of postings, as SQL on the row ``p``. A column
+# added later must be added here: the test after this one fails until it is.
+_CHANGED = {
+    "posting_id": "p.posting_id || '-moved'",
+    "board_id": "(select b.board_id from job_ledger.boards b where b.token = 'goneco')",
+    "external_id": "p.external_id || '-moved'",
+    "group_key": "coalesce(p.group_key, '') || '-other'",
+    "title": "p.title || ' (edited)'",
+    "url": "coalesce(p.url, '') || '?other'",
+    "apply_url": "coalesce(p.apply_url, '') || '?other'",
+    "location": "coalesce(p.location, '') || ' and elsewhere'",
+    "locations": "p.locations || '[\"Elsewhere\"]'::jsonb",
+    "country": "coalesce(p.country, '') || 'X'",
+    "workplace_type": "case when p.workplace_type = 'remote' then 'onsite' else 'remote' end",
+    "employment_type": "coalesce(p.employment_type, '') || ' (edited)'",
+    "department": "coalesce(p.department, '') || ' (edited)'",
+    "team": "coalesce(p.team, '') || ' (edited)'",
+    "compensation": "coalesce(p.compensation, '') || ' (edited)'",
+    "is_listed": "not p.is_listed",
+    "vendor_date": "coalesce(p.vendor_date, p.first_seen_at) - interval '1 day'",
+    "content_hash": "p.content_hash || '0'",
+    "meta_hash": "p.meta_hash || '0'",
+    "status": "case when p.status = 'open' then 'closed' else 'open' end",
+    "first_seen_at": "p.first_seen_at - interval '1 day'",
+    "last_seen_at": "p.last_seen_at + interval '1 second'",
+    "closed_at": "p.closed_at - interval '100 days'",
+    "first_seen_run_id": (
+        "(select min(r.run_id) from job_ledger.runs r where r.run_id <> p.first_seen_run_id)"
+    ),
+    "last_seen_run_id": (
+        "(select min(r.run_id) from job_ledger.runs r where r.run_id <> p.last_seen_run_id)"
+    ),
+}
+
+
+def test_every_other_column_of_postings_has_a_change_to_try(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    columns = {
+        row[0]
+        for row in pg_conn.execute(
+            "select column_name from information_schema.columns "
+            "where table_schema = 'job_ledger' and table_name = 'postings'"
+        )
+    }
+    assert columns - {"description_text", "text_cleared_at"} == set(_CHANGED)
+
+
+@pytest.mark.parametrize("column", sorted(_CHANGED))
+def test_the_trigger_refuses_a_removal_that_changes_any_other_column(
+    pg_conn: Any, column: str
+) -> None:
+    _closed_on_day_1(pg_conn)
+    change = _CHANGED[column]
+    # The change is a real one: it gives the column another value.
+    assert scalar(
+        pg_conn,
+        f"select ({change}) is distinct from p.{column} "
+        "from job_ledger.postings p where p.posting_id = %s",
+        K1,
+    )
+    # At 90 days k1 may lose its text, but only its text.
+    with pytest.raises(psycopg.errors.CheckViolation, match="removing text must change nothing"):
+        pg_conn.execute(
+            "update job_ledger.postings p set description_text = '', text_cleared_at = %s, "
+            f"{column} = {change} where p.posting_id = %s",
+            (day(91), K1),
+        )
+    assert (
+        scalar(pg_conn, "select text_cleared_at from job_ledger.postings where posting_id = %s", K1)
+        is None
+    )
 
 
 def test_the_trigger_refuses_a_held_posting(pg_conn: Any) -> None:
@@ -324,6 +420,35 @@ def test_removing_open_text_forgets_the_boards_etag(pg_conn: Any) -> None:
         "select etag_items is null and etag_version is null from job_ledger.boards "
         "where token = 'goneco'",
     )
+
+
+def test_a_batch_whose_etags_cannot_be_forgotten_removes_nothing(pg_conn: Any) -> None:
+    # Removing a batch and forgetting its boards' ETags is one transaction: an
+    # emptied open posting never stays on a board that keeps its ETag.
+    store = _closed_on_day_1(pg_conn)
+    pg_conn.execute(
+        "create function job_ledger.fail_board_update() returns trigger language plpgsql as "
+        "$$ begin raise exception 'the board update failed'; end $$"
+    )
+    pg_conn.execute(
+        "create trigger boards_fail before update on job_ledger.boards "
+        "for each row execute function job_ledger.fail_board_update()"
+    )
+    with pytest.raises(psycopg.errors.RaiseException, match="the board update failed"):
+        prune_text(store, now=day(91))
+    assert (
+        scalar(
+            pg_conn, "select count(*) from job_ledger.postings where text_cleared_at is not null"
+        )
+        == 0
+    )
+    assert (
+        scalar(pg_conn, "select count(*) from job_ledger.postings where description_text = ''") == 0
+    )
+    assert scalar(pg_conn, "select etag from job_ledger.boards where token = 'goneco'") == '"g-1"'
+    assert scalar(pg_conn, "select count(*) from pg_locks where locktype = 'advisory'") == 0
+    pg_conn.execute("drop trigger boards_fail on job_ledger.boards")
+    assert prune_text(store, now=day(91)).removed.postings == 3
 
 
 def test_a_run_holding_the_lock_stops_the_removal(pg_conn: Any) -> None:

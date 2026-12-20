@@ -357,8 +357,12 @@ class MemoryStore:
                     row["first_read_at"] = row["first_read_at"] or at
                     row["last_read_at"] = at
                     row["validator"] = validator
-        if plan is not None or record.outcome is Outcome.UNSUPPORTED:
-            # As in SQL: its postings are up to date again, or it has none.
+        # As in SQL: its postings are up to date again, or it has none open.
+        none_open = not any(
+            row["board_id"] == board_id and row["status"] == "open"
+            for row in self.postings.values()
+        )
+        if plan is not None or (record.outcome is Outcome.UNSUPPORTED and none_open):
             for row in self.boards.values():
                 if row["board_id"] == board_id:
                     row.update(listed=True, unlisted_at=None)

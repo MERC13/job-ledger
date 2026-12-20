@@ -314,6 +314,25 @@ where b.listed
   )
 """
 
+# A board back in the list counts as listed again once a read of it is
+# applied, because its postings are up to date again (A47). A board on a
+# system that is not read is listed again when it is recorded, but only if it
+# has no open posting: nothing keeps such a posting up to date, so it stays
+# out of open_postings, and its text counts from unlisted_at (A61).
+_RELIST_BOARD = """
+update job_ledger.boards b
+set listed = true, unlisted_at = null
+where b.board_id = %(board_id)s
+  and not b.listed
+  and (
+      %(read)s
+      or not exists (
+          select 1 from job_ledger.postings p
+          where p.board_id = b.board_id and p.status = 'open'
+      )
+  )
+"""
+
 # Whether a board has an open posting whose text was removed (A32): such a
 # board is read in full, never answered "not changed" (HTTP 304), so the
 # text comes back with the read.
@@ -695,12 +714,8 @@ class PgStore:
             if inserted.rowcount != 1:
                 raise ValueError("a fetch was recorded for a board that is not stored")
             if plan is not None or record.outcome is Outcome.UNSUPPORTED:
-                # Its postings are up to date again, or it has none (A47).
-                self._conn.execute(
-                    "update job_ledger.boards set listed = true, unlisted_at = null"
-                    " where board_id = %s and not listed",
-                    (board_id,),
-                )
+                # Its postings are up to date again, or it has none open (A47, A61).
+                self._conn.execute(_RELIST_BOARD, {"board_id": board_id, "read": plan is not None})
 
     def finish_run(
         self, run_id: int, *, finished_at: datetime, status: str, requests_sent: int

@@ -36,6 +36,7 @@ from retention_story import (
     posting_id,
     read,
     story,
+    unsupported_story,
 )
 
 K1, K2, K3 = (posting_id(KEEP, name) for name in ("k1", "k2", "k3"))
@@ -186,9 +187,42 @@ def test_the_cap_takes_the_oldest_first_and_leaves_the_rest_waiting() -> None:
 def test_a_hold_keeps_a_postings_text_past_the_window() -> None:
     store = MemoryStore()
     early, summary, cleared = hold_story(store, lambda: memory_state(store), store.text_holds.add)
-    assert early == counted(would_remove=0, held=1, within_window=1, next_eligible_at=day(91))
+    # The held k1 closed on day 1, the free k2 on day 2: only k2 sets the next date.
+    assert early == counted(
+        would_remove=0, held=1, within_window=1, next_eligible_at=day(2) + TEXT_KEPT_FOR
+    )
     assert summary == counted(removed=1, held=1, removed_in_all=1, vacuumed=True)
     assert cleared == [K2]
+
+
+def test_a_board_back_in_the_list_on_a_system_not_read_is_listed_only_without_open_postings() -> (
+    None
+):
+    store = MemoryStore()
+    seen = unsupported_story(store, lambda: memory_state(store))
+    assert seen["day 2"]["boards"] == {
+        "dropco": (False, day(2), False),
+        "goneco": (False, day(1), False),
+        "keepco": (True, None, False),
+    }
+    # Drop Co has only the closed d1, so it is listed again. Gone Co's open g1
+    # would count as open without anything keeping it up to date: Gone Co
+    # stays unlisted from day 1.
+    assert seen["day 30"]["boards"] == {
+        "dropco": (True, None, False),
+        "goneco": (False, day(1), False),
+        "keepco": (True, None, False),
+    }
+    assert seen["day 30"]["postings"] == seen["day 2"]["postings"]
+    # So g1's text goes 90 days after Gone Co left, as d1's 90 days after it closed.
+    assert seen["day 91"] == counted(removed=2, removed_in_all=2, vacuumed=True)
+    after = seen["after day 91"]
+    assert after["postings"][G1] == ("open", "", day(91))
+    assert after["postings"][D1] == ("closed", "", day(91))
+    assert after["postings"][K1] == ("open", text_of("k1"), None)
+    assert seen["after day 92"] == after
+    # g1 never reaches a decision: only k1 is an open posting on a listed board.
+    assert seen["candidates on day 92"] == [K1]
 
 
 def test_a_run_removes_in_batches_up_to_the_cap() -> None:

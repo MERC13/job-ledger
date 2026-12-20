@@ -97,6 +97,22 @@ def read(
     )
 
 
+def not_read(store: Any, number: float, boards: list[BoardConfig]) -> RunReport:
+    """A run in which no system reads the boards: each is recorded as unsupported."""
+    moment = day(number)
+    return run_discovery(
+        boards,
+        client=CountingClient(),
+        store=store,
+        now=lambda: moment,
+        triggered_by="test",
+        code_version="test",
+        request_cap=20,
+        adapters={},
+        read_floor=timedelta(0),
+    )
+
+
 def decider(
     store: Any, number: float, settings: Any, claude: Any, queues: list[list[Any]]
 ) -> Callable[[int], None]:
@@ -246,15 +262,58 @@ def cap_story(store: Any, look: Callable[[], dict[str, Any]]) -> list[Any]:
 def hold_story(
     store: Any, look: Callable[[], dict[str, Any]], hold: Callable[[str], None]
 ) -> list[Any]:
-    """k1 and k2 close on day 1; a hold keeps k1's text past the window.
+    """k1 closes on day 1 and k2 on day 2; a hold keeps k1's text past the window.
 
-    A held posting counts as held, not as within the window or past it.
+    A held posting counts as held, not as within the window or past it, and
+    it does not set the date the next text is due: k1 closed first, yet the
+    next is due 90 days after k2 closed.
     """
     source = FakeSource(boards={"keepco": [job(KEEP, "k1"), job(KEEP, "k2"), job(KEEP, "k3")]})
     read(store, 0, [KEEP], source)
-    source.boards["keepco"] = [job(KEEP, "k3")]
+    source.boards["keepco"] = [job(KEEP, "k2"), job(KEEP, "k3")]
     read(store, 1, [KEEP], source)
+    source.boards["keepco"] = [job(KEEP, "k3")]
+    read(store, 2, [KEEP], source)
     hold(posting_id(KEEP, "k1"))
     early = prune(store, day(50), dry_run=True)
-    summary = prune(store, day(91))
+    summary = prune(store, day(92))
     return [counts(early), counts(summary), cleared_ids(look())]
+
+
+def unsupported_story(store: Any, look: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    """Boards back in the list on a system that is not read (A47, A61).
+
+    Day 0    Keep Co (k1), Drop Co (d1) and Gone Co (g1) are read.
+    Day 1    d1 closes. Gone Co leaves the list.
+    Day 2    Drop Co leaves the list.
+    Day 30   All three are back in the list, but no system reads them. Keep Co
+             stays listed. Drop Co has no open posting and is listed again.
+             Gone Co's g1 is open and nothing keeps it up to date, so Gone Co
+             stays unlisted from day 1 and g1 stays out of the open postings.
+    Day 91   g1 and d1 lose their text, 90 days after Gone Co left and d1 closed.
+    Day 92   No system reads them again: nothing changes, and no posting to be
+             decided has lost its text.
+    """
+    seen: dict[str, Any] = {}
+    source = FakeSource(
+        boards={
+            "keepco": [job(KEEP, "k1")],
+            "dropco": [job(DROP, "d1")],
+            "goneco": [job(GONE, "g1")],
+        }
+    )
+    read(store, 0, [KEEP, DROP, GONE], source)
+    source.boards["dropco"] = []
+    read(store, 1, [KEEP, DROP], source)
+    read(store, 2, [KEEP], source)
+    seen["day 2"] = look()
+    not_read(store, 30, [KEEP, DROP, GONE])
+    seen["day 30"] = look()
+    seen["day 91"] = counts(prune(store, day(91)))
+    seen["after day 91"] = look()
+    run_id = not_read(store, 92, [KEEP, DROP, GONE]).run_id
+    seen["after day 92"] = look()
+    seen["candidates on day 92"] = sorted(
+        candidate.posting_id for candidate in store.decision_candidates(run_id, "any-version")
+    )
+    return seen

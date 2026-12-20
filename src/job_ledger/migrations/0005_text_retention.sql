@@ -35,12 +35,16 @@ as
 select null::text as posting_id
 where false;
 
--- The database refuses any removal A32 forbids, whatever the code asks. The
--- 90 days are also written in retention.TEXT_KEPT_FOR; a test shows that the
--- two agree. Only the moment text is removed is checked: the daily touch of
--- every open posting and a refresh that brings text back are not. The days
--- are counted in UTC, where they are always 24 hours, whatever time zone the
--- session uses.
+-- The database refuses any marked removal (one that sets text_cleared_at)
+-- that A32 forbids, whatever the code asks, judged on the dates the row and
+-- its board hold. A removal empties the description, records when, and
+-- changes no other column, so the checks read the row as it was. Emptying a
+-- description without setting text_cleared_at cannot be told apart from a
+-- real empty description, and is not checked. The 90 days are also written in
+-- retention.TEXT_KEPT_FOR; a test shows that the two agree. Only the moment
+-- text is removed is checked: the daily touch of every open posting and a
+-- refresh that brings text back are not. The days are counted in UTC, where
+-- they are always 24 hours, whatever time zone the session uses.
 create function job_ledger.check_text_removal() returns trigger
     language plpgsql
     set search_path = ''
@@ -51,28 +55,26 @@ begin
         raise exception 'job_ledger.postings: text_cleared_at is in the future'
             using errcode = 'check_violation';
     end if;
-    if new.content_hash is distinct from old.content_hash
-        or new.meta_hash is distinct from old.meta_hash
-        or new.status is distinct from old.status
-        or new.title is distinct from old.title then
+    if (to_jsonb(new) - 'description_text' - 'text_cleared_at')
+        is distinct from (to_jsonb(old) - 'description_text' - 'text_cleared_at') then
         raise exception 'job_ledger.postings: removing text must change nothing else'
             using errcode = 'check_violation';
     end if;
-    if new.status = 'closed' then
-        if new.closed_at > new.text_cleared_at - interval '90 days' then
+    if old.status = 'closed' then
+        if old.closed_at > new.text_cleared_at - interval '90 days' then
             raise exception 'job_ledger.postings: the posting closed less than 90 days ago'
                 using errcode = 'check_violation';
         end if;
     elsif not exists (
         select 1 from job_ledger.boards b
-        where b.board_id = new.board_id
+        where b.board_id = old.board_id
             and not b.listed
             and b.unlisted_at <= new.text_cleared_at - interval '90 days'
     ) then
         raise exception 'job_ledger.postings: the open posting is on a board listed less than 90 days ago'
             using errcode = 'check_violation';
     end if;
-    if exists (select 1 from job_ledger.text_holds h where h.posting_id = new.posting_id) then
+    if exists (select 1 from job_ledger.text_holds h where h.posting_id = old.posting_id) then
         raise exception 'job_ledger.postings: a hold keeps this posting''s text'
             using errcode = 'check_violation';
     end if;

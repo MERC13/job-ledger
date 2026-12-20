@@ -6,7 +6,7 @@ A job-search agent for one person. Its point is trust: it shows what it checked 
 
 ## Status
 
-Milestones 1 and 2 of 9 are built. The code reads public job boards on Greenhouse, Lever and Ashby, gives every posting a stable ID, and reports for each run which boards were checked and which postings were seen, new, changed, closed and reopened, and whether each company was covered. A daily run in GitHub Actions stores the results in PostgreSQL. Matching against a profile, the other receipts, prep packets, application drafts and the dashboard are later milestones (SPEC.md, section 7).
+Milestones 1 and 2 of 9 are built, and milestone 3 (matching) has started with its profile builder and free rules. The code reads public job boards on Greenhouse, Lever and Ashby, gives every posting a stable ID, and reports for each run which boards were checked and which postings were seen, new, changed, closed and reopened, and whether each company was covered. A daily run in GitHub Actions stores the results in PostgreSQL. Matching against a profile, the other receipts, prep packets, application drafts and the dashboard are later milestones (SPEC.md, section 7).
 
 ## Set up
 
@@ -48,6 +48,12 @@ To add a company, give `add-board` a link to its job board or to one of its post
 A link to a system that is not read yet, such as Workday, still gives an entry, so the company is reported every day as not covered. Links to Greenhouse's EU host and Workable's `/j/` short links are refused.
 
 To stop tracking a company, delete its entry or set `enabled = false`, then set the `COMPANIES_TOML` secret again. After the next run its postings no longer count as open.
+
+Matching reads a profile built from the resume, without contact details. `build-profile` runs on the laptop and sends nothing: it reads `profile/resume.yaml` (RenderCV's format) and `profile/preferences.toml`, writes `profile/profile_for_matching.md`, and prints counts and the commands that upload both files as secrets. Read the written file before uploading it.
+
+```bash
+.venv/Scripts/python.exe -m job_ledger build-profile
+```
 
 Exit codes: 0 the run succeeded; 1 no board was read or recently read, or more than a fifth of the boards on supported systems failed or were skipped (set with `--max-unread-share`), even if the run itself is stored as complete with errors; 2 a usage or configuration error; 3 a database error; 4 an unexpected error in the program (run again with `--verbose` for details).
 

@@ -7,6 +7,12 @@ For the repository owner, in order. The indented notes are details added during 
    - `profile/preferences.toml` already exists on this laptop as a draft written from the setup interview. Check it.
    - Done 2026-12-19: you read SPEC.md section 1 and the preferences and replied "looks good". The same day you decided the budget, the free filter before the model, and to build as fast as possible (SPEC.md, A48 to A50).
    - The applications spreadsheet's jobs/research tab was read on 2026-12-19 and turned into `profile/companies.toml` (step 5).
+   - Done 2026-12-19: `profile/resume.yaml` was written from the PDF; every name, title, stack line and bullet was checked word for word against it by a script. Check the dates and layout, and fill in the LinkedIn and GitHub usernames if you want rendered resumes later.
+   - Then, from the repository folder in Git Bash, build the text that matching reads and read all of it:
+     1. `.venv/Scripts/python.exe -m pip install -c constraints.txt --build-constraint build-constraints.txt -e ".[dev]"` (once, for PyYAML).
+     2. `.venv/Scripts/python.exe -m job_ledger build-profile` writes `profile/profile_for_matching.md` and checks `profile/preferences.toml`. It prints counts only.
+     3. Read `profile/profile_for_matching.md`. It leaves out your name, email, phone, links and the names in "(w/ ...)" notes, but not a name in an ordinary sentence. Fix `resume.yaml` and run step 2 again until the text is right.
+     4. Upload both, each as one line of base64 (SPEC.md, A10): `base64 -w0 profile/profile_for_matching.md | gh secret set PROFILE_TEXT`, then `base64 -w0 profile/preferences.toml | gh secret set PREFERENCES_TOML`. Do this again after any change to either file; each change decides every open posting again (A17).
 2. Run: gh secret set ANTHROPIC_API_KEY
    - Done 2026-12-18. Nothing uses the key until milestone 3; milestones 1 and 2 make no Claude calls.
    - Decided 2026-12-19: nothing is paid out of pocket. Claude calls are paid only from your plan's $200 of monthly API credits, and this project takes at most $40 a month of them (SPEC.md, A48). Done the same day: billing checked (no payment method, no purchased credits, auto-reload off), a workspace used only for job-ledger created, and a new key from it uploaded with `gh secret set ANTHROPIC_API_KEY` (GitHub shows the secret updated at 04:57 UTC on 2026-12-20).

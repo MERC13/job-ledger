@@ -6,7 +6,8 @@ SPEC.md, A33 and A55 to A59. Four commands share this module:
   digest in it, then has pg_dump read the same snapshot (``--snapshot``), so
   ``counts.json`` describes exactly what the dump holds.
 - ``backup-encrypt`` encrypts the dump with gpg, deletes the plaintext, writes
-  ``SHA256SUMS`` and fails when the encrypted file is over the size limit.
+  ``SHA256SUMS`` and, when the encrypted file is over the size limit, deletes
+  everything and fails.
 - ``backup-decrypt`` checks ``SHA256SUMS`` and decrypts.
 - ``backup-check`` restores the dump into an empty throwaway database and
   compares it with ``counts.json``.
@@ -16,8 +17,9 @@ pg_dump and pg_restore run from a PostgreSQL image pinned by digest, with
 variables, named on the command line without their values, so no password,
 host or user appears in any process's arguments. Their error output is
 printed only after :func:`sanitize` has removed the address, the user, the
-password and the lines that can quote rows. ``counts.json`` holds table and
-sequence names, numbers and digests, never row content.
+password, every quoted string and the lines that can quote rows.
+``counts.json`` holds table and sequence names, numbers and digests, never
+row content.
 """
 
 from __future__ import annotations
@@ -310,9 +312,16 @@ _DETAIL = re.compile(
 )
 _IPV4 = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 _IPV6 = re.compile(r"\((?=[0-9A-Fa-f:.]*:)[0-9A-Fa-f:.]+\)")
-_QUOTED_VALUE = re.compile(r'(:\s*)"[^"]*"\s*$')
+# A double-quoted string, or a quote left open at the end of a line.
+_QUOTED = re.compile(r'"([^"]*)(?:"|$)')
+# What this filter puts in place of a secret: "[host]" says more than "[value]".
+_LABEL = re.compile(r"\[[a-z]+\]")
 MAX_LINE = 300
 MAX_LINES = 30
+
+
+def _hide_quoted(match: re.Match[str]) -> str:
+    return match[0] if _LABEL.fullmatch(match[1]) else '"[value]"'
 
 
 def sanitize(text: str, secrets: Sequence[tuple[str, str]] = ()) -> str:
@@ -320,9 +329,12 @@ def sanitize(text: str, secrets: Sequence[tuple[str, str]] = ()) -> str:
 
     Only lines that start a message are kept: DETAIL and CONTEXT lines, the
     statements a tool echoes, and any line that continues another (a quoted
-    value with a line break) are dropped. The address, the user, the password
-    and the database name are replaced, and so are IP addresses and a quoted
-    value that ends a message, which is how the server quotes bad input.
+    value with a line break) are dropped. On a kept line the address, the
+    user, the password and the database name are replaced, then IP addresses,
+    then every double-quoted string, wherever it sits in the line, and a quote
+    left open runs to the end of the line. The server quotes names and input
+    values alike, so a table name goes too; only a label put in here, such as
+    "[host]", stays.
     """
     kept: list[str] = []
     dropped = 0
@@ -337,7 +349,7 @@ def sanitize(text: str, secrets: Sequence[tuple[str, str]] = ()) -> str:
             line = re.sub(re.escape(value), label, line, flags=re.IGNORECASE)
         line = _IPV4.sub("[address]", line)
         line = _IPV6.sub("([address])", line)
-        line = _QUOTED_VALUE.sub(r'\1"[value]"', line)
+        line = _QUOTED.sub(_hide_quoted, line)
         if len(line) > MAX_LINE:
             line = line[: MAX_LINE - 3] + "..."
         kept.append(line)
@@ -807,6 +819,8 @@ def encrypt(folder: Path, environ: Mapping[str, str]) -> tuple[Outcome, bool]:
     """Encrypt the dump, delete the plaintext, write SHA256SUMS and check the size.
 
     Returns what to print and whether the encrypted file is within the limit.
+    Over the limit, the encrypted dump, counts.json and SHA256SUMS are deleted
+    too, so the folder holds nothing a later step could upload (SPEC.md, A55).
     """
     passphrase = read_passphrase(environ)
     limit = read_max_mb(environ)
@@ -828,6 +842,7 @@ def encrypt(folder: Path, environ: Mapping[str, str]) -> tuple[Outcome, bool]:
         summary=[f"- Encrypted dump: {shown}"],
     )
     if size > limit * MEGABYTE:
+        _remove(encrypted, folder / COUNTS_NAME, folder / SUMS_NAME)
         outcome.lines.append("over the limit: nothing is kept; the options are in SPEC.md, A59")
         outcome.summary.append(
             "- **Over the limit: nothing is kept.** The options are in SPEC.md, A59."

@@ -604,6 +604,12 @@ def test_only_the_encrypted_dump_is_kept_and_for_90_days() -> None:
     assert options["compression-level"] == 0
     assert options["if-no-files-found"] == "error"
     assert options["name"] == "database-backup"
+    # With no condition the upload runs only if every step before it passed,
+    # so a dump over BACKUP_MAX_MB, which fails the encrypt step, is not kept.
+    steps = _jobs("backup.yml")["dump"]["steps"]
+    assert "if" not in uploads[0]
+    encrypt = next(step for step in steps if "backup-encrypt" in str(step.get("run", "")))
+    assert steps.index(encrypt) < steps.index(uploads[0])
     downloads = [
         step["with"]["name"]
         for step in _jobs("backup.yml")["restore-test"]["steps"]
@@ -642,7 +648,8 @@ def test_each_backup_secret_reaches_only_the_steps_that_need_it() -> None:
 
 
 def test_a_failed_backup_fails_its_job() -> None:
-    # A missed or failed backup is noticed through GitHub's failed-run email (A59).
+    # A failed backup sends GitHub's failed-run email; a cancelled or dropped
+    # one sends nothing (A59).
     for name, job in _jobs("backup.yml").items():
         assert "continue-on-error" not in job, name
         for step in job.get("steps", []):

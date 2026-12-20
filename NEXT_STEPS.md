@@ -24,12 +24,23 @@ For the repository owner, in order. The indented notes are details added during 
      5. Once milestone 3 part 3 is merged and both secrets are uploaded (item 1, step 4): `gh variable set CLAUDE_MONTHLY_BUDGET_USD --body 35`. Until it is set, nothing calls Claude.
      6. When the plan ends on 2027-03-01: `gh variable set CLAUDE_MONTHLY_BUDGET_USD --body 0`. Discovery keeps running; nothing calls Claude.
 3. Make the backup passphrase, once the pull request with the weekly backups is merged (SPEC.md, A56).
-   - Run these in your own Git Bash window in the repository folder, not at a Claude Code prompt. None of them prints the passphrase, so it appears nowhere a session can see.
-     1. `openssl rand -base64 32 > profile/backup-passphrase.txt` writes 44 random characters. `profile/` is gitignored.
-     2. `gh secret set BACKUP_PASSPHRASE < profile/backup-passphrase.txt`. The file ends in a line break; gh 2.92.0 drops line breaks at the end of what it reads, and the backup would drop one itself, so the secret is the 44 characters either way.
-     3. Copy the file's contents into your password manager. GitHub never shows a secret again, so that copy is the only one: losing it makes every backup unreadable. Then delete the file with `rm profile/backup-passphrase.txt`, so no later session comes across it.
-     4. `gh workflow run backup.yml`, then open the run on the Actions page and read its summary: the encrypted dump's size (estimated 17 to 22 MB; above 30 MB the run fails and keeps nothing, SPEC.md, A59) and the restore test, one line per table, ending "result: the backup restores, and it matches what was dumped".
-   - After that, a backup runs every Sunday. A failed one sends GitHub's failed-run email.
+   - Run these in a Git Bash window of your own, in the repository folder, not at the Claude Code prompt. The passphrase goes into a file in your home folder, outside the repository, and none of the commands prints it.
+     1. `openssl rand -base64 32 > ~/backup-passphrase.txt` writes 44 random characters.
+     2. Open `~/backup-passphrase.txt` (in your Windows user folder) in a text editor and save its one line in your password manager or another safe place. GitHub never shows a secret again, so that copy is the only one: losing it makes every backup unreadable.
+     3. `gh secret set BACKUP_PASSPHRASE < ~/backup-passphrase.txt`. The file ends in a line break; gh 2.92.0 drops line breaks at the end of what it reads, and the backup would drop one itself, so the secret is the 44 characters either way.
+     4. `rm ~/backup-passphrase.txt`.
+     5. `gh workflow run backup.yml`, then open the run on the Actions page and read its summary: the encrypted dump's size (estimated 17 to 22 MB; above 30 MB the run fails and keeps nothing, SPEC.md, A55) and the restore test, one line per table, ending "result: the backup restores, and it matches what was dumped".
+   - After that, a backup runs every Sunday. A failed one sends GitHub's failed-run email; a cancelled or dropped one sends nothing (SPEC.md, A59).
+   - Only if the database is ever lost: restore the newest backup into a new Supabase project. This needs Docker Desktop running: pg_restore 17 comes from the PostgreSQL image CI pins, since the PostgreSQL in `.venv` cannot read the dump's compression. Run these in a Git Bash window of your own, not at the Claude Code prompt. The decrypted dump holds the postings' text, so it stays outside the repository and is deleted at the end.
+     1. In the repository folder, `gh run list --workflow backup.yml --status success --limit 5` lists the newest backups; note the first one's ID.
+     2. `IMAGE=$(grep -o 'postgres:17@sha256:[0-9a-f]*' .github/workflows/ci.yml | head -n 1)` notes CI's image. Then `gh run download RUN_ID -n database-backup --dir ~/job-ledger-restore`, with that ID, and `cd ~/job-ledger-restore`.
+     3. `sha256sum -c SHA256SUMS` must say OK for both files.
+     4. `gpg --no-symkey-cache --output job_ledger.dump --decrypt job_ledger.dump.gpg`, and type the passphrase from your password manager at gpg's prompt.
+     5. Create the new Supabase project (Free) and copy its session pooler address from the Connect dialog, as for `DATABASE_URL`. Before the restore, create in it any role of your own the old database had (none so far; the dashboard's, once milestone 4 adds one).
+     6. `read -rs NEW_DATABASE_URL && export NEW_DATABASE_URL`, then paste the address and press Enter. It is not shown, and it stays out of the shell's history.
+     7. `MSYS_NO_PATHCONV=1 docker run --rm --env NEW_DATABASE_URL --env PGSSLMODE=require --mount "type=bind,source=$(pwd -W),target=/backup,readonly" "$IMAGE" sh -c 'pg_restore --no-owner --no-privileges --exit-on-error --single-transaction --dbname="$NEW_DATABASE_URL" /backup/job_ledger.dump'` restores everything or nothing. `MSYS_NO_PATHCONV=1` keeps Git Bash from rewriting `/backup` as a Windows path.
+     8. `--no-privileges` leaves out every grant and revoke. In the new project's SQL editor, run the `do $$ ... $$` block at the end of the newest file in `src/job_ledger/migrations/`, so Supabase's API roles get nothing in the schema, then grant your own roles their access again.
+     9. In the repository folder, `gh secret set DATABASE_URL` and paste the new address at its prompt. Then `rm -r ~/job-ledger-restore`.
 4. Build the remaining milestones, locally or with claude --cloud after /web-setup.
    - They are listed in build order in SPEC.md, section 7 (A50): matching, storage, the dashboard, prep, applying, the quality check, the miss rate, the demo. Build them as fast as possible; 2027-03-01 is the hard deadline, when Claude Code and the API credits end. Node.js 26.15.1, which the dashboard milestone needs, was installed on this laptop on 2026-12-18.
 5. Run /code-review on each pull request, then merge.

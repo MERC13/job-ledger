@@ -141,6 +141,8 @@ class FakeTools:
         self.calls.append((args, dict(env), writable))
         if args[0] == "pg_dump":
             if self.failures:
+                # A pg_dump that fails can leave part of its file behind.
+                (folder / backup.DUMP_NAME).write_bytes(b"PGDMP partial invented archive")
                 return self.failures.pop(0)
             if self.before_dump:
                 self.before_dump()
@@ -268,6 +270,33 @@ def test_the_dump_counts_what_pg_dump_reads_even_when_a_row_arrives_meanwhile(
         f"counts taken in the dump's own snapshot: 10 tables, {counts.facts.rows} rows, 6 sequences"
     )
     assert outcome.warnings == []
+
+
+def test_the_dump_counts_in_the_snapshot_it_exports_even_when_a_row_arrives_before_counting(
+    story: Any, url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = facts_of(story).tables
+    export = backup.export_snapshot
+
+    def export_then_write(conn: Any) -> str:
+        snapshot = export(conn)
+        # Committed by another session after the export, before the counting.
+        with connect(url) as writer:
+            writer.execute("insert into job_ledger.companies (name) values ('Late Co')")
+        return snapshot
+
+    monkeypatch.setattr(backup, "export_snapshot", export_then_write)
+    tools = FakeTools(url)
+    out = tmp_path / "backup"
+    backup.dump(url, out, tools)
+    counts = backup.parse_counts((out / backup.COUNTS_NAME).read_text(encoding="utf-8"))
+    assert counts.snapshot == "shared"
+    assert tools.dumped is not None
+    assert counts.facts.tables == tools.dumped.tables
+    # The late row is in neither the counts nor what pg_dump read.
+    assert counts.facts.tables == before
+    assert scalar(story, "select count(*) from job_ledger.companies where name = 'Late Co'") == 1
+    assert facts_of(story).tables["companies"].rows == before["companies"].rows + 1
 
 
 def test_the_dump_falls_back_when_the_pooler_refuses_the_snapshot(
@@ -431,6 +460,13 @@ def test_a_faithful_restore_matches_line_by_line(story: Any, url: str, tmp_path:
             ],
         ),
         (
+            "alter table job_ledger.decisions disable trigger decisions_no_truncate",
+            [
+                "decisions: {n} rows at dump, {n} restored, triggers differ",
+                "append-only triggers: in place on 2 of 3 tables",
+            ],
+        ),
+        (
             "update job_ledger.schema_migrations set checksum = 'x' where version = 2",
             [
                 "schema_migrations: {n} rows at dump, {n} restored, different content",
@@ -452,6 +488,7 @@ def test_a_faithful_restore_matches_line_by_line(story: Any, url: str, tmp_path:
         "no row-level security",
         "dropped trigger",
         "disabled trigger",
+        "disabled truncate trigger",
         "changed migration",
         "moved sequence",
         "lost table",

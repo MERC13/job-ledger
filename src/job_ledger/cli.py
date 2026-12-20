@@ -11,8 +11,8 @@ error in this program, including a Claude API request the API rejected as
 faulty; 5 the Claude API refused calls (no API credit, the Console spend
 limit, or the key) while the monthly budget is above 0. When several apply,
 the first in this order wins: 2, 1, 4, 5. The backup commands exit 1 when a
-step fails or the restored copy differs, 2 on a usage error and 3 on a
-database error.
+step fails or the restored copy differs, 2 on a usage error, 3 on a
+database error and 4 on an unexpected error in this program.
 """
 
 from __future__ import annotations

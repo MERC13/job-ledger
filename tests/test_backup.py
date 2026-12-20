@@ -214,19 +214,25 @@ def test_detail_context_and_echoed_statements_are_dropped() -> None:
     )
     cleaned = backup.sanitize(text)
     assert cleaned.splitlines() == [
-        'pg_restore: error: COPY failed for table "postings": ERROR:  duplicate key value '
-        'violates unique constraint "postings_pkey"',
+        'pg_restore: error: COPY failed for table "[value]": ERROR:  duplicate key value '
+        'violates unique constraint "[value]"',
         "(7 line(s) of detail left out)",
     ]
 
 
-def test_a_quoted_value_that_ends_a_message_is_hidden() -> None:
+def test_every_quoted_string_is_hidden_wherever_it_sits() -> None:
     cleaned = backup.sanitize(
         'pg_restore: error: ERROR:  invalid input syntax for type timestamp: "Example Co text"\n'
+        "pg_restore: error: could not execute query: ERROR:  invalid input value for enum "
+        'job_ledger.status: "exampleco-secret" at or near "x"\n'
+        'pg_restore: error: ERROR:  value too long: "first line of an invented value\n'
         "ERROR:  invalid IPv6 (2001:db8::1) and (::1)\n"
     )
     assert cleaned.splitlines() == [
         'pg_restore: error: ERROR:  invalid input syntax for type timestamp: "[value]"',
+        "pg_restore: error: could not execute query: ERROR:  invalid input value for enum "
+        'job_ledger.status: "[value]" at or near "[value]"',
+        'pg_restore: error: ERROR:  value too long: "[value]"',
         "ERROR:  invalid IPv6 ([address]) and ([address])",
     ]
 
@@ -445,13 +451,14 @@ def test_a_changed_encrypted_file_is_refused_even_with_matching_sums(dumped: Pat
 
 
 @pytest.mark.usefixtures("real_gpg")
-def test_a_dump_over_the_limit_fails_but_is_still_encrypted(dumped: Path) -> None:
+def test_a_dump_over_the_limit_fails_and_leaves_nothing_to_upload(dumped: Path) -> None:
     (dumped / backup.DUMP_NAME).write_bytes(os.urandom(1_100_000))
     outcome, ok = backup.encrypt(dumped, {"BACKUP_PASSPHRASE": PASSPHRASE, "BACKUP_MAX_MB": "1"})
     assert not ok
     assert "1.1 MB of the 1 MB limit" in outcome.summary[0]
     assert "nothing is kept" in outcome.summary[1]
-    assert not (dumped / backup.DUMP_NAME).exists()
+    # Even an upload step that ran anyway would find no file.
+    assert list(dumped.iterdir()) == []
 
 
 # --- SHA256SUMS -------------------------------------------------------------------
@@ -589,6 +596,8 @@ def _broken(change: str) -> dict[str, Any]:
         table["title"] = "Software Engineer"
     elif change == "bad digest":
         table["digest"] = "Example Co"
+    elif change == "bad triggers digest":
+        table["triggers"] = "Example Co"
     elif change == "rows as text":
         table["rows"] = "10"
     elif change == "rows as true":
@@ -613,6 +622,7 @@ def _broken(change: str) -> dict[str, Any]:
         "snapshot",
         "row text",
         "bad digest",
+        "bad triggers digest",
         "rows as text",
         "rows as true",
         "flag as number",
@@ -812,6 +822,11 @@ def test_an_unpinned_image_is_refused_before_anything_runs(
     ("url", "reason"),
     [
         (REMOTE.replace("/privatedb", "/privatedb_test"), "on this machine"),
+        # libpq connects to hostaddr; host is then only the name for TLS and the password file.
+        (
+            "postgresql://postgres:postgres@localhost:5432/x_test?hostaddr=203.0.113.7",
+            "on this machine",
+        ),
         ("postgresql://postgres:postgres@localhost:5432/job_ledger", "ends in _test"),
         ("postgresql://postgres:postgres@localhost:5432/a-b_test", "ends in _test"),
     ],
@@ -853,3 +868,4 @@ def test_encryption_over_the_limit_exits_1_after_writing_the_summary(
     assert code == cli.EXIT_RUN_FAILED
     assert "1.5 MB of the 1 MB limit" in summary.read_text(encoding="utf-8")
     assert "over the limit" in capsys.readouterr().out
+    assert sorted(path.name for path in dumped.iterdir()) == ["summary.md"]

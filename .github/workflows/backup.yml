@@ -13,8 +13,8 @@ name: Back up the database
 # Repository secrets: DATABASE_URL (only the dump step) and BACKUP_PASSPHRASE
 # (only the encrypt and decrypt steps; NEXT_STEPS.md says how to make it).
 # Repository variable: BACKUP_MAX_MB, the size limit for the encrypted dump,
-# 30 when unset. A missed or failed backup is noticed through GitHub's
-# failed-run email. Only main's code reads the database.
+# 30 when unset. A failed backup sends GitHub's failed-run email; a cancelled
+# or dropped one sends nothing (A59). Only main's code reads the database.
 
 on:
   schedule:

@@ -55,7 +55,8 @@ def rule(posting: PostingText, preferences: Preferences = STUDENT, **options: bo
         "Analyst, Fall 2027", "Fall Analyst", "Analyst (Summer  2027)", "PhD Research Scientist",
         "Ph.D. Researcher", "Ph D Fellow", "New Grad Engineer", "New-Grad Engineer",
         "New Graduate, Software", "Graduate Engineer", "AI Residency", "Research Fellow",
-        "Fellowship Program",
+        "Fellowship Program", "Intern_Software Engineering", "SWE Intern_Summer 2027",
+        "Intern2027", "Co\u2014op Engineer", "Co\u2212op Engineer",
     ],
 )  # fmt: skip
 def test_a_title_with_a_student_word_passes(title: str) -> None:
@@ -100,8 +101,13 @@ def test_title_only_mode_reads_the_title_alone() -> None:
     )  # fmt: skip
     assert rule(posting) == RuleName.OUTSIDE_COUNTRY
     assert rule(posting, title_only=True) == RuleName.NOT_A_STUDENT_ROLE
+    # Only the A49 filter reads the title alone; the location rule still runs (SPEC.md 6.2).
     abroad = PostingText(title="Engineering Intern", location="London, UK")
-    assert rule(abroad, title_only=True) is None
+    assert rule(abroad, title_only=True) == RuleName.OUTSIDE_COUNTRY
+    assert (
+        rule(PostingText(title="Engineering Intern", location="Austin, TX"), title_only=True)
+        is None
+    )
 
 
 def test_the_filter_is_off_unless_every_employment_type_is_a_student_role() -> None:
@@ -127,6 +133,8 @@ def test_the_title_rule_needs_one_of_the_title_words_when_they_are_set() -> None
         RuleName.TITLE_OUTSIDE_ROLES
     )
     assert rule(PostingText(title="Product Manager Intern")) is None
+    # A title word also matches a longer word it begins.
+    assert rule(PostingText(title="Engineering Intern"), words) is None
     assert dict(rule_status(STUDENT))[RuleName.TITLE_OUTSIDE_ROLES] == (
         "roles.title_words is not set"
     )
@@ -169,6 +177,18 @@ def test_the_title_rule_needs_one_of_the_title_words_when_they_are_set() -> None
         (("London - UK2",), False),
         (("Arkansas", "Louisiana", "Mississippi"), False),
         (("Costa Mesa, California, United States",), False),
+        # One text that lists a place abroad and a place that is not.
+        (("London, UK | SF",), False),
+        (("London, UK or San Francisco",), False),
+        (("Toronto, Canada or Seattle",), False),
+        (("Berlin, Germany; Boston",), False),
+        (("Remote (Canada / North America)",), False),
+        (("London, UK / Paris, France",), True),
+        # Names that only look like a country.
+        (("New Britain",), False),
+        (("La Canada Flintridge",), False),
+        (("Poland OH",), False),
+        (("Santa Fe, New-Mexico",), False),
     ],
 )
 def test_the_location_rule_fires_only_when_every_location_is_abroad(
@@ -186,6 +206,14 @@ def test_the_location_rule_is_off_for_a_country_it_does_not_know() -> None:
     narnia = prefs(country="Narnia")
     assert rule(PostingText(title="Intern", location="London, UK"), narnia) is None
     assert dict(rule_status(narnia))[RuleName.OUTSIDE_COUNTRY] is not None
+
+
+def test_new_south_wales_is_not_wales() -> None:
+    australia = prefs(country="Australia")
+    assert rule(PostingText(title="Intern", location="Sydney, New South Wales"), australia) is None
+    assert rule(PostingText(title="Intern", location="Cardiff, Wales"), australia) == (
+        RuleName.OUTSIDE_COUNTRY
+    )
 
 
 def test_a_country_in_the_preferences_is_read_by_any_of_its_names() -> None:
@@ -220,6 +248,13 @@ def test_a_preferred_area_is_found_by_its_name_or_a_place_in_it() -> None:
     assert in_preferred_area(PostingText(title="Intern", location="port  example"), STUDENT)
     assert not in_preferred_area(PostingText(title="Intern", location="Harbor"), STUDENT)
     assert not in_preferred_area(PostingText(title="Intern"), STUDENT)
+    # The same place name abroad is not the preferred area.
+    assert not in_preferred_area(
+        PostingText(title="Intern", location="Harbor City, Australia"), STUDENT
+    )
+    assert in_preferred_area(
+        PostingText(title="Intern", location="Harbor City, Australia; Port Example, US"), STUDENT
+    )
 
 
 def test_the_rules_hash_changes_only_when_a_rule_does() -> None:
@@ -229,4 +264,4 @@ def test_the_rules_hash_changes_only_when_a_rule_does() -> None:
     assert rules_hash() == PINNED_RULES_HASH
 
 
-PINNED_RULES_HASH = "r1:86f640dd05954dbb28f05de49e508344ba7aca136fffa4f2312347e264cbf4c8"
+PINNED_RULES_HASH = "r1:ca353656bb568cfc78e0e402ebe0565ead5e965d9234b4b1728b4739aef74c7c"

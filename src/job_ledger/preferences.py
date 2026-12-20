@@ -101,8 +101,9 @@ def parse_preferences(text: str) -> Preferences:
     for table, key in _REQUIRED:
         if key not in data.get(table, {}):
             raise ConfigError(f"the preferences need {table}.{key}")
-    if not data["search"]["employment_types"]:
-        raise ConfigError("the preferences' search.employment_types is empty")
+    for table, key in (("search", "employment_types"), ("roles", "families")):
+        if not data[table][key]:
+            raise ConfigError(f"the preferences' {table}.{key} is empty")
     search, roles, locations = data["search"], data["roles"], data["locations"]
     return Preferences(
         employment_types=tuple(search["employment_types"]),

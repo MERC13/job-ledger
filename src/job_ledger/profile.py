@@ -20,6 +20,7 @@ import binascii
 import codecs
 import hashlib
 import re
+import shlex
 import unicodedata
 from collections import Counter
 from collections.abc import Callable, Mapping
@@ -57,17 +58,38 @@ _ENTRY_TYPES: tuple[tuple[str, frozenset[str], frozenset[str], frozenset[str]], 
 
 _MARKDOWN_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 _URL = re.compile(r"(?i)\b(?:https?://|www\.)[^\s)>\]]+")
-_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
-# North American numbers with separators, and any number written with a
-# leading "+". A bare run of digits is left alone: it is more often a count.
+# Technology names shaped like an address with a path: "ASP.NET/Core".
+_NOT_A_LINK = r"(?!(?:asp|vb|ado)\.net\b|socket\.io\b)"
+# An address without "https://": a profile host, or a domain with a path. A
+# domain alone ("Scale.ai") is more often a company name and is kept, and
+# "Node.js/Express" is kept because "js" is not in the list.
+_BARE_LINK = re.compile(
+    r"(?i)(?<![\w@./-])(?:"
+    r"(?:github|gitlab|linkedin|bitbucket|twitter|x|huggingface|kaggle|medium)\.(?:com|co)"
+    r"(?:/[^\s)>\]]*)?"
+    r"|"
+    + _NOT_A_LINK
+    + r"(?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|me|app|ai|co|edu|gov|xyz|tech|page|site|info)"
+    r"/[^\s)>\]]*)"
+)
+# The last label is letters only, so a package and its version joined by
+# "@" ("react", "@", "18.2.0") is not an address.
+_EMAIL = re.compile(r"[\w.+'%-]+@(?:[\w-]+\.)+[A-Za-z]{2,}(?![\w-])")
+# North American numbers with separators, and numbers written with a leading
+# "+" and 9 to 15 digits. A bare run of digits is left alone: it is more often
+# a count.
 _PHONE = re.compile(
     r"(?<![\w+])(?:\+?1[\s.-]?)?(?:\(\d{3}\)\s?|\d{3}[\s.-])\d{3}[\s.-]?\d{4}(?!\w)"
-    r"|(?<!\w)\+\d{1,3}(?:[\s.-]?\d){7,13}(?!\w)"
+    r"|(?<!\w)\+\d{1,3}[\s.-]?(?:\(\d{1,4}\)[\s.-]?)?\d(?:[\s.-]?\d){4,13}(?!\w)"
 )
-# "(w/ Ana and Bo)" anywhere; "(with Ana and Bo)" only in an entry's name,
-# because in a sentence "(with ...)" is more often not about people.
-_WITH_SLASH = re.compile(r"\(\s*w/[^()]*\)", re.IGNORECASE)
-_WITH_WORD = re.compile(r"\(\s*with\s[^()]*\)", re.IGNORECASE)
+# "(w/ Ana and Bo)" anywhere, and "(with Ana and Bo)" in an entry's heading,
+# because in a sentence "(with ...)" is more often not about people. A note
+# can name tools ("(w/ FastAPI)"), but names are never kept: in a heading the
+# note becomes TEAM_NOTE, elsewhere it is removed, and both are counted.
+_WITH_SLASH = re.compile(r"\(\s*w/\s(?:[^()]|\([^()]*\))*\)", re.IGNORECASE)
+_WITH_WORD = re.compile(r"\(\s*with\s(?:[^()]|\([^()]*\))*\)", re.IGNORECASE)
+# The fields that name an entry, where a note about people means a team.
+_HEADING_KEYS = frozenset({"name", "position", "company", "institution", "title", "label"})
 _BOLD = re.compile(r"\*\*(.+?)\*\*")
 _ITALIC = re.compile(r"(?<![\w*])\*(?!\s)([^*]+?)(?<!\s)\*(?![\w*])")
 _EMPTY_BRACKETS = re.compile(r"\(\s*\)|\[\s*\]")
@@ -116,6 +138,9 @@ def load_resume(path: str | Path) -> dict[str, Any]:
         mark = getattr(error, "problem_mark", None)
         where = f" (line {mark.line + 1})" if mark is not None else ""
         raise ConfigError(f"the resume is not valid YAML{where}") from None
+    except ValueError:
+        # PyYAML raises this for a date that does not exist, such as 2024-13-01.
+        raise ConfigError("the resume has a date that is not a real date") from None
     if not isinstance(data, dict) or not isinstance(data.get("cv"), dict):
         raise ConfigError("the resume has no 'cv' table (RenderCV's format)")
     return data
@@ -157,15 +182,18 @@ class _Cleaner:
     def __init__(self, left_out: Counter[str]) -> None:
         self.left_out = left_out
 
-    def __call__(self, value: object, where: str, *, is_name: bool = False) -> str:
+    def __call__(self, value: object, where: str, *, is_heading: bool = False) -> str:
         text = squash(_as_text(value, where))
         text = self._drop(_MARKDOWN_LINK, text, "link", lambda m: m.group(1))
         text = self._drop(_URL, text, "link")
         text = self._drop(_EMAIL, text, "email address")
-        text = self._drop(_PHONE, text, "phone number")
-        text = self._drop(_WITH_SLASH, text, "collaborator note", lambda m: TEAM_NOTE)
-        if is_name:
-            text = self._drop(_WITH_WORD, text, "collaborator note", lambda m: TEAM_NOTE)
+        text = self._drop(_BARE_LINK, text, "link")
+        text = self._drop(_PHONE, text, "phone number", _phone_or_number)
+        if is_heading:
+            for pattern in (_WITH_SLASH, _WITH_WORD):
+                text = self._drop(pattern, text, "collaborator note", lambda m: TEAM_NOTE)
+        else:
+            text = self._drop(_WITH_SLASH, text, "collaborator note")
         text = _BOLD.sub(r"\1", text).replace("**", "")
         text = _ITALIC.sub(r"\1", text)
         return squash(_EMPTY_BRACKETS.sub("", text))
@@ -177,10 +205,26 @@ class _Cleaner:
         kind: str,
         replace: Callable[[re.Match[str]], str] = lambda m: "",
     ) -> str:
-        text, count = pattern.subn(replace, text)
+        count = 0
+
+        def counted(match: re.Match[str]) -> str:
+            nonlocal count
+            result = replace(match)
+            count += result != match.group(0)
+            return result
+
+        text = pattern.sub(counted, text)
         if count:
             self.left_out[kind] += count
         return text
+
+
+def _phone_or_number(match: re.Match[str]) -> str:
+    """Remove a phone number; keep a "+" number too short to be one ("+15000000 users")."""
+    found = match.group(0)
+    if found.startswith("+") and not 9 <= sum(ch.isdigit() for ch in found) <= 15:
+        return found
+    return ""
 
 
 def _as_text(value: object, where: str) -> str:
@@ -216,7 +260,7 @@ def _entry_lines(entry: object, where: str, clean: _Cleaner) -> list[str]:
 
     def field(key: str) -> str:
         value = entry.get(key)
-        return "" if value in (None, "") else clean(value, where, is_name=key == "name")
+        return "" if value in (None, "") else clean(value, where, is_heading=key in _HEADING_KEYS)
 
     if kind == "one_line":
         return [f"- {field('label')}: {field('details')}"]
@@ -267,11 +311,11 @@ def _dates(entry: Mapping[str, Any], where: str, clean: _Cleaner) -> str:
 def contact_details_in(text: str) -> list[str]:
     """Return the kinds of contact detail still in a text, without the details."""
     kinds = []
-    if _MARKDOWN_LINK.search(text) or _URL.search(text):
+    if _MARKDOWN_LINK.search(text) or _URL.search(text) or _BARE_LINK.search(text):
         kinds.append("a link")
     if _EMAIL.search(text):
         kinds.append("an email address")
-    if _PHONE.search(text):
+    if any(_phone_or_number(match) == "" for match in _PHONE.finditer(text)):
         kinds.append("a phone number")
     return kinds
 
@@ -295,7 +339,7 @@ def profile_fingerprint(text: str) -> str:
 
 def upload_command(path: str | Path, secret: str) -> str:
     """The Git Bash command that uploads a file as a one-line base64 secret."""
-    return f"base64 -w0 {Path(path).as_posix()} | gh secret set {secret}"
+    return f"base64 -w0 {shlex.quote(Path(path).as_posix())} | gh secret set {secret}"
 
 
 def decode_secret(value: str, *, name: str) -> str:
@@ -314,6 +358,9 @@ def decode_secret(value: str, *, name: str) -> str:
     except (binascii.Error, ValueError):
         raise ConfigError(f"{name} is not valid base64; {advice}") from None
     try:
-        return normalize_text(raw.decode("utf-8"))
+        text = normalize_text(raw.decode("utf-8"))
     except UnicodeDecodeError:
         raise ConfigError(f"{name} does not decode to UTF-8 text") from None
+    if not text:
+        raise ConfigError(f"{name} decodes to empty text")
+    return text

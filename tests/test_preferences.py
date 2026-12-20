@@ -100,6 +100,8 @@ def test_student_only_means_every_employment_type_is_a_student_role(
          "locations.areas"),
         (('employment_types = ["internship", "co-op"]', "employment_types = []"), "is empty"),
         (('families = ["Software engineering", "Data science"]', ""), "need roles.families"),
+        (('families = ["Software engineering", "Data science"]', "families = []"),
+         "roles.families is empty"),
         (("[roles]", "[other_roles]"), "does not know: other_roles"),
         (("seasons = [", "seasons = = ["), r"not valid TOML \(at line \d+, column \d+\)"),
     ],

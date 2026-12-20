@@ -21,6 +21,7 @@ from job_ledger.profile import (
     load_resume,
     normalize_text,
     profile_fingerprint,
+    upload_command,
 )
 
 PRIVATE = (
@@ -135,13 +136,67 @@ def test_the_profile_keeps_the_resume_and_leaves_out_contact_details() -> None:
     }
 
 
+def test_links_without_a_scheme_are_left_out_but_names_like_them_are_kept() -> None:
+    built = build_profile(
+        resume(Work=[{"company": "Sample Labs", "position": "Analyst", "highlights": [
+            "Code at github.com/alexexample/planner and linkedin.com/in/alex-example",
+            "Portfolio at alexexample.dev/work",
+            "Shipped with Node.js/Express, .NET, C++/C# and Scale.ai data",
+            "Moved ASP.NET/Core and Socket.io/Redis to a queue",
+        ]}])
+    )  # fmt: skip
+    assert "alexexample" not in built.text and "alex-example" not in built.text
+    assert "Node.js/Express, .NET, C++/C# and Scale.ai data" in built.text
+    assert "ASP.NET/Core and Socket.io/Redis" in built.text
+    assert built.left_out["link"] == 3
+    assert contact_details_in("see github.com/alexexample") == ["a link"]
+
+
+def test_international_phone_numbers_are_left_out_and_plus_counts_are_kept() -> None:
+    text = build_profile(
+        resume(Work=[{"company": "Sample Labs", "position": "Analyst", "highlights": [
+            "UK office +44 (0)20 7946 0958", "Berlin +49 (0) 30 1234567",
+            "Mumbai +91 (22) 1234 5678", "Grew to +15000000 users", "Saved +25 000 000 dollars",
+        ]}])
+    ).text  # fmt: skip
+    for gone in ("7946", "1234567", "1234 5678"):
+        assert gone not in text
+    assert "+15000000 users" in text and "+25 000 000 dollars" in text
+    assert contact_details_in("Grew to +15000000 users") == []
+
+
+def test_package_versions_are_not_email_addresses() -> None:
+    # Put together here so that this file does not look like it holds an address.
+    versions = "Upgraded to react" + "@" + "18.2.0 and python" + "@" + "3.13"
+    text = build_profile(
+        resume(Work=[{"company": "Sample Labs", "position": "Analyst", "highlights": [
+            versions, "Mail o'brien@example.com",
+        ]}])
+    ).text  # fmt: skip
+    assert versions in text
+    assert "brien" not in text and "example.com" not in text
+
+
 def test_with_in_a_sentence_is_kept() -> None:
     text = build_profile(
         resume(Work=[{"company": "Sample Labs", "position": "Analyst", "highlights": [
-            "Raised accuracy (with a new loss) by 3%"
-        ]}])
+            "Raised accuracy (with a new loss) by 3%", "Built an API (w/ FastAPI and PostgreSQL)",
+            "Cut build time 40% (w/o caching)",
+        ]}, {"company": "Placeholder Inc", "position": "Researcher (w/ Sam Sample (UX) and Robin)"}])
     ).text  # fmt: skip
-    assert "(with a new loss)" in text
+    assert "(with a new loss)" in text and "(w/o caching)" in text
+    # A note in a sentence is removed, not turned into a claim of a team.
+    assert "- Built an API\n" in text and "FastAPI" not in text
+    # In a heading, a note with brackets inside it is still a team.
+    assert f"Researcher {TEAM_NOTE}, Placeholder Inc" in text
+    assert "Sam Sample" not in text and "Robin" not in text
+
+
+def test_a_collaborator_note_with_brackets_inside_is_left_out() -> None:
+    text = build_profile(
+        resume(Projects=[{"name": "Planner (w/ Sam Sample (UX) and Robin Placeholder)"}])
+    ).text
+    assert f"- Planner {TEAM_NOTE}\n" in text and "Sam" not in text
 
 
 def test_counts_and_dates_are_not_taken_for_phone_numbers() -> None:
@@ -200,6 +255,12 @@ def test_load_resume_reads_plain_yaml_only(tmp_path: Path) -> None:
         load_resume(path)
     with pytest.raises(ConfigError, match="does not exist"):
         load_resume(tmp_path / "missing.yaml")
+    path.write_text(
+        "cv:\n  sections:\n    Work:\n      - name: Thing\n        date: 2024-13-01\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match="not a real date"):
+        load_resume(path)
 
 
 def test_normalized_text_and_its_fingerprint_ignore_line_endings_and_trailing_space() -> None:
@@ -221,10 +282,17 @@ def test_a_secret_decodes_from_one_line_of_base64() -> None:
         ("# Profile\n- One", "not one line of base64"),
         ("not*base64", "not valid base64"),
         (base64.b64encode(b"\xff\xfe\x00").decode("ascii"), "not decode to UTF-8"),
+        ("Cg==", "decodes to empty text"),
     ):
         with pytest.raises(ConfigError, match=message) as caught:
             decode_secret(bad, name="PROFILE_TEXT")
         assert "Profile" not in str(caught.value).replace("PROFILE_TEXT", "")
+
+
+def test_the_upload_command_quotes_a_path_with_spaces() -> None:
+    assert upload_command("my profile/profile_for_matching.md", "PROFILE_TEXT") == (
+        "base64 -w0 'my profile/profile_for_matching.md' | gh secret set PROFILE_TEXT"
+    )
 
 
 def test_contact_details_are_found_by_kind_only() -> None:

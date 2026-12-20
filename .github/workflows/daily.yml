@@ -61,6 +61,12 @@ jobs:
           fi
           umask 077
           printf '%s\n' "$COMPANIES_TOML" > "$RUNNER_TEMP/companies.toml"
+          # GitHub hides each line of a secret wherever it appears in the
+          # log, so a line of 1 to 3 characters, such as a lone comment
+          # mark, hides those characters throughout (SPEC.md, A10).
+          if grep -qE '^[[:space:]]*[^[:space:]]{1,3}[[:space:]]*$' "$RUNNER_TEMP/companies.toml"; then
+            echo "::warning::The company list has a line of 1 to 3 characters, such as a lone comment mark. GitHub hides every line of a secret throughout the log, so those characters are hidden here too. Make that line blank, then set COMPANIES_TOML again."
+          fi
       - name: Apply any migration still waiting
         # Normally "Migrate the database" has done this already. GitHub may
         # cancel a migration run that waits behind this one, so the daily run

@@ -22,9 +22,9 @@ For the repository owner, in order. The indented notes are details added during 
    - After milestone 2 is merged, in this order:
      1. On the Actions page, check that "Migrate the database" passed. Done 2026-12-19.
      2. Write `profile/companies.toml`, the real company list. Done 2026-12-19: 178 companies, from the spreadsheet plus a wider sweep of companies in your five areas, marked in two sections. 111 are on boards the tool reads; 67 are on other systems and are reported as "not covered". Its dry run read 15,088 postings. Check the list, especially the wider-sweep section, and remove what you don't want. `.venv/Scripts/python.exe -m job_ledger add-board LINK --company NAME --to profile/companies.toml` turns a link to a company's job board, or to one of its postings, into an entry. Then check it with a dry run: `.venv/Scripts/python.exe -m job_ledger discover --companies profile/companies.toml --dry-run`.
-     3. `gh secret set COMPANIES_TOML < profile/companies.toml`. Do this again whenever the list changes.
-     4. `gh workflow run daily.yml`, then open the run on the Actions page and read its summary.
-     5. `gh variable set DAILY_RUN_ENABLED --body true` switches the daily schedule on (13:17 UTC). SPEC.md section 4 lists every secret and variable.
+     3. `gh secret set COMPANIES_TOML < profile/companies.toml`. Do this again whenever the list changes. Done 2026-12-19. Leave no line that is only `#`: GitHub would hide every `#` in the run's log (SPEC.md, A10).
+     4. `gh workflow run daily.yml`, then open the run on the Actions page and read its summary. Done 2026-12-19: 111 boards read, 21,310 postings stored, and the database then used 122 MB of the Free plan's 500 MB.
+     5. `gh variable set DAILY_RUN_ENABLED --body true` switches the daily schedule on (13:17 UTC). Done 2026-12-19. SPEC.md section 4 lists every secret and variable.
    - Vercel: only once the dashboard exists (milestone 4). Give the Vercel GitHub app access to this repository only and set Root Directory to the dashboard's folder. Set the function region to Cleveland (`cle1`), the nearest to the database in Ohio. Before adding `DASHBOARD_DATABASE_URL` (type Secret), set Settings > Deployment Protection > Vercel Authentication to "All Deployments": the default, Standard Protection, leaves the production address public.
    - Before the first Vercel deploy, switch off the Hobby plan's use of your content for AI training in the account settings.
 6. Label about 100 postings so the precision and recall numbers are real.

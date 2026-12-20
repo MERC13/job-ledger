@@ -27,7 +27,9 @@ from decimal import Decimal
 from typing import Protocol
 
 from job_ledger.budget import (
+    BUDGET_VARIABLE,
     CAP_REACHED,
+    LIMIT_VARIABLES,
     MATCHING_SHARE_REACHED,
     MONTHLY_BUDGET_REACHED,
     WINDOW,
@@ -36,6 +38,7 @@ from job_ledger.budget import (
     limits_from_env,
 )
 from job_ledger.claude import (
+    API_KEY_NAME,
     ApiFailure,
     ApiFailureKind,
     ClaudeTransport,
@@ -79,7 +82,14 @@ UNAVAILABLE_LIMIT = 3
 BATCH_SIZE = 1_000
 
 # The secrets decisions need. Either one empty means no decisions this run.
-SECRET_NAMES = ("PROFILE_TEXT", "PREFERENCES_TOML")
+PROFILE_SECRET = "PROFILE_TEXT"
+PREFERENCES_SECRET = "PREFERENCES_TOML"
+SECRET_NAMES = (PROFILE_SECRET, PREFERENCES_SECRET)
+# The variable that names the model; empty means DEFAULT_MODEL.
+MODEL_VARIABLE = "CLAUDE_MODEL"
+# Every variable decisions read besides the secrets and the key. An empty
+# one, as GitHub Actions gives for an unset one, means its default.
+VARIABLE_NAMES = (MODEL_VARIABLE, *LIMIT_VARIABLES)
 
 NO_DESCRIPTION = "no_description"
 API_UNAVAILABLE = "api_unavailable"
@@ -326,24 +336,24 @@ def settings_from_env(environ: Mapping[str, str]) -> MatchSettings | None:
     Returns None when PROFILE_TEXT or PREFERENCES_TOML is empty: decisions are
     then skipped. Error messages name a variable, never its value.
     """
-    model = environ.get("CLAUDE_MODEL", "").strip() or DEFAULT_MODEL
+    model = environ.get(MODEL_VARIABLE, "").strip() or DEFAULT_MODEL
     price_for(model)
     limits = limits_from_env(environ)
     if empty_secrets(environ):
         return None
-    profile_text = decode_secret(environ["PROFILE_TEXT"], name="PROFILE_TEXT")
-    preferences_text = decode_secret(environ["PREFERENCES_TOML"], name="PREFERENCES_TOML")
+    profile_text = decode_secret(environ[PROFILE_SECRET], name=PROFILE_SECRET)
+    preferences_text = decode_secret(environ[PREFERENCES_SECRET], name=PREFERENCES_SECRET)
     try:
         preferences = parse_preferences(preferences_text)
     except ConfigError as error:
-        raise ConfigError(f"PREFERENCES_TOML: {error}") from None
+        raise ConfigError(f"{PREFERENCES_SECRET}: {error}") from None
     api_key = None
     if limits.budget > 0:
         try:
-            api_key = check_api_key(environ.get("ANTHROPIC_API_KEY"))
+            api_key = check_api_key(environ.get(API_KEY_NAME))
         except ConfigError as error:
             raise ConfigError(
-                f"{error}, and it is needed while CLAUDE_MONTHLY_BUDGET_USD is above 0"
+                f"{error}, and it is needed while {BUDGET_VARIABLE} is above 0"
             ) from None
         check_sdk_environment(environ)
     return MatchSettings(

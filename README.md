@@ -6,7 +6,7 @@ A job-search agent for one person. Its point is trust: it shows what it checked 
 
 ## Status
 
-Milestones 1 and 2 of 9 are built, and milestone 3 (matching) has started with its profile builder and free rules. The code reads public job boards on Greenhouse, Lever and Ashby, gives every posting a stable ID, and reports for each run which boards were checked and which postings were seen, new, changed, closed and reopened, and whether each company was covered. A daily run in GitHub Actions stores the results in PostgreSQL. Matching against a profile, the other receipts, prep packets, application drafts and the dashboard are later milestones (SPEC.md, section 7).
+Milestones 1 and 2 of 9 are built. Milestone 3 (matching) is built and waits for its first runs (SPEC.md, section 9): the profile builder and free rules, the Claude matcher with its spending limits, and `--decide` in the daily run. The code reads public job boards on Greenhouse, Lever and Ashby, gives every posting a stable ID, and reports for each run which boards were checked and which postings were seen, new, changed, closed and reopened, and whether each company was covered. A daily run in GitHub Actions stores the results in PostgreSQL and, once the profile and the preferences are uploaded, gives every open posting a decision: a no-match by a free rule, a match or no-match by Claude, or "not decided" with its cause. Claude is called only while the monthly budget is above 0. The other receipts, prep packets, application drafts and the dashboard are later milestones (SPEC.md, section 7).
 
 ## Set up
 
@@ -37,6 +37,8 @@ A run that stores its results needs PostgreSQL. Set `DATABASE_URL`, apply the sc
 ```
 
 The daily run happens in GitHub Actions ("Daily run"), with the private company list and the database address as repository secrets. Its schedule waits until the repository variable `DAILY_RUN_ENABLED` is `true`. Changes to the migrations are applied to the database by "Migrate the database" when they reach `main`.
+
+The daily run passes `--decide`: after the last board it decides the open postings, with the free rules first and then Claude, within a cap per run and a 31-day budget. That needs the Claude key, the profile and the preferences as repository secrets, so it runs in GitHub Actions only; the laptop holds no Claude key. While `CLAUDE_MONTHLY_BUDGET_USD` is unset or 0, nothing calls Claude. SPEC.md lists the secrets and variables (section 4) and the spending rules (section 6.5).
 
 To add a company, give `add-board` a link to its job board or to one of its postings. It prints the list entry and sends no request; `--to` appends it to a list file:
 
@@ -95,6 +97,8 @@ The resume, the preferences and the real company list live in `profile/`, which 
 | `src/job_ledger/config.py`, `models.py`, `text.py` | the company list, the shared data types, and text cleaning and fingerprints |
 | `src/job_ledger/discovery.py`, `report.py`, `cli.py`, `__main__.py` | the run, its report and the command line |
 | `src/job_ledger/links.py` | turning a job-board link into a list entry |
+| `src/job_ledger/profile.py`, `preferences.py`, `rules.py` | the profile builder, the preferences and the free rules |
+| `src/job_ledger/decide.py`, `matcher.py`, `claude.py`, `budget.py`, `pricing.py` | decisions: the queue, the prompt and the answer, the only module that calls Claude, the spending limits, and the prices with the reserve |
 | `config/companies.example.toml` | the placeholder company list |
 | `tests/` | the tests |
 | `.github/workflows/` | CI, the dry run, the daily run and migrations |

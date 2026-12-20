@@ -1,17 +1,38 @@
-"""Guards on the repository itself: nothing private is tracked, and workflows are pinned."""
+"""Guards on the repository itself: nothing private is tracked, workflows are pinned, and the
+daily run hands decisions exactly what they read."""
 
 from __future__ import annotations
 
+import base64
 import codecs
 import os
 import re
+import shlex
 import shutil
 import subprocess
+from collections.abc import Iterator
+from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pytest
+import yaml
 
+import scenario
+from job_ledger.budget import BUDGET_VARIABLE, RUN_CAP_VARIABLE, SHARE_VARIABLE
+from job_ledger.claude import API_KEY_NAME
+from job_ledger.cli import build_parser
+from job_ledger.decide import (
+    DEFAULT_MODEL,
+    MODEL_VARIABLE,
+    PREFERENCES_SECRET,
+    PROFILE_SECRET,
+    SECRET_NAMES,
+    VARIABLE_NAMES,
+    settings_from_env,
+)
 from job_ledger.http import ALLOWED_HOSTS
+from job_ledger.pricing import PRICES
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -301,3 +322,164 @@ def test_the_company_list_secret_is_written_privately_and_removed() -> None:
     assert "umask 077" in text
     assert '"$RUNNER_TEMP/companies.toml"' in text
     assert 'rm -f "$RUNNER_TEMP/companies.toml"' in text
+
+
+# What decisions read in the daily run, by the code's own names (SPEC.md 6.5).
+_DECISION_SECRETS = (*SECRET_NAMES, API_KEY_NAME)
+_DECISION_VARIABLES = VARIABLE_NAMES
+_DISCOVER = re.compile(r"\bjob_ledger\s+discover\b")
+# "secrets.NAME", "vars.NAME", or the same written as secrets['NAME']. GitHub
+# reads context and secret names in any case, so the pattern does too.
+_REFERENCE = re.compile(
+    r"""\b(secrets|vars)\s*(?:\.\s*(\w+)|\[\s*['"](\w+)['"]\s*\])""", re.IGNORECASE
+)
+_EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
+# A whole context, as in toJSON(secrets), or a name worked out by an
+# expression, as in secrets[format(...)]: either can hand over any secret.
+_ALL_SECRETS = re.compile(
+    r"""\b(?:secrets|vars)\b(?!\s*\.|\s*\[\s*['"]\w+['"]\s*\])""", re.IGNORECASE
+)
+
+
+def _load(path: Path) -> dict[Any, Any]:
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert isinstance(data, dict), path.name
+    return data
+
+
+def _runs_discover(step: dict[str, Any]) -> bool:
+    return bool(_DISCOVER.search(str(step.get("run", ""))))
+
+
+def _discover_step() -> dict[str, Any]:
+    """The daily run's one step that reads the boards and decides."""
+    data = _load(ROOT / ".github" / "workflows" / "daily.yml")
+    found = [
+        step
+        for job in data["jobs"].values()
+        for step in job.get("steps", [])
+        if _runs_discover(step)
+    ]
+    assert len(found) == 1, "the daily run should run discover in exactly one step"
+    return found[0]
+
+
+def _strings(node: Any) -> Iterator[str]:
+    """Every key and value in a part of a workflow."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield str(key)
+            yield from _strings(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _strings(item)
+    elif node is not None:
+        yield str(node)
+
+
+def _references(node: Any) -> set[str]:
+    return {
+        f"{context.lower()}.{(dotted or indexed).upper()}"
+        for text in _strings(node)
+        for context, dotted, indexed in _REFERENCE.findall(text)
+    }
+
+
+def _b64(text: str) -> str:
+    return base64.b64encode(text.encode("utf-8")).decode("ascii")
+
+
+def test_the_daily_run_decides_without_verbose_output_or_names() -> None:
+    words = shlex.split(_discover_step()["run"])
+    assert words[:3] == ["python", "-m", "job_ledger"]
+    # The program's own parser reads the command, so an abbreviation such as
+    # --verb counts as the option it stands for.
+    args, unknown = build_parser().parse_known_args(words[3:])
+    assert unknown == []
+    assert args.command == "discover"
+    assert args.decide, "the daily run does not pass --decide"
+    assert not args.dry_run
+    assert not args.show_names, "--show-names puts company names in the log"
+    assert not args.verbose, "--verbose prints error details that can name the database"
+
+
+def test_a_failed_daily_run_fails_its_job() -> None:
+    # Exit codes 1, 4 and 5 must fail the job, so GitHub sends its email (A48).
+    data = _load(ROOT / ".github" / "workflows" / "daily.yml")
+    for name, job in data["jobs"].items():
+        assert "continue-on-error" not in job, name
+        for step in job.get("steps", []):
+            assert "continue-on-error" not in step, step.get("name")
+
+
+def test_the_daily_run_hands_decisions_their_secrets_and_variables() -> None:
+    # Exactly these: anything more that reaches this step is a choice made here too.
+    expected = {"DATABASE_URL": "${{ secrets.DATABASE_URL }}"}
+    expected |= {name: f"${{{{ secrets.{name} }}}}" for name in _DECISION_SECRETS}
+    expected |= {name: f"${{{{ vars.{name} }}}}" for name in _DECISION_VARIABLES}
+    assert _discover_step().get("env") == expected
+
+
+def test_no_other_step_sees_what_decisions_read() -> None:
+    private = {f"secrets.{name}" for name in _DECISION_SECRETS}
+    private |= {f"vars.{name}" for name in _DECISION_VARIABLES}
+    for path in workflows():
+        data = _load(path)
+        # The workflow and each job without their steps: env set there reaches every step.
+        parts: list[Any] = [{key: value for key, value in data.items() if key != "jobs"}]
+        for job in data["jobs"].values():
+            assert job.get("secrets") != "inherit", f"{path.name} hands on every secret"
+            parts.append({key: value for key, value in job.items() if key != "steps"})
+            parts += [
+                step
+                for step in job.get("steps", [])
+                if not (path.name == "daily.yml" and _runs_discover(step))
+            ]
+        found = sorted(set().union(*map(_references, parts)) & private)
+        assert found == [], f"{path.name}: {found} reach more than the step that decides"
+        everything = [
+            expression
+            for text in _strings(data)
+            for expression in _EXPRESSION.findall(text)
+            if _ALL_SECRETS.search(expression)
+        ]
+        assert everything == [], f"{path.name} hands a whole context or a computed name to a step"
+
+
+def test_the_reference_pattern_finds_both_spellings() -> None:
+    step = {"env": {"A": "${{ secrets.ANTHROPIC_API_KEY }}", "B": "${{ vars['CLAUDE_MODEL'] }}"}}
+    assert _references(step) == {"secrets.ANTHROPIC_API_KEY", "vars.CLAUDE_MODEL"}
+    # Any case: GitHub finds the secret either way.
+    other = {
+        "env": {"A": "${{ Secrets.anthropic_api_key }}", "B": "${{ VARS [ 'claude_model' ] }}"}
+    }
+    assert _references(other) == {"secrets.ANTHROPIC_API_KEY", "vars.CLAUDE_MODEL"}
+    for whole in (" toJSON(secrets) ", " toJSON(vars) ", " secrets[format('{0}_TEXT', 'X')] "):
+        assert _ALL_SECRETS.search(whole), whole
+    for single in (" secrets.DATABASE_URL ", " vars['CLAUDE_MODEL'] ", " Secrets . X "):
+        assert not _ALL_SECRETS.search(single), single
+
+
+def test_the_names_handed_over_are_the_ones_the_code_reads() -> None:
+    # Every value differs from its default, so a name the code does not read fails here.
+    model = sorted(set(PRICES) - {DEFAULT_MODEL})[0]
+    environ = {
+        PROFILE_SECRET: _b64(scenario.STORY_PROFILE),
+        PREFERENCES_SECRET: _b64(scenario.STORY_PREFERENCES),
+        API_KEY_NAME: "test-key",
+        MODEL_VARIABLE: model,
+        RUN_CAP_VARIABLE: "0.50",
+        BUDGET_VARIABLE: "10",
+        SHARE_VARIABLE: "5",
+    }
+    assert set(environ) == {*_DECISION_SECRETS, *_DECISION_VARIABLES}
+    settings = settings_from_env(environ)
+    assert settings is not None
+    assert settings.model == model
+    assert settings.api_key == "test-key"
+    limits = settings.limits
+    assert (limits.run_cap, limits.budget, limits.share) == (
+        Decimal("0.50"),
+        Decimal("10"),
+        Decimal("5"),
+    )

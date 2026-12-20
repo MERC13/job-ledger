@@ -11,17 +11,17 @@ For the repository owner, in order. The indented notes are details added during 
    - Then, from the repository folder in Git Bash, build the text that matching reads and read all of it:
      1. `.venv/Scripts/python.exe -m pip install -c constraints.txt --build-constraint build-constraints.txt -e ".[dev]"` (once, for PyYAML).
      2. `.venv/Scripts/python.exe -m job_ledger build-profile` writes `profile/profile_for_matching.md` and checks `profile/preferences.toml`. It prints counts only.
-     3. Read `profile/profile_for_matching.md`. It leaves out your name, email, phone, links and the names in "(w/ ...)" notes, but not a name in an ordinary sentence. Fix `resume.yaml` and run step 2 again until the text is right.
-     4. Upload both, each as one line of base64 (SPEC.md, A10): `base64 -w0 profile/profile_for_matching.md | gh secret set PROFILE_TEXT`, then `base64 -w0 profile/preferences.toml | gh secret set PREFERENCES_TOML`. Do this again after any change to either file; each change decides every open posting again (A17).
+     3. Read `profile/profile_for_matching.md`. It leaves out your name, email, phone, links and the names in "(w/ ...)" notes, but not a name in an ordinary sentence. Fix `resume.yaml` and run step 2 again until the text is right. Done 2026-12-20: you read it and replied "profile ok".
+     4. Upload both, each as one line of base64 (SPEC.md, A10): `base64 -w0 profile/profile_for_matching.md | gh secret set PROFILE_TEXT`, then `base64 -w0 profile/preferences.toml | gh secret set PREFERENCES_TOML`. You can also type each at the Claude Code prompt with a leading `! `, as in `! base64 -w0 profile/profile_for_matching.md | gh secret set PROFILE_TEXT`: it runs in that session, and gh confirms that the secret was set without printing any of the file. Do this again after any change to either file; each change decides every open posting again (A17).
 2. Run: gh secret set ANTHROPIC_API_KEY
    - Done 2026-12-18. Nothing uses the key until milestone 3; milestones 1 and 2 make no Claude calls.
    - Decided 2026-12-19: nothing is paid out of pocket. Claude calls are paid only from your plan's $200 of monthly API credits, and this project takes at most $40 a month of them (SPEC.md, A48). Done the same day: billing checked (no payment method, no purchased credits, auto-reload off), a workspace used only for job-ledger created, and a new key from it uploaded with `gh secret set ANTHROPIC_API_KEY` (GitHub shows the secret updated at 04:57 UTC on 2026-12-20).
    - Still to do:
-     1. If not done yet, set the workspace's monthly spend limit to $40: on platform.claude.com/spending/spend-limits, under Workspace limits, pick the workspace and click Set limit.
-     2. Delete the key from 2026-12-18 in the Console; nothing uses it now.
+     1. Set the workspace's monthly spend limit to $40: on platform.claude.com/spending/spend-limits, under Workspace limits, pick the workspace and click Set limit. Done 2026-12-20.
+     2. Delete the key from 2026-12-18 in the Console; nothing uses it now. Done 2026-12-20.
      3. Optionally give your other projects' workspaces limits too, so they cannot use up the shared $200 this project relies on.
      4. Note the day your credits refresh: the paid quality check (milestone 6) must run before the last ones expire.
-     5. Once milestone 3 is merged: `gh variable set CLAUDE_MONTHLY_BUDGET_USD --body 35`. Until it is set, nothing calls Claude.
+     5. Once milestone 3 part 3 is merged and both secrets are uploaded (item 1, step 4): `gh variable set CLAUDE_MONTHLY_BUDGET_USD --body 35`. Until it is set, nothing calls Claude.
      6. When the plan ends on 2027-03-01: `gh variable set CLAUDE_MONTHLY_BUDGET_USD --body 0`. Discovery keeps running; nothing calls Claude.
 3. Build the remaining milestones, locally or with claude --cloud after /web-setup.
    - They are listed in build order in SPEC.md, section 7 (A50): matching, storage, the dashboard, prep, applying, the quality check, the miss rate, the demo. Build them as fast as possible; 2027-03-01 is the hard deadline, when Claude Code and the API credits end. Node.js 26.15.1, which the dashboard milestone needs, was installed on this laptop on 2026-12-18.
@@ -29,7 +29,8 @@ For the repository owner, in order. The indented notes are details added during 
    - Milestone 1 was merged on 2026-12-18 (pull request #1).
    - Milestone 2 was merged on 2026-12-19 (pull request #2). "Migrate the database" then applied `0001_discovery` and `0002_daily_run` to Supabase (SPEC.md, A39).
    - Follow-ups merged since: #3 raised the response size limit to 128 MiB (A45); #4 warns about company-list lines that GitHub would hide.
-   - #5 holds back unconfirmed Ashby closures (A46), stops counting boards that left the list (A47) and warns about misspelt system names. Its merge applies migration `0003_listed_boards` to Supabase: "Migrate the database" should log `applied 0003_listed_boards`.
+   - #5 holds back unconfirmed Ashby closures (A46), stops counting boards that left the list (A47) and warns about misspelt system names. Its merge applied migration `0003_listed_boards` to Supabase: "Migrate the database" logged `applied 0003_listed_boards`.
+   - Merged since: #6, record the owner's budget, filter and build-order decisions; #7, milestone 3 part 1, build the matching profile, read the preferences, add the free rules; #8, milestone 3 part 2, decide open postings with Claude inside the budget. #8's merge applied migration `0004_decisions` to Supabase: "Migrate the database" logged `applied 0004_decisions`.
    - Before merging on GitHub's website, turn on "Keep my email addresses private" and "Block command line pushes that expose my email" (profile picture > Settings > Emails), so the merge commit uses your no-reply address like the branch's commits, which were rewritten to it on 2026-12-18.
    - GitHub still serves the three commits from before that rewrite, with the old address, through this pull request's history and by their IDs. Before the code is made public, push only the cleaned branches to a new repository and publish that one, or first ask GitHub Support to remove the pull request's references to them.
 5. Deploy to Vercel and Supabase while I watch.

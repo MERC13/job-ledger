@@ -163,6 +163,7 @@ def test_private_paths_are_ignored_by_git(tracked: list[Path]) -> None:
         "config/my-list.toml",
         "discovery-report.json",
         "discovery-report.md",
+        "text-retention-report.json",
         "resume.pdf",
         "cover-letter.docx",
         "applications.csv",
@@ -411,6 +412,39 @@ def test_a_failed_daily_run_fails_its_job() -> None:
         assert "continue-on-error" not in job, name
         for step in job.get("steps", []):
             assert "continue-on-error" not in step, step.get("name")
+
+
+_PRUNE = re.compile(r"\bjob_ledger\s+prune-text\b")
+
+
+def _daily_steps() -> list[dict[str, Any]]:
+    data = _load(ROOT / ".github" / "workflows" / "daily.yml")
+    return [step for job in data["jobs"].values() for step in job.get("steps", [])]
+
+
+def test_the_daily_run_removes_old_text_after_reading_the_boards() -> None:
+    steps = _daily_steps()
+    found = [number for number, step in enumerate(steps) if _PRUNE.search(str(step.get("run")))]
+    assert len(found) == 1, "the daily run should run prune-text in exactly one step"
+    step = steps[found[0]]
+    assert found[0] > steps.index(_discover_step())
+    # Also after a failed read, but not after a cancelled run (SPEC.md A32).
+    assert step.get("if") == "${{ !cancelled() }}"
+    # Only the database: never the company list, the profile or the key.
+    assert step.get("env") == {"DATABASE_URL": "${{ secrets.DATABASE_URL }}"}
+    words = shlex.split(step["run"])
+    assert words[:3] == ["python", "-m", "job_ledger"]
+    args, unknown = build_parser().parse_known_args(words[3:])
+    assert unknown == []
+    assert args.command == "prune-text"
+    assert not args.dry_run
+    assert not args.verbose, "--verbose prints error details that can name the database"
+    assert args.max_postings == 5000
+    assert args.report_json == "text-retention-report.json"
+    assert args.summary_file == "$GITHUB_STEP_SUMMARY"
+    kept = [step for step in steps if step.get("name") == "Keep the report"]
+    assert len(kept) == 1
+    assert "text-retention-report.json" in kept[0]["with"]["path"].split()
 
 
 def test_the_daily_run_hands_decisions_their_secrets_and_variables() -> None:

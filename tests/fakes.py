@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -32,8 +33,9 @@ from job_ledger.models import (
     Posting,
     make_posting,
 )
+from job_ledger.retention import RemovedTexts, StorageSizes, TextCounts
 from job_ledger.rules import RuleName
-from job_ledger.store import BoardState
+from job_ledger.store import BoardState, RemovedTextError, RunInProgress, RunLockError
 from job_ledger.sync import StoredPosting, SyncPlan
 
 # What a fake host answers for robots.txt unless a test says otherwise:
@@ -215,6 +217,13 @@ class MemoryStore:
         self.matcher_versions: dict[str, dict[str, Any]] = {}
         self.api_calls: dict[int, dict[str, Any]] = {}
         self.decisions: list[dict[str, Any]] = []
+        # Text retention: the text_holds view, the run lock, the database's
+        # clock and the sizes it reports, and the VACUUMs run.
+        self.text_holds: set[str] = set()
+        self.run_lock_held = False
+        self.now = START
+        self.sizes = StorageSizes()
+        self.vacuums = 0
 
     def start_run(
         self, *, started_at: datetime, triggered_by: str, code_version: str, boards_listed: int
@@ -244,6 +253,7 @@ class MemoryStore:
                 "last_read_at": None,
                 "validator": None,
                 "listed": True,
+                "unlisted_at": None,
             },
         )
         row.update(token=board.token, api_host=api_host, company_name=board.company)
@@ -265,10 +275,17 @@ class MemoryStore:
             )
         ]
         last_read = sorted(reads, key=lambda record: record.fetched_at)[-1] if reads else None
+        # As in SQL: a board with an open posting whose text was removed is read in full.
+        removed = any(
+            item["board_id"] == row["board_id"]
+            and item["status"] == "open"
+            and item["text_cleared_at"] is not None
+            for item in self.postings.values()
+        )
         return BoardState(
             board_id=row["board_id"],
             first_read=row["first_read_at"] is None,
-            validator=row["validator"],
+            validator=None if removed else row["validator"],
             last_request_at=last.fetched_at if last else None,
             last_request_read=last is not None and last.outcome in READ_OUTCOMES,
             last_read_held=last_read is not None and last_read.error_kind is ErrorKind.UNCONFIRMED,
@@ -277,7 +294,11 @@ class MemoryStore:
     def load_postings(self, board_id: int) -> dict[str, StoredPosting]:
         return {
             posting_id: StoredPosting(
-                posting_id, row["content_hash"], row["meta_hash"], is_open=row["status"] == "open"
+                posting_id,
+                row["content_hash"],
+                row["meta_hash"],
+                is_open=row["status"] == "open",
+                text_cleared=row["text_cleared_at"] is not None,
             )
             for posting_id, row in self.postings.items()
             if row["board_id"] == board_id
@@ -305,6 +326,7 @@ class MemoryStore:
                     "first_seen_at": at,
                     "last_seen_at": at,
                     "closed_at": None,
+                    "text_cleared_at": None,
                 }
                 detail = {"backlog": True} if plan.first_read else {}
                 self._event(item.posting_id, run_id, "first_seen", at, detail)
@@ -321,6 +343,7 @@ class MemoryStore:
                         status="open",
                         closed_at=None,
                         last_seen_at=at,
+                        text_cleared_at=None,
                     )
                     if kind:
                         self._event(item.posting_id, run_id, kind, at, {})
@@ -338,7 +361,7 @@ class MemoryStore:
             # As in SQL: its postings are up to date again, or it has none.
             for row in self.boards.values():
                 if row["board_id"] == board_id:
-                    row["listed"] = True
+                    row.update(listed=True, unlisted_at=None)
         self.fetches.append({"run_id": run_id, "board_id": board_id, "record": record})
 
     def finish_run(
@@ -352,10 +375,11 @@ class MemoryStore:
     def mark_unlisted(self, run_id: int) -> None:
         recorded = {fetch["board_id"] for fetch in self.fetches if fetch["run_id"] == run_id}
         if len(recorded) == self.runs[run_id]["boards_listed"]:
-            # As in SQL: a run that recorded its whole list marks what left it.
+            # As in SQL: a run that recorded its whole list marks what left it,
+            # once, with the run's start.
             for row in self.boards.values():
-                if row["board_id"] not in recorded:
-                    row["listed"] = False
+                if row["board_id"] not in recorded and row["listed"]:
+                    row.update(listed=False, unlisted_at=self.runs[run_id]["started_at"])
 
     def _event(
         self, posting_id: str, run_id: int, kind: str, at: datetime, detail: dict[str, Any]
@@ -447,6 +471,9 @@ class MemoryStore:
                 priority = 3
             else:
                 priority = 2
+            if row["text_cleared_at"] is not None:
+                # As in SQL: an emptied description never reaches a decision.
+                raise RemovedTextError
             posting: Posting = row["posting"]
             recency = row["first_seen_at"]
             if backlog and posting.vendor_date is not None:
@@ -575,6 +602,84 @@ class MemoryStore:
             open_with_outcome=sum(posting_id in current for posting_id in open_ids),
             waiting=waiting,
         )
+
+    # --- text retention, with the same rules as the PostgreSQL store -------------
+
+    def database_now(self) -> datetime:
+        return self.now
+
+    def take_run_lock(self) -> None:
+        if self.run_lock_held:
+            raise RunInProgress("another run is writing to this database")
+        self.run_lock_held = True
+
+    def release_run_lock(self) -> None:
+        if not self.run_lock_held:
+            raise RunLockError("the run lock was lost while text was being removed")
+        self.run_lock_held = False
+
+    def _since(self, row: dict[str, Any]) -> datetime | None:
+        """When a posting stopped being listed, as the SQL's _SINCE; None while listed."""
+        if row["status"] == "closed":
+            return row["closed_at"]
+        board = next(item for item in self.boards.values() if item["board_id"] == row["board_id"])
+        return None if board["listed"] else board["unlisted_at"]
+
+    def _text_kept(self) -> list[tuple[datetime, str, dict[str, Any]]]:
+        """Postings no longer listed that still have their text, oldest first."""
+        kept = []
+        for posting_id, row in self.postings.items():
+            since = self._since(row)
+            if row["text_cleared_at"] is None and since is not None:
+                kept.append((since, posting_id, row))
+        return sorted(kept, key=lambda item: item[:2])
+
+    def text_counts(self, cutoff: datetime) -> TextCounts:
+        kept = self._text_kept()
+        free = [
+            (since, row) for since, posting_id, row in kept if posting_id not in self.text_holds
+        ]
+        past = [row for since, row in free if since <= cutoff]
+        within = [since for since, row in free if since > cutoff]
+        return TextCounts(
+            eligible=len(past),
+            eligible_bytes=sum(len(row["posting"].description_text.encode()) for row in past),
+            held=len(kept) - len(free),
+            within_window=len(within),
+            next_since=min(within, default=None),
+            removed_in_all=sum(
+                row["text_cleared_at"] is not None for row in self.postings.values()
+            ),
+        )
+
+    def remove_texts(self, *, cutoff: datetime, at: datetime, limit: int) -> RemovedTexts:
+        picked = [
+            row
+            for since, posting_id, row in self._text_kept()
+            if since <= cutoff and posting_id not in self.text_holds
+        ][:limit]
+        removed_bytes = 0
+        boards: set[int] = set()
+        for row in picked:
+            removed_bytes += len(row["posting"].description_text.encode())
+            row.update(
+                posting=dataclasses.replace(row["posting"], description_text=""),
+                text_cleared_at=at,
+            )
+            if row["status"] == "open":
+                boards.add(row["board_id"])
+        forgotten = 0
+        for board in self.boards.values():
+            if board["board_id"] in boards and board["validator"] is not None:
+                board["validator"] = None
+                forgotten += 1
+        return RemovedTexts(len(picked), removed_bytes, forgotten)
+
+    def vacuum_postings(self) -> None:
+        self.vacuums += 1
+
+    def storage_sizes(self) -> StorageSizes:
+        return self.sizes
 
     def _check_decision(self, row: DecisionRow, matcher_version: str) -> None:
         """The checks and references of the decisions table."""

@@ -58,8 +58,23 @@ TABLES = {
     "api_calls",
     "decisions",
 }
-VIEWS = {"run_totals", "company_coverage", "open_postings", "current_decisions", "daily_list"}
-MIGRATIONS = ["0001_discovery", "0002_daily_run", "0003_listed_boards", "0004_decisions"]
+VIEWS = {
+    "run_totals",
+    "company_coverage",
+    "open_postings",
+    "current_decisions",
+    "daily_list",
+    "text_holds",
+}
+MIGRATIONS = [
+    "0001_discovery",
+    "0002_daily_run",
+    "0003_listed_boards",
+    "0004_decisions",
+    "0005_text_retention",
+]
+# Every function the migrations make; none may be run by an API role.
+FUNCTIONS = ("reject_change()", "check_text_removal()")
 # Supabase's API roles. service_role bypasses row-level security, so only
 # missing privileges keep it out.
 API_ROLES = ("anon", "authenticated", "service_role")
@@ -177,6 +192,13 @@ def test_api_roles_get_nothing_even_with_generous_defaults(pg_conn: Any) -> None
                     role,
                     f"job_ledger.{table}",
                 ), f"{role} can reach {table}"
+            for function in FUNCTIONS:
+                assert not scalar(
+                    pg_conn,
+                    "select has_function_privilege(%s, %s, 'execute')",
+                    role,
+                    f"job_ledger.{function}",
+                ), f"{role} can run {function}"
     finally:
         pg_conn.execute(f"alter default privileges revoke all on tables from {roles}")
         pg_conn.execute(f"alter default privileges revoke usage on schemas from {roles}")

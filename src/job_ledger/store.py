@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from job_ledger.claude import Usage
     from job_ledger.decide import Candidate, DecisionRow, OpenOutcomes, SpendTotals
     from job_ledger.matcher import MatcherVersion
+    from job_ledger.retention import RemovedTexts, StorageSizes, TextCounts
 
 # An arbitrary constant: only one discovery run writes at a time.
 RUN_LOCK_KEY = 4_107_220_002
@@ -49,6 +50,20 @@ class RunLockError(Exception):
 
 class RunInProgress(RunLockError):
     """Another discovery run is writing to this database."""
+
+
+class RemovedTextError(Exception):
+    """An open posting to be decided has no text because it was removed (SPEC.md, A32).
+
+    A fault in this program: decided on an emptied description, a posting would
+    get a false no-match. The message names no posting.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "an open posting to be decided has had its description removed (SPEC.md A32); "
+            "nothing was decided from it"
+        )
 
 
 @dataclass(frozen=True)
@@ -195,11 +210,13 @@ select
 from {_UNNEST}
 """
 
+# A posting read in full again gets its text back (SPEC.md, A32).
 _UPDATE_POSTINGS = f"""
 update job_ledger.postings as p set
     {", ".join(f"{name} = {_value(name)}" for name in _NAMES if name not in ("posting_id", "external_id"))},
     status = 'open',
     closed_at = null,
+    text_cleared_at = null,
     last_seen_at = %(at)s::timestamptz,
     last_seen_run_id = %(run_id)s::bigint
 from {_UNNEST}
@@ -281,9 +298,12 @@ limit 1
 # A run that recorded every board of its list knows the list: a board it
 # did not record has left the list, and its postings are no longer read
 # (SPEC.md, A47). A run that stopped early leaves the marks as they were.
+# The run's start is when the board left: its text is kept 90 days from then
+# (A32). Marked once, so a second call in the run changes nothing.
 _UNLIST_BOARDS = """
 update job_ledger.boards b
-set listed = false
+set listed = false,
+    unlisted_at = (select r.started_at from job_ledger.runs r where r.run_id = %(run_id)s)
 where b.listed
   and b.origin = 'list'
   and (select count(*) from job_ledger.board_fetches f where f.run_id = %(run_id)s)
@@ -292,6 +312,16 @@ where b.listed
       select 1 from job_ledger.board_fetches f
       where f.run_id = %(run_id)s and f.board_id = b.board_id
   )
+"""
+
+# Whether a board has an open posting whose text was removed (A32): such a
+# board is read in full, never answered "not changed" (HTTP 304), so the
+# text comes back with the read.
+_TEXT_REMOVED_OPEN = """
+select exists (
+    select 1 from job_ledger.postings
+    where board_id = %s and status = 'open' and text_cleared_at is not null
+)
 """
 
 
@@ -380,7 +410,7 @@ order by priority, recency desc nulls last, posting_id collate "C"
 _CANDIDATE_TEXTS = """
 select
     posting_id, title, employment_type, description_text, location, locations, workplace_type,
-    content_hash
+    content_hash, text_cleared_at is not null
 from job_ledger.postings
 where posting_id = any(%s::text[])
 """
@@ -452,6 +482,80 @@ from job_ledger.open_postings p
 join job_ledger.current_decisions d on d.posting_id = p.posting_id
 where d.outcome = 'not_decided'
 group by d.not_decided_cause
+"""
+
+
+# --- Text retention (storage milestone) ---------------------------------------
+
+# When a posting stopped being listed: the moment it closed, or, open on a
+# board the company list dropped, the start of the run that dropped the board
+# (SPEC.md, A32 and A47). A closed posting on a dropped board closed first.
+_SINCE = "case when p.status = 'closed' then p.closed_at else b.unlisted_at end"
+
+# Postings no longer listed that still have their text, counted for the
+# report: those past the window, those a hold keeps, those still inside it.
+_COUNT_TEXTS = f"""
+with kept as (
+    select
+        pg_column_size(p.description_text) as bytes,
+        {_SINCE} as since,
+        exists (select 1 from job_ledger.text_holds h where h.posting_id = p.posting_id) as held
+    from job_ledger.postings p
+    join job_ledger.boards b on b.board_id = p.board_id
+    where p.text_cleared_at is null
+        and (p.status = 'closed' or (p.status = 'open' and not b.listed))
+)
+select
+    count(*) filter (where not held and since <= %(cutoff)s),
+    coalesce(sum(bytes) filter (where not held and since <= %(cutoff)s), 0),
+    count(*) filter (where held),
+    count(*) filter (where not held and since > %(cutoff)s),
+    min(since) filter (where not held and since > %(cutoff)s),
+    (select count(*) from job_ledger.postings where text_cleared_at is not null)
+from kept
+"""
+
+# One batch: the oldest postings past the window lose their description,
+# and nothing else. pg_column_size reads the stored size from the TOAST
+# pointer, without reading the text. The trigger checks every row again.
+_REMOVE_TEXTS = f"""
+with picked as (
+    select p.posting_id, p.board_id, p.status, pg_column_size(p.description_text) as bytes
+    from job_ledger.postings p
+    join job_ledger.boards b on b.board_id = p.board_id
+    where p.text_cleared_at is null
+        and (
+            (p.status = 'closed' and p.closed_at <= %(cutoff)s)
+            or (p.status = 'open' and not b.listed and b.unlisted_at <= %(cutoff)s)
+        )
+        and not exists (select 1 from job_ledger.text_holds h where h.posting_id = p.posting_id)
+    order by {_SINCE}, p.posting_id collate "C"
+    limit %(limit)s
+)
+update job_ledger.postings p
+set description_text = '', text_cleared_at = %(at)s
+from picked
+where p.posting_id = picked.posting_id
+returning picked.board_id, picked.status, picked.bytes
+"""
+
+# A board whose open postings lost their text forgets its ETag, so its next
+# read is a full one, never an HTTP 304 that would leave the text out.
+_FORGET_ETAGS = """
+update job_ledger.boards
+set etag = null, etag_items = null, etag_version = null
+where board_id = any(%s::bigint[]) and etag is not null
+"""
+
+# The database size as Supabase counts it against the Free plan's 500 MB:
+# every database, the template databases included.
+_SIZES = """
+select
+    (select sum(pg_database_size(d.datname)) from pg_database d),
+    pg_total_relation_size(c.oid),
+    coalesce(pg_total_relation_size(nullif(c.reltoastrelid, 0)), 0)
+from pg_class c
+where c.oid = 'job_ledger.postings'::regclass
 """
 
 
@@ -527,9 +631,10 @@ class PgStore:
             board_id, first_read, etag, etag_items, etag_version = row
             last = self._conn.execute(_LAST_REQUEST, (board_id,)).fetchone()
             held = self._conn.execute(_LAST_READ_HELD, (board_id,)).fetchone()
+            removed = self._conn.execute(_TEXT_REMOVED_OPEN, (board_id,)).fetchone()
         validator = (
             Validator(etag, items=etag_items, version=etag_version)
-            if etag is not None and etag_version is not None
+            if etag is not None and etag_version is not None and not (removed and removed[0])
             else None
         )
         return BoardState(
@@ -543,12 +648,15 @@ class PgStore:
 
     def load_postings(self, board_id: int) -> dict[str, StoredPosting]:
         rows = self._conn.execute(
-            "select posting_id, content_hash, meta_hash, status"
+            "select posting_id, content_hash, meta_hash, status, text_cleared_at is not null"
             " from job_ledger.postings where board_id = %s",
             (board_id,),
         )
         return {
-            row[0]: StoredPosting(row[0], row[1], row[2], is_open=row[3] == "open") for row in rows
+            row[0]: StoredPosting(
+                row[0], row[1], row[2], is_open=row[3] == "open", text_cleared=row[4]
+            )
+            for row in rows
         }
 
     def record_fetch(
@@ -589,7 +697,8 @@ class PgStore:
             if plan is not None or record.outcome is Outcome.UNSUPPORTED:
                 # Its postings are up to date again, or it has none (A47).
                 self._conn.execute(
-                    "update job_ledger.boards set listed = true where board_id = %s and not listed",
+                    "update job_ledger.boards set listed = true, unlisted_at = null"
+                    " where board_id = %s and not listed",
                     (board_id,),
                 )
 
@@ -660,9 +769,18 @@ class PgStore:
                 for found in self._conn.execute(_CANDIDATE_TEXTS, ([row[0] for row in batch],))
             }
             for posting_id, last_event_id, priority, outcome, cause, version, hash_, seen in batch:
-                title, employment_type, description, location, locations, workplace, content = (
-                    texts[posting_id]
-                )
+                (
+                    title,
+                    employment_type,
+                    description,
+                    location,
+                    locations,
+                    workplace,
+                    content,
+                    removed,
+                ) = texts[posting_id]
+                if removed:
+                    raise RemovedTextError
                 yield Candidate(
                     posting_id=posting_id,
                     text=PostingText(
@@ -785,6 +903,78 @@ class PgStore:
                 "matcher_version": matcher_version,
                 **_decision_arrays(rows),
             },
+        )
+
+    # --- text retention (storage milestone) -------------------------------------
+
+    def database_now(self) -> datetime:
+        """The database's own clock, which the removal trigger checks against."""
+        row = self._conn.execute("select now()").fetchone()
+        assert row is not None
+        return row[0]
+
+    def take_run_lock(self) -> None:
+        """Take the lock a discovery run takes, or fail at once if a run holds it."""
+        locked = self._conn.execute("select pg_try_advisory_lock(%s)", (RUN_LOCK_KEY,)).fetchone()
+        if not locked or not locked[0]:
+            raise RunInProgress("another run is writing to this database")
+
+    def release_run_lock(self) -> None:
+        released = self._conn.execute("select pg_advisory_unlock(%s)", (RUN_LOCK_KEY,)).fetchone()
+        if not released or not released[0]:
+            raise RunLockError(
+                "the run lock was lost while text was being removed; connect directly or "
+                "through a session pooler"
+            )
+
+    def text_counts(self, cutoff: datetime) -> TextCounts:
+        from job_ledger.retention import TextCounts
+
+        row = self._conn.execute(_COUNT_TEXTS, {"cutoff": cutoff}).fetchone()
+        assert row is not None
+        eligible, eligible_bytes, held, within, next_since, removed = row
+        return TextCounts(
+            eligible=int(eligible),
+            eligible_bytes=int(eligible_bytes),
+            held=int(held),
+            within_window=int(within),
+            next_since=next_since,
+            removed_in_all=int(removed),
+        )
+
+    def remove_texts(self, *, cutoff: datetime, at: datetime, limit: int) -> RemovedTexts:
+        from job_ledger.retention import RemovedTexts
+
+        with self._conn.transaction():
+            rows = self._conn.execute(
+                _REMOVE_TEXTS, {"cutoff": cutoff, "at": at, "limit": limit}
+            ).fetchall()
+            boards = sorted({board_id for board_id, status, _ in rows if status == "open"})
+            forgotten = self._conn.execute(_FORGET_ETAGS, (boards,)).rowcount if boards else 0
+        return RemovedTexts(
+            postings=len(rows),
+            bytes=sum(int(size) for _, _, size in rows),
+            boards_etag_cleared=forgotten,
+        )
+
+    def vacuum_postings(self) -> None:
+        """Make the removed text's space reusable. Plain VACUUM blocks no read or write."""
+        # VACUUM cannot run inside a transaction block; this connection is in
+        # autocommit mode. Never VACUUM FULL: it locks the table and needs room
+        # for a whole copy.
+        self._conn.execute("set statement_timeout = '10min'")
+        try:
+            self._conn.execute("vacuum (analyze) job_ledger.postings")
+        finally:
+            self._conn.execute("reset statement_timeout")
+
+    def storage_sizes(self) -> StorageSizes:
+        from job_ledger.retention import StorageSizes
+
+        row = self._conn.execute(_SIZES).fetchone()
+        assert row is not None
+        return StorageSizes(
+            database_bytes=int(row[0]), postings_bytes=int(row[1]), postings_toast_bytes=int(row[2])
         )
 
     # --- internals ---------------------------------------------------------

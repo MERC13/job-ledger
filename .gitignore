@@ -232,6 +232,7 @@ profile/
 # job-ledger: run output (the JSON report and the Markdown summary), which can
 # name boards.
 discovery-report*
+text-retention-report*
 
 # job-ledger: documents such as a resume or a spreadsheet export belong in
 # profile/, never in the repository.

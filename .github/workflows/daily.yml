@@ -3,7 +3,10 @@ name: Daily run
 # Milestones 2 and 3. Reads every board in the owner's private company list,
 # stores what it finds in the database (SPEC.md, section 7), then decides the
 # open postings: the free rules first, then Claude within the spending
-# limits (SPEC.md 6.5).
+# limits (SPEC.md 6.5). Then, even when that step failed, removes the
+# description of every posting no longer listed for 90 days (SPEC.md A32) and
+# reports the database's size, warning above 400 MB and failing above 450 MB
+# of the Free plan's 500 MB. That step gets only DATABASE_URL.
 #
 # Repository secrets: DATABASE_URL (the Supabase session pooler address),
 # COMPANIES_TOML (the company list itself), PROFILE_TEXT and PREFERENCES_TOML
@@ -111,12 +114,26 @@ jobs:
       - name: Remove the company list
         if: always()
         run: rm -f "$RUNNER_TEMP/companies.toml"
+      - name: Remove old posting text
+        # Also after a failed read, since the text past its window is no less
+        # old (SPEC.md A32). At most 5,000 descriptions a run, then a plain
+        # VACUUM. Counts and sizes only, never a posting or a company.
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: >-
+          python -m job_ledger prune-text
+          --report-json text-retention-report.json
+          --summary-file "$GITHUB_STEP_SUMMARY"
       - name: Keep the report
         # Counts and numbered boards only, without names.
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: discovery-report
-          path: discovery-report.json
+          path: |
+            discovery-report.json
+            text-retention-report.json
           if-no-files-found: warn
           retention-days: 30

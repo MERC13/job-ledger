@@ -39,6 +39,6 @@ Run these from the repository root in Git Bash. Each was run and its output chec
 - Dry run, which reads the placeholder boards and stores nothing: `.venv/Scripts/python.exe -m job_ledger discover --companies config/companies.example.toml --dry-run --show-names`
 - Turn a job-board link into a company-list entry, sending no request: `.venv/Scripts/python.exe -m job_ledger add-board LINK --company NAME`, with `--to profile/companies.toml` to append it. (Checked on 2026-12-18.)
 - Build the profile text for matching, on the laptop only: `.venv/Scripts/python.exe -m job_ledger build-profile` reads `profile/resume.yaml` and `profile/preferences.toml`, writes `profile/profile_for_matching.md` and prints counts and the two upload commands, never resume or preferences text. (Checked on 2026-12-19.)
-- Workflows that write to Supabase: `daily.yml` (the daily run, switched on by the repository variable `DAILY_RUN_ENABLED`) and `migrate.yml` (runs when migrations reach `main`).
+- Workflows that write to Supabase: `daily.yml` (the daily run, switched on by the repository variable `DAILY_RUN_ENABLED`; it passes `--decide`, which calls Claude only while the variable `CLAUDE_MONTHLY_BUDGET_USD` is above 0) and `migrate.yml` (runs when migrations reach `main`).
 
 Test data is invented. Never copy a real job-board response into the repository.

@@ -53,9 +53,10 @@ def test_the_constants() -> None:
 def test_unset_or_empty_variables_give_the_defaults(environ: dict[str, str]) -> None:
     # GitHub Actions passes an unset variable as "".
     found = limits_from_env(environ)
-    # An unset budget means no call; the default share is then lowered to it.
+    # An unset budget means no call; the default share is then lowered to it,
+    # and the report has nothing to say about a variable nobody set.
     assert found == Limits(
-        run_cap=Decimal("1.00"), budget=Decimal("0"), share=Decimal("0"), share_clamped=True
+        run_cap=Decimal("1.00"), budget=Decimal("0"), share=Decimal("0"), share_clamped=False
     )
 
 
@@ -72,7 +73,17 @@ def test_a_share_above_the_budget_is_lowered_to_it() -> None:
     assert found.share == Decimal("10")
     assert found.share_clamped is True
     # On 2027-03-01 the budget goes to 0 and the share variable stays set.
-    assert limits(budget="0", share="25").share == Decimal("0")
+    assert (limits(budget="0", share="25").share, limits(budget="0", share="25").share_clamped) == (
+        Decimal("0"),
+        True,
+    )
+
+
+def test_the_default_share_is_lowered_without_a_note() -> None:
+    # The owner set only the budget: the share is the budget, and no variable was too high.
+    found = limits_from_env({"CLAUDE_MONTHLY_BUDGET_USD": "10", "MATCH_MONTHLY_CAP_USD": " "})
+    assert (found.share, found.share_clamped) == (Decimal("10"), False)
+    assert limits_from_env({"CLAUDE_MONTHLY_BUDGET_USD": "35"}).share == Decimal("25")
 
 
 @pytest.mark.parametrize(

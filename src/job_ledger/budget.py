@@ -29,6 +29,13 @@ DEFAULT_SHARE = Decimal("25")
 # The owner's Console spend limit (A48): no setting may go above it.
 MAX_BUDGET = Decimal("40")
 
+# The variables that set the limits. The daily workflow hands each one over
+# by this name, and tests/test_repository.py checks that it does.
+RUN_CAP_VARIABLE = "MATCH_RUN_CAP_USD"
+BUDGET_VARIABLE = "CLAUDE_MONTHLY_BUDGET_USD"
+SHARE_VARIABLE = "MATCH_MONTHLY_CAP_USD"
+LIMIT_VARIABLES = (RUN_CAP_VARIABLE, BUDGET_VARIABLE, SHARE_VARIABLE)
+
 # The not-decided causes a refusal names.
 CAP_REACHED = "cap_reached"
 MONTHLY_BUDGET_REACHED = "monthly_budget_reached"
@@ -43,18 +50,21 @@ class Limits:
     budget: Decimal
     # The share actually applied: never more than the budget.
     share: Decimal
-    # True when the share asked for was above the budget and was lowered to it.
+    # True when MATCH_MONTHLY_CAP_USD was set above the budget and was lowered
+    # to it. The default share is lowered too, but nobody asked for it.
     share_clamped: bool
 
 
 def limits_from_env(environ: Mapping[str, str]) -> Limits:
     """Read the limits. An empty variable, as GitHub Actions gives for an unset one, means unset."""
-    run_cap = _dollars(environ, "MATCH_RUN_CAP_USD", DEFAULT_RUN_CAP, places=2)
-    budget = _dollars(environ, "CLAUDE_MONTHLY_BUDGET_USD", DEFAULT_BUDGET)
-    share = _dollars(environ, "MATCH_MONTHLY_CAP_USD", DEFAULT_SHARE, ceiling=None)
+    run_cap = _dollars(environ, RUN_CAP_VARIABLE, DEFAULT_RUN_CAP, places=2)
+    budget = _dollars(environ, BUDGET_VARIABLE, DEFAULT_BUDGET)
+    share = _dollars(environ, SHARE_VARIABLE, DEFAULT_SHARE, ceiling=None)
     # Lowered, not refused: on the day the budget drops to 0, the share
-    # variable is still set, and the run must go on without calls.
-    clamped = share > budget
+    # variable is still set, and the run must go on without calls. The report
+    # notes it only when the variable was set, or every run with the budget
+    # unset would say the owner asked for more than the budget.
+    clamped = bool(environ.get(SHARE_VARIABLE, "").strip()) and share > budget
     return Limits(
         run_cap=run_cap,
         budget=budget,

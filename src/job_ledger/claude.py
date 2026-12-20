@@ -34,6 +34,8 @@ import httpx2
 from job_ledger.config import ConfigError
 
 API_BASE_URL = "https://api.anthropic.com"
+# The variable the key is read from.
+API_KEY_NAME = "ANTHROPIC_API_KEY"
 # Token counts: free, so a failed one is retried by the SDK.
 DEFAULT_TIMEOUT_S = 120.0
 DEFAULT_MAX_RETRIES = 2
@@ -158,9 +160,9 @@ def check_api_key(api_key: str | None) -> str:
     """Return the key without surrounding whitespace, or refuse it without quoting it."""
     key = (api_key or "").strip()
     if not key:
-        raise ConfigError("ANTHROPIC_API_KEY is empty")
+        raise ConfigError(f"{API_KEY_NAME} is empty")
     if not all(33 <= ord(ch) < 127 for ch in key):
-        raise ConfigError("ANTHROPIC_API_KEY must be one line of printable ASCII without spaces")
+        raise ConfigError(f"{API_KEY_NAME} must be one line of printable ASCII without spaces")
     return key
 
 

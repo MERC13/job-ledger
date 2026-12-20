@@ -2,13 +2,26 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+import json
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 from job_ledger.boards import Adapter, FetchResult, Validator
+from job_ledger.claude import ModelReply, ModelRequest, Usage
+from job_ledger.decide import (
+    NOT_DECIDED_CAUSES,
+    RETRIED_LAST,
+    Candidate,
+    CurrentDecision,
+    DecisionRow,
+    OpenOutcomes,
+    SpendTotals,
+)
 from job_ledger.http import Page, RobotsFile
+from job_ledger.matcher import REASON_CATEGORIES, MatcherVersion, posting_text
 from job_ledger.models import (
     READ_OUTCOMES,
     BoardConfig,
@@ -19,6 +32,7 @@ from job_ledger.models import (
     Posting,
     make_posting,
 )
+from job_ledger.rules import RuleName
 from job_ledger.store import BoardState
 from job_ledger.sync import StoredPosting, SyncPlan
 
@@ -198,6 +212,9 @@ class MemoryStore:
         self.events: list[dict[str, Any]] = []
         self.fetches: list[dict[str, Any]] = []
         self.fail_on_record: Callable[[BoardRecord], bool] | None = None
+        self.matcher_versions: dict[str, dict[str, Any]] = {}
+        self.api_calls: dict[int, dict[str, Any]] = {}
+        self.decisions: list[dict[str, Any]] = []
 
     def start_run(
         self, *, started_at: datetime, triggered_by: str, code_version: str, boards_listed: int
@@ -330,6 +347,9 @@ class MemoryStore:
         self.runs[run_id].update(
             finished_at=finished_at, status=status, requests_sent=requests_sent
         )
+        self.mark_unlisted(run_id)
+
+    def mark_unlisted(self, run_id: int) -> None:
         recorded = {fetch["board_id"] for fetch in self.fetches if fetch["run_id"] == run_id}
         if len(recorded) == self.runs[run_id]["boards_listed"]:
             # As in SQL: a run that recorded its whole list marks what left it.
@@ -342,6 +362,8 @@ class MemoryStore:
     ) -> None:
         self.events.append(
             {
+                # As in SQL: numbered in the order they are stored.
+                "event_id": len(self.events) + 1,
                 "posting_id": posting_id,
                 "run_id": run_id,
                 "event_type": kind,
@@ -365,8 +387,325 @@ class MemoryStore:
     def open_ids(self) -> set[str]:
         return {posting_id for posting_id, row in self.postings.items() if row["status"] == "open"}
 
+    # --- decisions, with the same rules as the PostgreSQL store ------------------
+
+    def ensure_matcher_version(self, version: MatcherVersion, at: datetime) -> None:
+        self.matcher_versions.setdefault(version.id, {"version": version, "first_used_at": at})
+
+    def current_decisions(self) -> dict[str, dict[str, Any]]:
+        """Each posting's latest decision row, as the current_decisions view."""
+        latest: dict[str, dict[str, Any]] = {}
+        for row in self.decisions:
+            latest[row["posting_id"]] = row
+        return latest
+
+    def decisions_of(self, posting_id: str) -> list[dict[str, Any]]:
+        return [row for row in self.decisions if row["posting_id"] == posting_id]
+
+    def decision_candidates(self, run_id: int, matcher_version: str) -> list[Candidate]:
+        edits = ("changed", "reopened")
+        current = self.current_decisions()
+        found: list[tuple[int, float, str, Candidate]] = []
+        for posting_id in self.listed_open_ids():
+            row = self.postings[posting_id]
+            events = [event for event in self.events if event["posting_id"] == posting_id]
+            last_edit = max(
+                (event["event_id"] for event in events if event["event_type"] in edits),
+                default=None,
+            )
+            this_run = any(
+                event["run_id"] == run_id
+                and (
+                    event["event_type"] in edits
+                    or (event["event_type"] == "first_seen" and not event["detail"].get("backlog"))
+                )
+                for event in events
+            )
+            backlog = any(
+                event["event_type"] == "first_seen" and event["detail"].get("backlog")
+                for event in events
+            )
+            decision = current.get(posting_id)
+            same_content = decision is not None and (
+                last_edit is None or last_edit <= decision["seen_event_id"]
+            )
+            if (
+                decision is not None
+                and decision["matcher_version"] == matcher_version
+                and decision["outcome"] != "not_decided"
+                and same_content
+            ):
+                continue
+            if this_run:
+                priority = 1
+            elif (
+                decision is not None
+                and decision["cause"] in RETRIED_LAST
+                and decision["matcher_version"] == matcher_version
+                and same_content
+            ):
+                priority = 3
+            else:
+                priority = 2
+            posting: Posting = row["posting"]
+            recency = row["first_seen_at"]
+            if backlog and posting.vendor_date is not None:
+                recency = min(recency, posting.vendor_date)
+            candidate = Candidate(
+                posting_id=posting_id,
+                text=posting_text(posting),
+                content_hash=row["content_hash"],
+                seen_event_id=max(event["event_id"] for event in events),
+                priority=priority,
+                current=(
+                    CurrentDecision(
+                        decision["outcome"],
+                        decision["cause"],
+                        decision["matcher_version"],
+                        decision["content_hash"],
+                        decision["seen_event_id"],
+                    )
+                    if decision is not None
+                    else None
+                ),
+            )
+            found.append((priority, -recency.timestamp(), posting_id, candidate))
+        found.sort(key=lambda item: item[:3])
+        return [item[3] for item in found]
+
+    def spending(self, *, since: datetime, month_start: datetime) -> SpendTotals:
+        def counted(call: dict[str, Any]) -> Decimal:
+            return call["reserved_usd"] if call["cost_usd"] is None else call["cost_usd"]
+
+        window = [call for call in self.api_calls.values() if call["started_at"] > since]
+        return SpendTotals(
+            window_all=sum((counted(call) for call in window), Decimal(0)),
+            window_matching=sum(
+                (counted(call) for call in window if call["purpose"] == "matching"), Decimal(0)
+            ),
+            window_calls=len(window),
+            month_all=sum(
+                (
+                    counted(call)
+                    for call in self.api_calls.values()
+                    if call["started_at"] >= month_start
+                ),
+                Decimal(0),
+            ),
+        )
+
+    def start_api_call(
+        self,
+        run_id: int,
+        *,
+        purpose: str,
+        model: str,
+        started_at: datetime,
+        reserved_usd: Decimal,
+    ) -> int:
+        if reserved_usd < 0:
+            raise ValueError("a reserve cannot be negative")
+        api_call_id = len(self.api_calls) + 1
+        self.api_calls[api_call_id] = {
+            "run_id": run_id,
+            "purpose": purpose,
+            "model": model,
+            "started_at": started_at,
+            "reserved_usd": reserved_usd,
+            "finished_at": None,
+            "cost_usd": None,
+        }
+        return api_call_id
+
+    def finish_api_call(
+        self,
+        api_call_id: int,
+        *,
+        finished_at: datetime,
+        cost_usd: Decimal,
+        usage: Usage | None,
+        stop_reason: str | None,
+        refusal_category: str | None,
+        error_kind: str | None,
+        http_status: int | None,
+        request_id: str | None,
+        decision: DecisionRow | None,
+        matcher_version: str,
+        run_id: int,
+    ) -> None:
+        call = self.api_calls[api_call_id]
+        if call["finished_at"] is not None:
+            raise ValueError("an API call was finished that is not open")
+        if cost_usd < 0 or (error_kind is not None and stop_reason is not None):
+            raise ValueError("this API call breaks a check of the api_calls table")
+        if decision is not None:
+            self._check_decision(decision, matcher_version)
+        call.update(
+            finished_at=finished_at,
+            cost_usd=cost_usd,
+            usage=usage,
+            stop_reason=stop_reason,
+            refusal_category=refusal_category,
+            error_kind=error_kind,
+            http_status=http_status,
+            request_id=request_id,
+        )
+        if decision is not None:
+            self._store_decision(run_id, finished_at, matcher_version, decision)
+
+    def record_decisions(
+        self, run_id: int, decided_at: datetime, matcher_version: str, rows: Sequence[DecisionRow]
+    ) -> None:
+        # As in SQL, a batch is stored whole or not at all.
+        for row in rows:
+            self._check_decision(row, matcher_version)
+        for row in rows:
+            self._store_decision(run_id, decided_at, matcher_version, row)
+
+    def open_outcomes(self) -> OpenOutcomes:
+        current = self.current_decisions()
+        open_ids = self.listed_open_ids()
+        waiting: dict[str, int] = {}
+        for posting_id in open_ids:
+            row = current.get(posting_id)
+            if row is not None and row["outcome"] == "not_decided":
+                waiting[row["cause"]] = waiting.get(row["cause"], 0) + 1
+        return OpenOutcomes(
+            open_total=len(open_ids),
+            open_with_outcome=sum(posting_id in current for posting_id in open_ids),
+            waiting=waiting,
+        )
+
+    def _check_decision(self, row: DecisionRow, matcher_version: str) -> None:
+        """The checks and references of the decisions table."""
+        not_decided = row.outcome == "not_decided"
+        problems = [
+            row.posting_id not in self.postings,
+            matcher_version not in self.matcher_versions,
+            row.api_call_id is not None and row.api_call_id not in self.api_calls,
+            row.outcome not in ("match", "no_match", "not_decided"),
+            not_decided != (row.cause is not None),
+            not_decided != (row.decided_by is None),
+            not_decided != (row.reason is None),
+            not_decided != (row.reason_category is None),
+            (row.decided_by == "rule") != (row.rule_name is not None),
+            row.decided_by == "model" and row.api_call_id is None,
+            row.cause is not None and row.cause not in NOT_DECIDED_CAUSES,
+            row.decided_by not in (None, "rule", "model"),
+            row.rule_name is not None and row.rule_name not in {name.value for name in RuleName},
+            row.reason_category is not None and row.reason_category not in REASON_CATEGORIES,
+            row.reason is not None
+            and (len(row.reason) >= 200 or "\n" in row.reason or "\r" in row.reason),
+        ]
+        if any(problems):
+            raise ValueError("this decision breaks a check of the decisions table")
+
+    def _store_decision(
+        self, run_id: int, decided_at: datetime, matcher_version: str, row: DecisionRow
+    ) -> None:
+        self.decisions.append(
+            {
+                "decision_id": len(self.decisions) + 1,
+                "posting_id": row.posting_id,
+                "run_id": run_id,
+                "decided_at": decided_at,
+                "content_hash": row.content_hash,
+                "seen_event_id": row.seen_event_id,
+                "matcher_version": matcher_version,
+                "outcome": row.outcome,
+                "decided_by": row.decided_by,
+                "rule_name": row.rule_name,
+                "reason_category": row.reason_category,
+                "reason": row.reason,
+                "cause": row.cause,
+                "tags": list(row.tags),
+                "api_call_id": row.api_call_id,
+            }
+        )
+
 
 def not_found() -> FetchError:
     from job_ledger.models import ErrorKind
 
     return FetchError(ErrorKind.NOT_FOUND, "no board exists at this address", 404)
+
+
+# The usage of the first call in SPEC.md 6.5's worked example.
+EXAMPLE_USAGE = Usage(input_tokens=1_800, cache_write_5m=3_000, output_tokens=600)
+
+
+def model_reply(
+    outcome: str = "match",
+    reason_category: str | None = None,
+    reason: str = "The title names a summer 2027 internship in Springfield.",
+    tags: Sequence[str] = (),
+    *,
+    usage: Usage = EXAMPLE_USAGE,
+    stop_reason: str | None = "end_turn",
+    text: str | None = None,
+    request_id: str | None = "req_test",
+    refusal_category: str | None = None,
+) -> ModelReply:
+    """A reply as the API would send it. ``text`` replaces the JSON answer when given."""
+    if text is None and stop_reason != "refusal":
+        category = reason_category or ("fits" if outcome == "match" else "role_type")
+        answer = {"outcome": outcome, "reason_category": category, "reason": reason}
+        text = json.dumps({**answer, "tags": list(tags)})
+    return ModelReply(
+        stop_reason=stop_reason,
+        text=text,
+        usage=usage,
+        request_id=request_id,
+        refusal_category=refusal_category,
+    )
+
+
+class FakeClaude:
+    """Stands in for the Claude API: answers from a script and records every call.
+
+    ``replies`` are given out in order, one per ``create``; an exception in
+    the list (an ``ApiFailure``, say) is raised instead. ``counts`` is the
+    token count of every request, or a list given out in order the same way.
+    A call with nothing left to give fails the test.
+    """
+
+    def __init__(
+        self,
+        replies: Sequence[ModelReply | BaseException] = (),
+        *,
+        counts: int | Sequence[int | BaseException] = 5_000,
+    ) -> None:
+        self.replies = list(replies)
+        self.counts: int | list[int | BaseException] = (
+            counts if isinstance(counts, int) else list(counts)
+        )
+        # Every call in order: ("count_tokens" or "create", the request).
+        self.calls: list[tuple[str, ModelRequest]] = []
+
+    @property
+    def count_calls(self) -> list[ModelRequest]:
+        return [request for kind, request in self.calls if kind == "count_tokens"]
+
+    @property
+    def create_calls(self) -> list[ModelRequest]:
+        return [request for kind, request in self.calls if kind == "create"]
+
+    def count_tokens(self, request: ModelRequest) -> int:
+        self.calls.append(("count_tokens", request))
+        if isinstance(self.counts, int):
+            return self.counts
+        if not self.counts:
+            raise AssertionError("FakeClaude has no token count left to give")
+        answer = self.counts.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    def create(self, request: ModelRequest) -> ModelReply:
+        self.calls.append(("create", request))
+        if not self.replies:
+            raise AssertionError("FakeClaude has no reply left to give")
+        answer = self.replies.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer

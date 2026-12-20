@@ -6,18 +6,32 @@ against a PostgreSQL service container.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import time
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import psycopg
 import pytest
 
 import scenario
-from fakes import START, CountingClient, FakeSource, board, posting
+from fakes import (
+    START,
+    CountingClient,
+    FakeClaude,
+    FakeSource,
+    MemoryStore,
+    board,
+    model_reply,
+    posting,
+)
 from job_ledger import report
+from job_ledger import store as store_module
 from job_ledger.boards import READ_VERSION, Validator
+from job_ledger.claude import Usage
+from job_ledger.decide import DecisionRow, SpendTotals
 from job_ledger.discovery import RunReport, run_discovery
 from job_ledger.migrate import (
     Migration,
@@ -40,9 +54,12 @@ TABLES = {
     "postings",
     "posting_events",
     "companies",
+    "matcher_versions",
+    "api_calls",
+    "decisions",
 }
-VIEWS = {"run_totals", "company_coverage", "open_postings"}
-MIGRATIONS = ["0001_discovery", "0002_daily_run", "0003_listed_boards"]
+VIEWS = {"run_totals", "company_coverage", "open_postings", "current_decisions", "daily_list"}
+MIGRATIONS = ["0001_discovery", "0002_daily_run", "0003_listed_boards", "0004_decisions"]
 # Supabase's API roles. service_role bypasses row-level security, so only
 # missing privileges keep it out.
 API_ROLES = ("anon", "authenticated", "service_role")
@@ -895,3 +912,592 @@ def test_only_boards_of_the_owners_list_are_unlisted(pg_conn: Any) -> None:
     pg_conn.execute("update job_ledger.boards set origin = 'sweep' where token = 'co2'")
     run_boards(store, [first], source, day=1)
     assert listed(pg_conn) == [("co1", True), ("co2", True)]
+
+
+# --- Decisions (milestone 3) ----------------------------------------------------
+
+DECISION_COLUMNS = (
+    "posting_id, run_id, content_hash, seen_event_id, matcher_version, outcome, decided_by,"
+    " rule_name, reason_category, reason, not_decided_cause, tags, api_call_id"
+)
+MEMORY_KEYS = (
+    "posting_id",
+    "run_id",
+    "content_hash",
+    "seen_event_id",
+    "matcher_version",
+    "outcome",
+    "decided_by",
+    "rule_name",
+    "reason_category",
+    "reason",
+    "cause",
+    "tags",
+    "api_call_id",
+)
+
+
+def test_both_stores_queue_and_decide_the_story_alike(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    pg_queues = scenario.decision_story(PgStore(pg_conn))
+    memory = MemoryStore()
+    memory_queues = scenario.decision_story(memory)
+    assert [scenario.queue_of(queue) for queue in pg_queues] == scenario.EXPECTED_QUEUES
+    # Hashes, event IDs, texts and current outcomes too.
+    assert pg_queues == memory_queues
+    rows = pg_conn.execute(
+        f"select {DECISION_COLUMNS} from job_ledger.decisions order by decision_id"
+    ).fetchall()
+    assert rows == [tuple(row[key] for key in MEMORY_KEYS) for row in memory.decisions]
+    assert PgStore(pg_conn).open_outcomes() == memory.open_outcomes()
+    calls = pg_conn.execute(
+        "select run_id, purpose, reserved_usd, cost_usd, input_tokens, output_tokens,"
+        " cache_write_tokens, cache_read_tokens, stop_reason, refusal_category, error_kind"
+        " from job_ledger.api_calls order by api_call_id"
+    ).fetchall()
+    assert calls == [
+        (
+            call["run_id"],
+            call["purpose"],
+            call["reserved_usd"],
+            call["cost_usd"],
+            *(
+                (0, 0, 0, 0)
+                if call["usage"] is None
+                else (
+                    call["usage"].input_tokens,
+                    call["usage"].output_tokens,
+                    call["usage"].cache_write,
+                    call["usage"].cache_read,
+                )
+            ),
+            call["stop_reason"],
+            call["refusal_category"],
+            call["error_kind"],
+        )
+        for call in memory.api_calls.values()
+    ]
+
+
+def test_candidate_texts_and_decisions_are_read_and_written_in_batches(
+    pg_conn: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    migrate(pg_conn)
+    whole = scenario.decision_story(PgStore(pg_conn))
+    pg_conn.execute("drop schema job_ledger cascade")
+    migrate(pg_conn)
+    monkeypatch.setattr(store_module, "_TEXT_BATCH", 2)
+    assert scenario.decision_story(PgStore(pg_conn)) == whole
+    # Posting 7's second no_description wrote no row.
+    assert scalar(pg_conn, "select count(*) from job_ledger.decisions") == 9
+
+
+def test_decisions_are_written_in_batches_in_their_order(
+    pg_conn: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    migrate(pg_conn)
+    store = PgStore(pg_conn)
+    run_id, version, content_hash, event_id = _decided_store(store)
+    monkeypatch.setattr(store_module, "_DECISION_BATCH", 2)
+    causes = ["cap_reached", "no_description", "api_unavailable", "cap_reached", "output_invalid"]
+    rows = [
+        _row(content_hash=content_hash, seen_event_id=event_id, outcome="not_decided",
+             cause=cause, tags=(f"tag {n}",), **FREE)
+        for n, cause in enumerate(causes)
+    ]  # fmt: skip
+    store.record_decisions(run_id, START, version, rows)
+    stored = pg_conn.execute(
+        "select not_decided_cause, tags from job_ledger.decisions order by decision_id"
+    ).fetchall()
+    assert stored == [(cause, [f"tag {n}"]) for n, cause in enumerate(causes)]
+    assert scalar(pg_conn, "select not_decided_cause from job_ledger.current_decisions") == (
+        "output_invalid"
+    )
+
+
+@pytest.mark.parametrize("table", ["decisions", "matcher_versions"])
+def test_decisions_and_matcher_versions_cannot_be_changed_or_removed(
+    pg_conn: Any, table: str
+) -> None:
+    migrate(pg_conn)
+    scenario.decision_story(PgStore(pg_conn))
+    before = scalar(pg_conn, f"select count(*) from job_ledger.{table}")
+    assert before > 0
+    for statement in (
+        f"update job_ledger.{table} set matcher_version = 'other'",
+        f"delete from job_ledger.{table}",
+        f"truncate job_ledger.{table} cascade",
+    ):
+        with pytest.raises(psycopg.errors.RestrictViolation):
+            pg_conn.execute(statement)
+    assert scalar(pg_conn, f"select count(*) from job_ledger.{table}") == before
+
+
+def _decided_store(store: Any) -> tuple[int, str, str, int]:
+    """A store with one stored posting and a matcher version: (run_id, version, hash, event)."""
+    from job_ledger.matcher import matcher_version
+
+    settings = scenario.story_settings()
+    version = matcher_version(settings.model, settings.profile_fp, settings.preferences_fp)
+    run_discovery(
+        [scenario.DECIDED],
+        client=CountingClient(),
+        store=store,
+        now=lambda: START,
+        triggered_by="test",
+        code_version="test",
+        request_cap=22,
+        adapters={"greenhouse": FakeSource(boards={"storyco": [scenario.intern(1)]}).adapter()},
+        read_floor=timedelta(0),
+    )
+    store.ensure_matcher_version(version, START)
+    run_id = store.start_run(
+        started_at=START + timedelta(days=1),
+        triggered_by="test",
+        code_version="test",
+        boards_listed=1,
+    )
+    (candidate,) = store.decision_candidates(run_id, version.id)
+    return run_id, version.id, candidate.content_hash, candidate.seen_event_id
+
+
+def _row(**changes: Any) -> DecisionRow:
+    values: dict[str, Any] = {
+        "posting_id": scenario.STORY_ID[1],
+        "content_hash": "",
+        "seen_event_id": 0,
+        "outcome": "no_match",
+        "decided_by": "rule",
+        "rule_name": "outside_country",
+        "reason_category": "location",
+        "reason": "Every listed location is outside the wanted country.",
+    }
+    values.update(changes)
+    return DecisionRow(**values)
+
+
+FREE = {"decided_by": None, "rule_name": None, "reason_category": None, "reason": None}
+BAD_ROWS = {
+    "not decided without a cause": _row(outcome="not_decided", **FREE),
+    "decided with a cause": _row(cause="cap_reached"),
+    "an unknown cause": _row(outcome="not_decided", cause="tired", **FREE),
+    "an unknown outcome": _row(outcome="maybe"),
+    "not decided with a reason": _row(
+        outcome="not_decided", cause="cap_reached", **{**FREE, "reason": "No."}
+    ),
+    "a rule without its name": _row(rule_name=None),
+    "an unknown rule": _row(rule_name="too_far"),
+    "a model decision without its call": _row(decided_by="model", rule_name=None),
+    "an unknown reason category": _row(reason_category="mood"),
+    "a reason of two lines": _row(reason="One line.\nTwo lines."),
+    "a reason of 200 characters": _row(reason="x" * 200),
+    "an unknown posting": _row(posting_id="greenhouse:storyco:99"),
+    "an unknown call": _row(decided_by="model", rule_name=None, api_call_id=99),
+}
+
+
+@pytest.mark.parametrize("name", BAD_ROWS)
+def test_both_stores_refuse_a_decision_that_breaks_a_check(pg_conn: Any, name: str) -> None:
+    migrate(pg_conn)
+    pg = PgStore(pg_conn)
+    memory = MemoryStore()
+    for store, error in ((pg, psycopg.errors.IntegrityError), (memory, ValueError)):
+        run_id, version, content_hash, event_id = _decided_store(store)
+        good = dataclasses.replace(
+            BAD_ROWS[name], content_hash=content_hash, seen_event_id=event_id
+        )
+        with pytest.raises(error):
+            store.record_decisions(run_id, START, version, [good])
+        # The same row with the check met is stored.
+        store.record_decisions(
+            run_id, START, version, [_row(content_hash=content_hash, seen_event_id=event_id)]
+        )
+    assert scalar(pg_conn, "select count(*) from job_ledger.decisions") == 1
+    assert len(memory.decisions) == 1
+
+
+def test_an_unknown_matcher_version_is_refused(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    store = PgStore(pg_conn)
+    run_id, _, content_hash, event_id = _decided_store(store)
+    row = _row(content_hash=content_hash, seen_event_id=event_id)
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        store.record_decisions(run_id, START, "not-a-version", [row])
+
+
+def test_a_matcher_version_is_stored_once(pg_conn: Any) -> None:
+    from job_ledger.matcher import matcher_version
+
+    migrate(pg_conn)
+    store = PgStore(pg_conn)
+    settings = scenario.story_settings()
+    version = matcher_version(settings.model, settings.profile_fp, settings.preferences_fp)
+    store.ensure_matcher_version(version, START)
+    store.ensure_matcher_version(version, START + timedelta(days=3))
+    row = pg_conn.execute(
+        "select matcher_version, model, effort, profile_fingerprint, first_used_at"
+        " from job_ledger.matcher_versions"
+    ).fetchall()
+    assert row == [(version.id, version.model, version.effort, settings.profile_fp, START)]
+
+
+def test_api_call_checks(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    store = PgStore(pg_conn)
+    run_id = store.start_run(**RUN)
+    insert = (
+        "insert into job_ledger.api_calls (run_id, purpose, model, started_at, reserved_usd,"
+        " finished_at, cost_usd, stop_reason, error_kind) values (%s, %s, 'm', %s, %s, %s, %s, %s, %s)"
+    )
+    for values in (
+        ("matching", START, Decimal("-0.01"), None, None, None, None),
+        ("dreaming", START, Decimal("0.1"), None, None, None, None),
+        ("matching", START, Decimal("0.1"), START, None, None, None),
+        ("matching", START, Decimal("0.1"), None, Decimal("0.1"), None, None),
+        ("matching", START, Decimal("0.1"), START, Decimal("0.1"), "end_turn", "unavailable"),
+        ("matching", START, Decimal("0.1"), START, Decimal("0.1"), None, "angry"),
+    ):
+        with pytest.raises(psycopg.errors.CheckViolation):
+            pg_conn.execute(insert, (run_id, *values))
+    assert scalar(pg_conn, "select count(*) from job_ledger.api_calls") == 0
+
+
+def test_finishing_a_call_stores_its_decision_in_the_same_transaction(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    store = PgStore(pg_conn)
+    run_id, version, content_hash, event_id = _decided_store(store)
+    call_id = store.start_api_call(
+        run_id,
+        purpose="matching",
+        model="claude-opus-5-5",
+        started_at=START,
+        reserved_usd=Decimal("0.115"),
+    )
+    finish = {
+        "finished_at": START,
+        "cost_usd": Decimal("0.0342"),
+        "usage": Usage(input_tokens=1_800, cache_write_5m=3_000, output_tokens=600),
+        "stop_reason": "end_turn",
+        "refusal_category": None,
+        "error_kind": None,
+        "http_status": None,
+        "request_id": "req_test",
+        "matcher_version": version,
+        "run_id": run_id,
+    }
+    model_row = _row(
+        content_hash=content_hash,
+        seen_event_id=event_id,
+        outcome="match",
+        decided_by="model",
+        rule_name=None,
+        reason_category="fits",
+        reason="It fits.",
+        api_call_id=call_id,
+        tags=("preferred_location",),
+    )
+    # A decision that breaks a check leaves the call open, at its reserve.
+    with pytest.raises(psycopg.errors.CheckViolation):
+        store.finish_api_call(
+            call_id, **finish, decision=dataclasses.replace(model_row, reason="x\ny")
+        )
+    assert pg_conn.execute("select finished_at, cost_usd from job_ledger.api_calls").fetchall() == [
+        (None, None)
+    ]
+    assert scalar(pg_conn, "select count(*) from job_ledger.decisions") == 0
+    store.finish_api_call(call_id, **finish, decision=model_row)
+    assert pg_conn.execute(
+        "select cost_usd, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens,"
+        " request_id from job_ledger.api_calls"
+    ).fetchall() == [(Decimal("0.034200"), 1_800, 600, 3_000, 0, "req_test")]
+    assert pg_conn.execute(
+        "select outcome, decided_by, api_call_id, tags from job_ledger.current_decisions"
+    ).fetchall() == [("match", "model", call_id, ["preferred_location"])]
+    # A call is finished once.
+    with pytest.raises(ValueError, match="not open"):
+        store.finish_api_call(call_id, **finish, decision=None)
+
+
+def _longer_story_postings(day: int) -> list[Any]:
+    """The board on each day of ``_longer_story``."""
+    intern = scenario.intern
+    first = {
+        1: intern(1),
+        2: intern(2, vendor_date=START - timedelta(days=5)),
+        3: intern(3, vendor_date=START - timedelta(days=1)),
+        4: intern(4),
+        5: intern(5, vendor_date=START - timedelta(days=20)),
+        6: intern(6, description_text="  "),
+    }
+    if day == 0:
+        return list(first.values())
+    # Day 1: 2 closes, 3 changes, 4's link moves (a refresh, no event), and two
+    # postings first seen together sort differently in "C" and in a locale.
+    second = [
+        first[1],
+        intern(3, vendor_date=START - timedelta(days=1), description_text="Changed text."),
+        intern(4, url="https://jobs.example.com/4-moved"),
+        first[5],
+        first[6],
+        intern("Zed"),
+        intern("alpha"),
+    ]
+    if day == 1:
+        return second
+    if day == 2:
+        return [*second, first[2]]  # 2 reopens
+    # Day 3 on: posting 1 changes, read by a run that does not decide.
+    return [intern(1, description_text="Changed for summer 2027."), *second[1:], first[2]]
+
+
+def _longer_story(store: Any) -> list[tuple[list[Any], Any]]:
+    """Seven runs over a matcher-version change, closes, reopens, refreshes and ties.
+
+    Returns each deciding run's queue and the store's open outcomes after it.
+    """
+    from job_ledger.decide import run_decisions
+    from job_ledger.matcher import matcher_version
+
+    opus = scenario.story_settings()
+    sonnet = scenario.story_settings(CLAUDE_MODEL="claude-sonnet-5-5")
+    sonnet_no_budget = scenario.story_settings(
+        CLAUDE_MODEL="claude-sonnet-5-5", CLAUDE_MONTHLY_BUDGET_USD="0"
+    )
+    opus_no_budget = scenario.story_settings(CLAUDE_MONTHLY_BUDGET_USD="0")
+    days: list[tuple[list[Any], Any]] = []
+
+    def run_day(day: int, settings: Any, claude: Any, *, decide: bool = True) -> None:
+        moment = START + timedelta(days=day)
+        queue: list[Any] = []
+
+        def hook(run_id: int) -> None:
+            version = matcher_version(settings.model, settings.profile_fp, settings.preferences_fp)
+            store.ensure_matcher_version(version, moment)
+            queue.extend(store.decision_candidates(run_id, version.id))
+            run_decisions(
+                store=store,
+                run_id=run_id,
+                settings=settings,
+                transport_factory=lambda key: claude,
+                now=lambda: moment,
+            )
+
+        run_discovery(
+            [scenario.DECIDED],
+            client=CountingClient(),
+            store=store,
+            now=lambda: moment,
+            triggered_by="test",
+            code_version="test",
+            request_cap=22,
+            adapters={
+                "greenhouse": FakeSource(boards={"storyco": _longer_story_postings(day)}).adapter()
+            },
+            read_floor=timedelta(0),
+            before_finish=hook if decide else None,
+        )
+        if decide:
+            days.append((queue, store.open_outcomes()))
+
+    run_day(0, opus, FakeClaude([model_reply("match")] * 5))
+    run_day(1, opus, FakeClaude([model_reply("match")] * 3))
+    # A new matcher version, and 2 reopened: some answers fail.
+    run_day(
+        2,
+        sonnet,
+        FakeClaude(
+            [
+                model_reply("match"),
+                model_reply(stop_reason="max_tokens"),
+                model_reply("match"),
+                model_reply(stop_reason="refusal", refusal_category="general_harms"),
+                model_reply("match"),
+                model_reply("match"),
+                model_reply("no_match", "level"),
+            ]
+        ),
+    )
+    run_day(3, sonnet, FakeClaude(), decide=False)
+    # No budget: the failed answers stay last unless their posting changed.
+    run_day(4, sonnet_no_budget, FakeClaude())
+    run_day(5, sonnet_no_budget, FakeClaude())
+    # Another version: a failed answer under the old one is not last any more.
+    run_day(6, opus_no_budget, FakeClaude())
+    return days
+
+
+def _queue_view(queue: list[Any]) -> list[Any]:
+    return [
+        (
+            candidate.posting_id,
+            candidate.priority,
+            candidate.seen_event_id,
+            candidate.content_hash,
+            None if candidate.current is None else dataclasses.astuple(candidate.current),
+        )
+        for candidate in queue
+    ]
+
+
+def test_both_stores_agree_on_a_longer_story(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    memory = MemoryStore()
+    pg_days = _longer_story(PgStore(pg_conn))
+    memory_days = _longer_story(memory)
+    assert [_queue_view(queue) for queue, _ in pg_days] == [
+        _queue_view(queue) for queue, _ in memory_days
+    ]
+    assert [outcomes for _, outcomes in pg_days] == [outcomes for _, outcomes in memory_days]
+    rows = pg_conn.execute(
+        f"select {DECISION_COLUMNS} from job_ledger.decisions order by decision_id"
+    ).fetchall()
+    assert rows == [tuple(row[key] for key in MEMORY_KEYS) for row in memory.decisions]
+    # The story does what it says. Day 1: Zed before alpha, as "C" sorts them,
+    # and 2 is closed, so 7 postings are open.
+    ids = [candidate.posting_id.rsplit(":", 1)[1] for candidate in pg_days[1][0]]
+    assert ids.index("Zed") < ids.index("alpha")
+    assert pg_days[1][1].open_total == 7
+    # Day 2: 2 reopened comes first; Zed's answer is cut off and 1's refused.
+    assert (pg_days[2][0][0].posting_id, pg_days[2][0][0].priority) == (scenario.STORY_ID[2], 1)
+    # Day 5: Zed waits last, its failure kept through day 4's deferral; 1, changed
+    # by day 3's run, which did not decide, does not.
+    priorities = {c.posting_id.rsplit(":", 1)[1]: c.priority for c in pg_days[4][0]}
+    assert priorities == {"1": 2, "6": 2, "Zed": 3}
+    assert pg_days[4][1].waiting["output_cut_off"] == 1
+    # Day 6, a new version: nothing is last.
+    assert {candidate.priority for candidate in pg_days[5][0]} == {2}
+    missing = scalar(
+        pg_conn,
+        "select count(*) from job_ledger.open_postings p left join job_ledger.current_decisions d"
+        " on d.posting_id = p.posting_id where d.posting_id is null",
+    )
+    assert missing == 0
+
+
+def _seed_spending(store: Any, run_id: int) -> None:
+    def call(purpose: str, at: Any, reserve: str, cost: str | None) -> None:
+        call_id = store.start_api_call(
+            run_id,
+            purpose=purpose,
+            model="claude-opus-5-5",
+            started_at=at,
+            reserved_usd=Decimal(reserve),
+        )
+        if cost is not None:
+            store.finish_api_call(
+                call_id,
+                finished_at=at,
+                cost_usd=Decimal(cost),
+                usage=None,
+                stop_reason=None,
+                refusal_category=None,
+                error_kind="unavailable",
+                http_status=None,
+                request_id=None,
+                decision=None,
+                matcher_version="",
+                run_id=run_id,
+            )
+
+    now = START + timedelta(days=40)
+    call("matching", now - timedelta(days=31), "1.00", "1.00")  # just outside the window
+    call("matching", now - timedelta(days=30), "0.50", "2.00")  # cost over its reserve
+    call("prep", now - timedelta(days=1), "0.50", None)  # still open: counted at its reserve
+    call("matching", now - timedelta(hours=1), "0.115", "0.0342")
+    # Exactly the first of the month counts in that month.
+    call("matching", datetime(now.year, now.month, 1, tzinfo=UTC), "0.01", "0.01")
+
+
+def test_spending_counts_31_days_and_open_calls_at_their_reserve(pg_conn: Any) -> None:
+    from job_ledger.budget import WINDOW
+    from job_ledger.decide import month_start
+
+    migrate(pg_conn)
+    pg = PgStore(pg_conn)
+    memory = MemoryStore()
+    now = START + timedelta(days=40)
+    totals = []
+    for store in (pg, memory):
+        _seed_spending(store, store.start_run(**RUN))
+        totals.append(store.spending(since=now - WINDOW, month_start=month_start(now)))
+    assert totals[0] == totals[1]
+    assert totals[0] == SpendTotals(
+        window_all=Decimal("2.5442"),
+        window_matching=Decimal("2.0442"),
+        window_calls=4,
+        month_all=Decimal("0.5442"),
+    )
+
+
+def test_the_daily_list_shows_matches_and_postings_not_judged(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    store = PgStore(pg_conn)
+    scenario.decision_story(store)
+    rows = pg_conn.execute(
+        "select posting_id, list, preferred_location, not_decided_cause, reason is null,"
+        " company_name from job_ledger.daily_list order by posting_id"
+    ).fetchall()
+    # Day 2 matched 1, 2, 3 and 5 and left 7 without a description; 4 matched on day 1.
+    # Every story posting is in a preferred area, so each carries the code's tag.
+    ids = scenario.STORY_ID
+    not_judged = "passed the rules, not judged"
+    assert rows == [
+        *((ids[n], "match", True, None, False, "Story Co") for n in (1, 2, 3, 4, 5)),
+        (ids[7], not_judged, True, "no_description", True, "Story Co"),
+    ]
+
+
+def test_the_daily_list_flags_unlisted_postings_and_the_models_tags(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    postings = [
+        scenario.intern(1),
+        scenario.intern(2, is_listed=False, location="Elsewhere, CA", locations=("Elsewhere, CA",)),
+        scenario.intern(3),
+    ]
+    claude = FakeClaude(
+        [
+            model_reply("match", tags=["term_not_stated"]),
+            model_reply("match"),
+            model_reply("no_match", "level"),
+        ]
+    )
+    scenario.decide_once(PgStore(pg_conn), postings, scenario.story_settings(), claude)
+    rows = pg_conn.execute(
+        "select posting_id, preferred_location, term_not_stated, not_publicly_listed"
+        " from job_ledger.daily_list order by posting_id"
+    ).fetchall()
+    # Posting 3 is no match, so it is not listed.
+    assert rows == [
+        (scenario.STORY_ID[1], True, True, False),
+        (scenario.STORY_ID[2], False, False, True),
+    ]
+
+
+def test_a_board_that_left_the_list_leaves_the_daily_list(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    store = PgStore(pg_conn)
+    scenario.decision_story(store)
+    other = board("greenhouse", "otherco", company="Other Co", index=2)
+    run_boards(store, [other], FakeSource(boards={"otherco": []}), day=5)
+    assert scalar(pg_conn, "select count(*) from job_ledger.daily_list") == 0
+
+
+def test_marking_unlisted_boards_twice_changes_nothing_more(pg_conn: Any) -> None:
+    migrate(pg_conn)
+    store = PgStore(pg_conn)
+    first = board("greenhouse", "co1", company="First Co", index=1)
+    second = board("greenhouse", "co2", company="Second Co", index=2)
+    source = FakeSource(boards={"co1": [posting(first, "1")], "co2": [posting(second, "1")]})
+    run_boards(store, [first, second], source)
+    at = START + timedelta(days=1)
+    run_id = store.start_run(
+        started_at=at, triggered_by="test", code_version="test", boards_listed=1
+    )
+    state = store.ensure_board(first, "boards.test")
+    store.record_fetch(run_id, state.board_id, BoardRecord(first, Outcome.RECENT, at))
+    store.mark_unlisted(run_id)
+    assert listed(pg_conn) == [("co1", True), ("co2", False)]
+    store.mark_unlisted(run_id)
+    store.finish_run(run_id, finished_at=at, status="complete", requests_sent=1)
+    assert listed(pg_conn) == [("co1", True), ("co2", False)]
+    assert open_postings(pg_conn) == ["greenhouse:co1:1"]

@@ -1,0 +1,113 @@
+"""The spending limits on Claude API calls, and the check made before each one (SPEC.md 6.5, A48).
+
+Three limits hold, checked in this order before every call with the call's
+reserve, its most possible cost:
+
+1. the run cap: what this run may spend;
+2. the budget: what every purpose together may spend in the last 31 days;
+3. the share: what matching may spend in the same 31 days, never more than the budget.
+
+The 31-day totals are read once, at the start of the run, under the run
+lock; the run's own spending is added as it goes.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import timedelta
+from decimal import Decimal
+
+from job_ledger.config import ConfigError
+
+WINDOW = timedelta(days=31)
+DEFAULT_RUN_CAP = Decimal("1.00")
+# Unset means no call at all: spending must be switched on.
+DEFAULT_BUDGET = Decimal("0")
+DEFAULT_SHARE = Decimal("25")
+# The owner's Console spend limit (A48): no setting may go above it.
+MAX_BUDGET = Decimal("40")
+
+# The not-decided causes a refusal names.
+CAP_REACHED = "cap_reached"
+MONTHLY_BUDGET_REACHED = "monthly_budget_reached"
+MATCHING_SHARE_REACHED = "matching_share_reached"
+
+_DOLLARS = re.compile(r"\d+(?:\.\d+)?")
+
+
+@dataclass(frozen=True)
+class Limits:
+    run_cap: Decimal
+    budget: Decimal
+    # The share actually applied: never more than the budget.
+    share: Decimal
+    # True when the share asked for was above the budget and was lowered to it.
+    share_clamped: bool
+
+
+def limits_from_env(environ: Mapping[str, str]) -> Limits:
+    """Read the limits. An empty variable, as GitHub Actions gives for an unset one, means unset."""
+    run_cap = _dollars(environ, "MATCH_RUN_CAP_USD", DEFAULT_RUN_CAP, places=2)
+    budget = _dollars(environ, "CLAUDE_MONTHLY_BUDGET_USD", DEFAULT_BUDGET)
+    share = _dollars(environ, "MATCH_MONTHLY_CAP_USD", DEFAULT_SHARE, ceiling=None)
+    # Lowered, not refused: on the day the budget drops to 0, the share
+    # variable is still set, and the run must go on without calls.
+    clamped = share > budget
+    return Limits(
+        run_cap=run_cap,
+        budget=budget,
+        share=min(share, budget),
+        share_clamped=clamped,
+    )
+
+
+def _dollars(
+    environ: Mapping[str, str],
+    name: str,
+    default: Decimal,
+    *,
+    places: int | None = None,
+    ceiling: Decimal | None = MAX_BUDGET,
+) -> Decimal:
+    text = environ.get(name, "").strip()
+    if not text:
+        return default
+    if not _DOLLARS.fullmatch(text):
+        raise ConfigError(f"{name} must be an amount in dollars, such as 1.00")
+    if places is not None and len(text.partition(".")[2]) > places:
+        raise ConfigError(f"{name} must have at most {places} digits after the point")
+    amount = Decimal(text)
+    if ceiling is not None and amount > ceiling:
+        raise ConfigError(f"{name} must be from 0 to {ceiling}")
+    return amount
+
+
+@dataclass
+class Ledger:
+    """What may still be spent in this run, and the check made before each call."""
+
+    limits: Limits
+    # Spending of every purpose, and of matching, in the 31 days before the run.
+    window_all: Decimal
+    window_matching: Decimal
+    run_spent: Decimal = Decimal(0)
+
+    def refusal(self, reserve: Decimal) -> str | None:
+        """The limit a call with this reserve would break, or None when it may be made."""
+        if self.run_spent + reserve > self.limits.run_cap:
+            return CAP_REACHED
+        if self.window_all + self.run_spent + reserve > self.limits.budget:
+            return MONTHLY_BUDGET_REACHED
+        if self.window_matching + self.run_spent + reserve > min(
+            self.limits.share, self.limits.budget
+        ):
+            return MATCHING_SHARE_REACHED
+        return None
+
+    def add(self, cost: Decimal) -> None:
+        """Count what a call cost."""
+        if cost < 0:
+            raise ValueError("a cost cannot be negative")
+        self.run_spent += cost

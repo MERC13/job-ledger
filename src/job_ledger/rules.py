@@ -30,13 +30,15 @@ class RuleName(StrEnum):
 
 @dataclass(frozen=True)
 class PostingText:
-    """The parts of a posting the rules and the model read."""
+    """The parts of a posting the rules and the model read: the content fingerprint's inputs."""
 
     title: str
     employment_type: str | None = None
     description: str | None = None
     location: str | None = None
     locations: tuple[str, ...] = ()
+    # Read by the model only; no rule uses it.
+    workplace_type: str | None = None
 
 
 @dataclass(frozen=True)

@@ -55,7 +55,7 @@ Matching reads a profile built from the resume, without contact details. `build-
 .venv/Scripts/python.exe -m job_ledger build-profile
 ```
 
-Exit codes: 0 the run succeeded; 1 no board was read or recently read, or more than a fifth of the boards on supported systems failed or were skipped (set with `--max-unread-share`), even if the run itself is stored as complete with errors; 2 a usage or configuration error; 3 a database error; 4 an unexpected error in the program (run again with `--verbose` for details).
+Exit codes: 0 the run succeeded; 1 no board was read or recently read, or more than a fifth of the boards on supported systems failed or were skipped (set with `--max-unread-share`), even if the run itself is stored as complete with errors; 2 a usage or configuration error; 3 a database error; 4 an unexpected error in the program (run again with `--verbose` for details), including a Claude API request the API rejected as faulty; 5 with `--decide`, the Claude API refused calls (no API credit, the Console spend limit, or the key) while `CLAUDE_MONTHLY_BUDGET_USD` is above 0. When several apply, the first in this order wins: 2, 1, 4, 5.
 
 ## Check it
 

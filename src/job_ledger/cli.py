@@ -7,13 +7,17 @@ Settings come from environment variables. This program does not read ``.env``.
 Exit codes: 0 success; 1 the run finished but read no board, or too many
 boards could not be read; 2 a usage or configuration error, including an
 output file that cannot be written; 3 a database error; 4 an unexpected
-error in this program.
+error in this program, including a Claude API request the API rejected as
+faulty; 5 the Claude API refused calls (no API credit, the Console spend
+limit, or the key) while the monthly budget is above 0. When several apply,
+the first in this order wins: 2, 1, 4, 5.
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import json
 import logging
 import os
@@ -21,7 +25,7 @@ import sys
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import psycopg
 
@@ -44,10 +48,20 @@ from job_ledger.robots import product_token
 from job_ledger.rules import rule_status
 from job_ledger.store import PgStore, RunLockError, connect
 
+if TYPE_CHECKING:
+    from job_ledger.claude import ClaudeTransport
+    from job_ledger.decide import DecisionSummary, MatchSettings
+
 EXIT_OK, EXIT_RUN_FAILED, EXIT_USAGE, EXIT_DATABASE, EXIT_INTERNAL = 0, 1, 2, 3, 4
+EXIT_API_REFUSED = 5
 MAX_USER_AGENT_LENGTH = 200
 
 log = logging.getLogger(__name__)
+
+# httpx and httpcore log every request address, which would name the boards.
+# The Claude SDK's loggers (anthropic, httpx2, httpcore2) log every request's
+# options at DEBUG, the prompt with the profile included.
+QUIET_LOGGERS = ("httpx", "httpcore", "anthropic", "httpx2", "httpcore2")
 
 # Short causes for database errors whose full messages name the host, the
 # user or the database. Matched against the message in lower case.
@@ -111,6 +125,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.2,
         metavar="SHARE",
         help="exit with an error when more than this share of boards could not be read (default: 0.2)",
+    )
+    discover.add_argument(
+        "--decide",
+        action="store_true",
+        help="decide the open postings after the boards are read: the free rules, then Claude "
+        "within the spending limits (needs a database)",
     )
     discover.add_argument("--verbose", action="store_true", help="log details of unexpected errors")
 
@@ -177,9 +197,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         format="%(message)s",
         stream=sys.stderr,
     )
-    # These libraries log every request address, which would name the boards.
-    for name in ("httpx", "httpcore"):
-        logging.getLogger(name).setLevel(logging.WARNING)
+    _quiet_loggers()
     try:
         if args.command == "migrate":
             return _migrate()
@@ -218,6 +236,18 @@ def database_failure(error: psycopg.Error) -> str:
         cause = next((text for needle, text in _CONNECTION_CAUSES if needle in message), None)
     detail = type(error).__name__ + (f", SQLSTATE {sqlstate}" if sqlstate else "")
     return f"{cause} ({detail})" if cause else detail
+
+
+def _quiet_loggers() -> None:
+    for name in QUIET_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+
+def make_transport(api_key: str) -> ClaudeTransport:
+    """The Claude API client that decisions use. Tests replace it."""
+    from job_ledger.claude import AnthropicTransport
+
+    return AnthropicTransport(api_key)
 
 
 def _tolerate_unprintable(stream: Any) -> None:
@@ -363,13 +393,62 @@ def _append(path: Path, text: str) -> None:
         handle.write(text)
 
 
+def _match_settings() -> tuple[MatchSettings | None, DecisionSummary | None]:
+    """Check every setting decisions use, or say why they are skipped.
+
+    Called before any request, so a setting that cannot work stops the run
+    before a board is read.
+    """
+    from job_ledger import decide
+
+    # Importing the SDK set its loggers from ANTHROPIC_LOG.
+    _quiet_loggers()
+    settings = decide.settings_from_env(os.environ)
+    if settings is not None:
+        return settings, None
+    names = decide.empty_secrets(os.environ)
+    reason = f"{' and '.join(names)} {'is' if len(names) == 1 else 'are'} empty"
+    print(f"decisions are skipped: {reason}", file=sys.stderr)
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        print(f"::warning::Decisions are skipped: {reason}", flush=True)
+    return None, decide.DecisionSummary.skipped(reason)
+
+
+def _decision_exit(decisions: DecisionSummary | None) -> int:
+    """The exit code decisions call for, once discovery has succeeded."""
+    if decisions is None or decisions.spending is None:
+        return EXIT_OK
+    stopped = decisions.spending.stopped
+    if decisions.request_rejected:
+        print(
+            f"error: the Claude API rejected a request as faulty ({stopped}); "
+            "model calls stopped for this run",
+            file=sys.stderr,
+        )
+        return EXIT_INTERNAL
+    if decisions.api_refused:
+        print(
+            f"error: the Claude API refused calls ({stopped}); the postings left wait for a "
+            "later run",
+            file=sys.stderr,
+        )
+        return EXIT_API_REFUSED
+    return EXIT_OK
+
+
 def _discover(args: argparse.Namespace) -> int:
     if not 0 <= args.max_unread_share <= 1:
         raise ConfigError("--max-unread-share must be between 0 and 1")
+    if args.decide and args.dry_run:
+        raise ConfigError("--decide stores its decisions, so it cannot be used with --dry-run")
     boards = load_boards(args.companies)
     user_agent = _user_agent()
     _check_output(args.report_json, "--report-json")
     _check_output(args.summary_file, "--summary-file")
+    settings: MatchSettings | None = None
+    decisions: DecisionSummary | None = None
+    if args.decide:
+        settings, decisions = _match_settings()
     request_cap = request_cap_for(len(boards))
     total = len(boards)
     position = 0
@@ -380,7 +459,24 @@ def _discover(args: argparse.Namespace) -> int:
         line = report.board_line(record, position, total, show_names=args.show_names)
         print(line, file=sys.stderr, flush=True)
 
+    def decide_postings(store: PgStore, run_id: int) -> None:
+        nonlocal decisions
+        from job_ledger.decide import run_decisions
+
+        assert settings is not None
+        decisions = run_decisions(
+            store=store,
+            run_id=run_id,
+            settings=settings,
+            transport_factory=make_transport,
+            now=lambda: datetime.now(UTC),
+        )
+
     def run(store: PgStore | None) -> int:
+        hook = None
+        if store is not None and settings is not None:
+            # Called after the last board, while the run still holds its lock.
+            hook = functools.partial(decide_postings, store)
         with PoliteClient(user_agent=user_agent, limits=Limits(max_requests=request_cap)) as client:
             result = run_discovery(
                 boards,
@@ -393,17 +489,19 @@ def _discover(args: argparse.Namespace) -> int:
                 on_record=progress,
                 read_floor=READ_FLOOR,
                 robots_agent=product_token(user_agent),
+                before_finish=hook,
             )
-        sys.stdout.write(report.to_text(result, show_names=args.show_names))
+        shown = {"show_names": args.show_names, "decisions": decisions}
+        sys.stdout.write(report.to_text(result, **shown))
         written = True
         if args.report_json:
-            data = json.dumps(report.to_dict(result, show_names=args.show_names), indent=2)
+            data = json.dumps(report.to_dict(result, **shown), indent=2)
             written &= _write_output(
                 lambda: Path(args.report_json).write_text(data + "\n", encoding="utf-8"),
                 "JSON report",
             )
         if args.summary_file:
-            markdown = report.to_markdown(result, show_names=args.show_names)
+            markdown = report.to_markdown(result, **shown)
 
             def append_summary() -> None:
                 with open(args.summary_file, "a", encoding="utf-8") as handle:
@@ -412,7 +510,9 @@ def _discover(args: argparse.Namespace) -> int:
             written &= _write_output(append_summary, "summary file")
         if not written:
             return EXIT_USAGE
-        return EXIT_OK if result.succeeded(args.max_unread_share) else EXIT_RUN_FAILED
+        if not result.succeeded(args.max_unread_share):
+            return EXIT_RUN_FAILED
+        return _decision_exit(decisions)
 
     if args.dry_run:
         return run(None)

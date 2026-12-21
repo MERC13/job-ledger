@@ -1,0 +1,48 @@
+# job-ledger dashboard
+
+A view-only Next.js site that reads the job-ledger database on the server, as the role `job_ledger_dashboard`, and renders every page for each request (SPEC.md, section 2.6 and A75 to A89). Nothing on it writes: the owner marks postings with the command-line tool, and each posting's page shows the exact commands.
+
+| Page | Shows |
+| --- | --- |
+| Today (`/`) | the verdict on today's run, its gaps, the companies not covered, the matches in the order of A12, and the postings not judged |
+| Decisions (`/decisions`) | every decision, newest first, 50 a page, with a search and filters |
+| Receipts (`/receipts?run=ID`) | sections 6.1 and 6.5 for one run; what only GitHub holds reads "not computed here" |
+| Companies (`/companies?day=YYYY-MM-DD`) | one coverage state per company for one day |
+| Posting (`/postings/ID`) | the fields, the text, the decisions with their model calls, the events, the owner's statuses and commands |
+
+## Run the checks
+
+From this folder in Git Bash, with Node.js 26:
+
+```bash
+npm ci
+npm run lint
+npm run typecheck
+npm test
+```
+
+`npm test` runs the unit tests, and runs the data layer's tests only when `TEST_DATABASE_URL` names a throwaway PostgreSQL database whose name ends in `_test`: they drop and rebuild its `job_ledger` schema from `../src/job_ledger/migrations/`, fill it with invented rows, and log in as `job_ledger_dashboard` with a random password that they remove again. `REQUIRE_POSTGRES_TESTS=1` turns a missing database into a failure, as in CI.
+
+The build check makes sure that no page was rendered at build time and that the build holds no database address. Build and check with the same invented address, the one in `.github/workflows/ci.yml`:
+
+```bash
+export DASHBOARD_DATABASE_URL='postgresql://job_ledger_dashboard.canary:canary0build1password@canary-host.example.com:6543/postgres'
+npm run build
+npm run check:build
+unset DASHBOARD_DATABASE_URL
+```
+
+Never give a build or a local server the production address, and never write it into a `.env.local` here: Next.js would read it, and no deny rule in `.claude/settings.json` covers that file yet.
+
+## Layout
+
+| Path | Holds |
+| --- | --- |
+| `src/app/` | the layout and the five pages; `error.tsx` is the only code that runs in the browser |
+| `src/data/settings.ts` | the only code that reads `DASHBOARD_DATABASE_URL`, and the address rules |
+| `src/data/db.ts` | the connection pool and the read-only transaction each page's reads run in |
+| `src/data/pg-source.ts` | every query |
+| `src/rules/` | the verdict, the schedule, the formats and labels, and the page parameters |
+| `tests/unit/`, `tests/db/` | unit tests, and the data layer's tests against PostgreSQL |
+| `scripts/check-build.mjs` | the build check |
+| `vercel.json` | the functions' region, Cleveland (`cle1`) |

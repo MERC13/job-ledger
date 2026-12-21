@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import codecs
+import json
 import os
 import re
 import shlex
@@ -168,10 +169,25 @@ def test_private_paths_are_ignored_by_git(tracked: list[Path]) -> None:
         "cover-letter.docx",
         "applications.csv",
         "applications.xlsx",
+        # The dashboard's installed packages, build output, Vercel link and env files.
+        "dashboard/node_modules/next/package.json",
+        "dashboard/.next/server/app/page.js",
+        "dashboard/.vercel/project.json",
+        "dashboard/.env",
+        "dashboard/.env.local",
+        "dashboard/.env.production.local",
+        "dashboard/next-env.d.ts",
+        "dashboard/tsconfig.tsbuildinfo",
     )
     for path in private:
         assert git("check-ignore", "-q", path).returncode == 0, f"{path} is not ignored"
-    for path in (".env.example", "config/companies.example.toml"):
+    for path in (
+        ".env.example",
+        "config/companies.example.toml",
+        "dashboard/package-lock.json",
+        "dashboard/src/data/db.ts",
+        "dashboard/scripts/check-build.mjs",
+    ):
         assert git("check-ignore", "-q", path).returncode != 0, f"{path} is ignored"
     assert not [path for path in tracked if path.relative_to(ROOT).parts[0] in ("profile", ".venv")]
 
@@ -712,3 +728,96 @@ def test_the_round_trip_uses_no_secret_and_only_throwaway_local_databases() -> N
         ".github/workflows/backup-round-trip.yml",
     ):
         assert path in paths
+
+
+# --- The dashboard (milestone 4) ---------------------------------------------------------
+
+_DASHBOARD = ROOT / "dashboard"
+_DASHBOARD_STEPS = [
+    "npm ci",
+    "npm run lint",
+    "npm run typecheck",
+    "npm test",
+    "npm run build",
+    "npm run check:build",
+]
+_EXACT_VERSION = re.compile(r"\d+\.\d+\.\d+")
+
+
+def _dashboard_job() -> dict[str, Any]:
+    return _jobs("ci.yml")["dashboard"]
+
+
+def _package() -> dict[str, Any]:
+    data = json.loads((_DASHBOARD / "package.json").read_text(encoding="utf-8"))
+    assert isinstance(data, dict)
+    return data
+
+
+def test_ci_lints_tests_and_builds_the_dashboard() -> None:
+    job = _dashboard_job()
+    assert job["defaults"] == {"run": {"working-directory": "dashboard"}}
+    steps = job["steps"]
+    assert [step.get("run") for step in steps if "run" in step] == _DASHBOARD_STEPS
+    assert steps[0]["uses"].startswith("actions/checkout@")
+    assert steps[0]["with"] == {"persist-credentials": False}
+    for step in steps:
+        assert "continue-on-error" not in step, step.get("name")
+    assert "continue-on-error" not in job
+
+
+def test_the_dashboard_runs_on_the_node_that_vercel_will_use() -> None:
+    [setup] = [
+        step for step in _dashboard_job()["steps"] if "actions/setup-node@" in step.get("uses", "")
+    ]
+    engines = _package()["engines"]["node"]
+    assert re.fullmatch(r"\d+\.x", engines)
+    assert setup["with"]["node-version"] == engines.removesuffix(".x")
+    assert setup["with"]["cache-dependency-path"] == "dashboard/package-lock.json"
+
+
+def test_the_dashboard_tests_run_against_ci_postgres_and_fail_if_skipped() -> None:
+    job = _dashboard_job()
+    assert job["services"]["postgres"]["image"] == _ci_postgres_image()
+    database = job["services"]["postgres"]["env"]["POSTGRES_DB"]
+    assert database.endswith("_test")
+    assert job["env"]["TEST_DATABASE_URL"] == (
+        f"postgresql://postgres:postgres@localhost:5432/{database}"
+    )
+    assert job["env"]["REQUIRE_POSTGRES_TESTS"] == "1"
+
+
+def test_the_dashboard_job_sees_no_secret_and_builds_with_an_invented_address() -> None:
+    job = _dashboard_job()
+    assert _references(job) == set()
+    text = "\n".join(without_comments(_workflow("ci.yml")))
+    assert "secrets" not in text.lower()
+    by_run = {step.get("run"): step for step in job["steps"]}
+    build = by_run["npm run build"]["env"]["DASHBOARD_DATABASE_URL"]
+    # The check reads the address the build had, to look for it in the output.
+    assert by_run["npm run check:build"]["env"]["DASHBOARD_DATABASE_URL"] == build
+    assert re.fullmatch(
+        r"postgresql://job_ledger_dashboard\.\w+:\w{8,}@[\w-]{8,}\.example\.com:6543/postgres",
+        build,
+    )
+    for step in job["steps"]:
+        if step.get("run") not in ("npm run build", "npm run check:build"):
+            assert "DASHBOARD_DATABASE_URL" not in step.get("env", {}), step.get("name")
+    assert "DASHBOARD_DATABASE_URL" not in job["env"]
+
+
+def test_the_dashboard_pins_exact_versions_in_a_committed_lockfile() -> None:
+    package = _package()
+    wanted = {**package["dependencies"], **package["devDependencies"]}
+    assert wanted
+    for name, version in wanted.items():
+        assert _EXACT_VERSION.fullmatch(version), f"{name} {version} is not an exact version"
+    lock = json.loads((_DASHBOARD / "package-lock.json").read_text(encoding="utf-8"))
+    assert lock["lockfileVersion"] == 3
+    root = lock["packages"][""]
+    assert root["dependencies"] == package["dependencies"]
+    assert root["devDependencies"] == package["devDependencies"]
+    for name, version in wanted.items():
+        assert lock["packages"][f"node_modules/{name}"]["version"] == version, name
+    npmrc = (_DASHBOARD / ".npmrc").read_text(encoding="utf-8").splitlines()
+    assert "save-exact=true" in npmrc

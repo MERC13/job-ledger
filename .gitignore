@@ -249,6 +249,15 @@ text-retention-report*
 *.ods
 *.numbers
 
+# job-ledger: the dashboard's installed packages and build output (milestone 4).
+# They must be ignored before npm runs, or the repository checks would read them.
+node_modules/
+.next/
+.vercel/
+*.tsbuildinfo
+/dashboard/coverage/
+/dashboard/next-env.d.ts
+
 # job-ledger: env files under any name may hold secrets. The example file is
 # safe to commit. Keep these lines last, so nothing below re-ignores it.
 .env.*

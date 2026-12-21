@@ -69,6 +69,7 @@ function Coverage61({ data }: { data: ReceiptsData }) {
         totalName="boards listed"
       />
       <h3>Companies</h3>
+      <p>{count(companies)} companies in this run, by state:</p>
       <table className="figures">
         <tbody>
           {STATES.map((state) => (
@@ -79,11 +80,6 @@ function Coverage61({ data }: { data: ReceiptsData }) {
           ))}
         </tbody>
       </table>
-      <Sum
-        parts={STATES.map((state) => [label(state), states.get(state) ?? 0])}
-        total={companies}
-        totalName="companies in the run"
-      />
       <h3>Errors ({count(data.problems.length)})</h3>
       {data.problems.length > 0 ? (
         <div className="scroll">

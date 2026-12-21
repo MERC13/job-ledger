@@ -8,6 +8,7 @@ import {
   parseDecisionQuery,
   parsePage,
   parseRunId,
+  parseSearch,
 } from "../../src/rules/params";
 
 describe("parseDecisionQuery", () => {
@@ -21,6 +22,7 @@ describe("parseDecisionQuery", () => {
       category: "location",
       run: "42",
       current: "1",
+      open: "1",
       page: "3",
     });
     expect(query).toEqual({
@@ -32,10 +34,11 @@ describe("parseDecisionQuery", () => {
       category: "location",
       runId: "42",
       currentOnly: true,
+      openOnly: true,
       page: 3,
     });
     expect(decisionQueryString(query, 4)).toBe(
-      "?q=robotics&outcome=no_match&by=rule&rule=outside_country&cause=cap_reached&category=location&run=42&current=1&page=4",
+      "?q=robotics&outcome=no_match&by=rule&rule=outside_country&cause=cap_reached&category=location&run=42&current=1&open=1&page=4",
     );
   });
 
@@ -49,6 +52,7 @@ describe("parseDecisionQuery", () => {
       category: "y",
       run: "1; select",
       current: "yes",
+      open: "true",
       page: "-2",
     });
     expect(query).toEqual({
@@ -60,6 +64,7 @@ describe("parseDecisionQuery", () => {
       category: null,
       runId: null,
       currentOnly: false,
+      openOnly: false,
       page: 1,
     });
     expect(decisionQueryString(query, 1)).toBe("");
@@ -69,6 +74,18 @@ describe("parseDecisionQuery", () => {
     const query = parseDecisionQuery({ outcome: ["match", "no_match"], q: "x".repeat(300) });
     expect(query.outcome).toBe("match");
     expect(query.q).toHaveLength(200);
+  });
+});
+
+describe("parseSearch", () => {
+  it.each([
+    ["a\u0000b", "a b"],
+    ["\u0000", null],
+    ["tab\there\r\nand\u007fdelete", "tab here  and delete"],
+    ["  \u001f robotics \u0001 ", "robotics"],
+    ["caf\u00e9 \u2013 \u{1F600}", "caf\u00e9 \u2013 \u{1F600}"],
+  ])("reads %j as %j", (value, expected) => {
+    expect(parseSearch(value)).toBe(expected);
   });
 });
 

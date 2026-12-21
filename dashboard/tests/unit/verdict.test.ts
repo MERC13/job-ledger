@@ -37,7 +37,11 @@ function board(boardId: string, outcome: string, errorKind: string): BoardProble
   };
 }
 
-function company(companyId: string, coverage: CompanyCoverage["coverage"]): CompanyCoverage {
+function company(
+  companyId: string,
+  coverage: CompanyCoverage["coverage"],
+  boards: Partial<CompanyCoverage> = {},
+): CompanyCoverage {
   return {
     companyId,
     name: `Example ${companyId}`,
@@ -48,8 +52,15 @@ function company(companyId: string, coverage: CompanyCoverage["coverage"]): Comp
     boardsFailed: coverage === "not_read" ? 1 : 0,
     boardsSkipped: 0,
     boardsNotCovered: coverage === "not_covered" ? 1 : 0,
+    ...boards,
   };
 }
+
+// One board read and one that failed: partly covered, and a gap.
+const PARTLY_FAILED = company("a", "partial", { boardsListed: 2, boardsChecked: 1, boardsFailed: 1 });
+// One board read and one on a system the tool cannot read: "partial" in the
+// database's view, yet no gap (A78): it is listed under "not covered".
+const PARTLY_UNSUPPORTED = company("m", "partial", { boardsListed: 2, boardsChecked: 1, boardsNotCovered: 1 });
 
 function clean(of: Run, companies: CompanyCoverage[] = []): DayRun {
   return { run: of, failedBoards: [], skippedBoards: [], companies };
@@ -100,7 +111,7 @@ describe("a run finished today", () => {
       run: TODAY_RUN,
       failedBoards: [board("1", "error", "http_error"), board("2", "not_found", "not_found")],
       skippedBoards: [board("3", "skipped", "too_soon")],
-      companies: [company("a", "partial"), company("b", "not_read"), company("c", "not_covered")],
+      companies: [PARTLY_FAILED, company("b", "not_read"), company("c", "not_covered")],
     };
     const undecided: UndecidedCount[] = [
       { cause: "monthly_budget_reached", count: 7 },
@@ -132,11 +143,41 @@ describe("a run finished today", () => {
   it.each([
     ["a failed board", { failedBoards: [board("1", "error", "timeout")] }],
     ["a skipped board", { skippedBoards: [board("1", "skipped", "robots")] }],
-    ["a company partly covered", { companies: [company("a", "partial")] }],
+    ["a company partly covered for a failed board", { companies: [PARTLY_FAILED] }],
+    [
+      "a company partly covered for a skipped board",
+      { companies: [company("a", "partial", { boardsListed: 2, boardsChecked: 1, boardsSkipped: 1 })] },
+    ],
     ["a company not read", { companies: [company("a", "not_read")] }],
   ])("is not Complete with %s", (_name, change) => {
     const result = verdict(input({ lastComplete: { ...clean(TODAY_RUN), ...change } }));
     expect(result.kind).toBe("complete_with_gaps");
+  });
+
+  it("is Complete when a company's only unread board is on a system the tool cannot read (A78)", () => {
+    const result = verdict(
+      input({ lastComplete: clean(TODAY_RUN, [PARTLY_UNSUPPORTED, company("c", "not_covered")]) }),
+    );
+    expect(result.kind).toBe("complete");
+    expect(result.gaps).toEqual([]);
+    expect(result.notCovered.map((item) => item.companyId)).toEqual(["m", "c"]);
+  });
+
+  it("counts a company with a failed board as a gap and lists its board not covered too", () => {
+    const mixed = company("x", "partial", {
+      boardsListed: 3,
+      boardsChecked: 1,
+      boardsFailed: 1,
+      boardsNotCovered: 1,
+    });
+    const unread = company("y", "not_read", { boardsListed: 2, boardsSkipped: 1, boardsNotCovered: 1 });
+    const result = verdict(input({ lastComplete: clean(TODAY_RUN, [unread, mixed]) }));
+    expect(result.kind).toBe("complete_with_gaps");
+    expect(result.gaps).toEqual([
+      { kind: "companies_partly_covered", companies: [mixed] },
+      { kind: "companies_not_read", companies: [unread] },
+    ]);
+    expect(result.notCovered.map((item) => item.companyId)).toEqual(["y", "x"]);
   });
 
   it("is not Complete while an open posting has no decision yet", () => {
@@ -202,7 +243,7 @@ describe("no complete run today", () => {
     expect(result.notCoveredFrom?.runId).toBe("11");
   });
 
-  it("shows the day before's verdict until 19:17 UTC", () => {
+  it("shows the day before's verdict until 19:17 UTC, without the postings waiting now", () => {
     const result = verdict(
       input({
         now: at("2027-01-15T19:16:59.999Z"),
@@ -214,11 +255,27 @@ describe("no complete run today", () => {
     );
     expect(result.isToday).toBe(false);
     expect(result.day).toBe("2027-01-14");
-    expect(result.kind).toBe("complete_with_gaps");
-    expect(result.headline).toBe("Complete with gaps on 2027-01-14");
+    // Undecided postings are counted as of now: they belong to today's verdict only.
+    expect(result.kind).toBe("complete");
+    expect(result.headline).toBe("Complete on 2027-01-14");
+    expect(result.gaps).toEqual([]);
     expect(result.notes).toEqual([
       `Today's run has not finished; "No complete run today" shows from 19:17 UTC if none finishes before then.`,
     ]);
+  });
+
+  it("keeps the day before's board gaps", () => {
+    const dayBefore: DayRun = { ...clean(YESTERDAY_RUN), failedBoards: [board("1", "error", "timeout")] };
+    const result = verdict(
+      input({
+        now: BEFORE_CUTOFF,
+        lastComplete: dayBefore,
+        previousDay: dayBefore,
+        undecided: [{ cause: null, count: 2 }],
+      }),
+    );
+    expect(result.headline).toBe("Complete with gaps on 2027-01-14");
+    expect(result.gaps.map((gap) => gap.kind)).toEqual(["failed_boards"]);
   });
 
   it("says no complete run finished the day before when none did", () => {
@@ -249,5 +306,9 @@ describe("no complete run today", () => {
 describe("gapsOf", () => {
   it("leaves out causes with no posting", () => {
     expect(gapsOf(clean(TODAY_RUN), [{ cause: "cap_reached", count: 0 }])).toEqual([]);
+  });
+
+  it("leaves out a company whose unread boards are all on systems the tool cannot read", () => {
+    expect(gapsOf(clean(TODAY_RUN, [PARTLY_UNSUPPORTED, company("c", "not_covered")]), [])).toEqual([]);
   });
 });

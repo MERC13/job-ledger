@@ -152,7 +152,8 @@ order by l.first_seen_at desc, l.posting_id
 limit ${NOT_JUDGED_SHOWN}`;
 
 // The filters of the Decisions page (A83). $1 is an ILIKE pattern whose own
-// characters are escaped with \ (params.likePattern).
+// characters are escaped with \ (params.likePattern). $9, "open postings
+// only", keeps the postings daily_list reads: open, on a listed board.
 const DECISION_FILTER = `
 from job_ledger.decisions d
 join job_ledger.postings p on p.posting_id = d.posting_id
@@ -170,7 +171,9 @@ where ($1::text is null
     and ($7::bigint is null or d.run_id = $7)
     and (not $8::boolean or not exists (
         select 1 from job_ledger.decisions later
-        where later.posting_id = d.posting_id and later.decision_id > d.decision_id))`;
+        where later.posting_id = d.posting_id and later.decision_id > d.decision_id))
+    and (not $9::boolean or exists (
+        select 1 from job_ledger.open_postings o where o.posting_id = d.posting_id))`;
 
 const DECISIONS = `
 select
@@ -185,7 +188,7 @@ select
     ) as "isCurrent"
 ${DECISION_FILTER}
 order by d.decision_id desc
-limit ${PAGE_SIZE} offset $9`;
+limit ${PAGE_SIZE} offset $10`;
 
 const DECISION_COUNT = `select count(*)::int as total ${DECISION_FILTER}`;
 
@@ -415,6 +418,7 @@ export class PgSource implements DashboardSource {
       decisionQuery.category,
       decisionQuery.runId,
       decisionQuery.currentOnly,
+      decisionQuery.openOnly,
     ];
     return this.read(async (query) => {
       const [counted] = await query<{ total: number }>(DECISION_COUNT, filters);

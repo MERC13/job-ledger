@@ -35,7 +35,10 @@ export interface Verdict {
   /** The run it judges; none for "No complete run". */
   run: Run | null;
   gaps: Gap[];
-  /** Companies on systems the tool cannot read: listed under every verdict, never a gap (A78). */
+  /**
+   * Companies with a board on a system the tool cannot read, those with other
+   * boards too: listed under every verdict, never a gap (A78).
+   */
   notCovered: CompanyCoverage[];
   /** The run the not-covered list comes from. */
   notCoveredFrom: Run | null;
@@ -53,7 +56,16 @@ function finishedOn(dayRun: DayRun | null, day: string): DayRun | null {
   return utcDay(dayRun.run.finishedAt) === day ? dayRun : null;
 }
 
-/** The gaps of a run: anything that keeps it from "Complete" (A78). */
+/** A company with a board on a read system that failed or was skipped. */
+function hasUnreadBoard(company: CompanyCoverage): boolean {
+  return company.boardsFailed + company.boardsSkipped > 0;
+}
+
+/**
+ * The gaps of a run: anything that keeps it from "Complete" (A78). A company
+ * counts as partly covered or not read only for a failed or skipped board,
+ * never for a board on a system the tool cannot read.
+ */
 export function gapsOf(dayRun: DayRun, undecided: UndecidedCount[]): Gap[] {
   const gaps: Gap[] = [];
   if (dayRun.failedBoards.length > 0) {
@@ -62,11 +74,15 @@ export function gapsOf(dayRun: DayRun, undecided: UndecidedCount[]): Gap[] {
   if (dayRun.skippedBoards.length > 0) {
     gaps.push({ kind: "skipped_boards", boards: dayRun.skippedBoards });
   }
-  const partly = dayRun.companies.filter((company) => company.coverage === "partial");
+  const partly = dayRun.companies.filter(
+    (company) => company.coverage === "partial" && hasUnreadBoard(company),
+  );
   if (partly.length > 0) {
     gaps.push({ kind: "companies_partly_covered", companies: partly });
   }
-  const notRead = dayRun.companies.filter((company) => company.coverage === "not_read");
+  const notRead = dayRun.companies.filter(
+    (company) => company.coverage === "not_read" && hasUnreadBoard(company),
+  );
   if (notRead.length > 0) {
     gaps.push({ kind: "companies_not_read", companies: notRead });
   }
@@ -81,7 +97,7 @@ export function gapsOf(dayRun: DayRun, undecided: UndecidedCount[]): Gap[] {
 function notCoveredOf(dayRun: DayRun | null): CompanyCoverage[] {
   return dayRun === null
     ? []
-    : dayRun.companies.filter((company) => company.coverage === "not_covered");
+    : dayRun.companies.filter((company) => company.boardsNotCovered > 0);
 }
 
 function judged(dayRun: DayRun, undecided: UndecidedCount[], isToday: boolean): Verdict {
@@ -144,7 +160,9 @@ export function verdict(input: VerdictInput): Verdict {
     const previous = finishedOn(input.previousDay, yesterday);
     result =
       previous !== null
-        ? judged(previous, input.undecided, false)
+        ? // Open postings waiting for a decision are counted as of now, so
+          // they belong to today's verdict only, never to the day before's.
+          judged(previous, [], false)
         : noRun(yesterday, false, input.lastComplete);
     result.notes.push(
       `Today's run has not finished; "No complete run today" shows from ${cutoff

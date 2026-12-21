@@ -59,6 +59,8 @@ export default async function DecisionsPage({
       <p className="quiet">
         Every decision stored, newest first, including no-matches and earlier decisions that a later
         one replaced (A83). The search looks in titles, companies, reasons and posting IDs.
+        &quot;Open postings only&quot; keeps postings still open on a board in the list, as Today
+        counts them.
       </p>
       <form className="filters" method="get" action="/decisions">
         <label>
@@ -81,6 +83,10 @@ export default async function DecisionsPage({
         <label>
           <input type="checkbox" name="current" value="1" defaultChecked={query.currentOnly} />{" "}
           current only
+        </label>
+        <label>
+          <input type="checkbox" name="open" value="1" defaultChecked={query.openOnly} />{" "}
+          open postings only
         </label>
         <button type="submit">Show</button>
         <Link href="/decisions">Clear</Link>

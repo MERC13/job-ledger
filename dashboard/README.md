@@ -23,7 +23,7 @@ npm test
 
 `npm test` runs the unit tests, and runs the data layer's tests only when `TEST_DATABASE_URL` names a throwaway PostgreSQL database whose name ends in `_test`: they drop and rebuild its `job_ledger` schema from `../src/job_ledger/migrations/`, fill it with invented rows, and log in as `job_ledger_dashboard` with a random password that they remove again. `REQUIRE_POSTGRES_TESTS=1` turns a missing database into a failure, as in CI.
 
-The build check makes sure that no page was rendered at build time and that the build holds no database address. Build and check with the same invented address, the one in `.github/workflows/ci.yml`:
+The build check makes sure that nothing but Next.js's own `/_global-error`, which renders none of this app's layout, was rendered at build time, and that the build holds no database address. Build and check with the same invented address, the one in `.github/workflows/ci.yml`:
 
 ```bash
 export DASHBOARD_DATABASE_URL='postgresql://job_ledger_dashboard.canary:canary0build1password@canary-host.example.com:6543/postgres'

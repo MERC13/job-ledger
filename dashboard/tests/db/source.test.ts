@@ -1,13 +1,17 @@
 // The data layer against a real PostgreSQL, logged in as job_ledger_dashboard
 // (SPEC.md, A72, A75 and A82 to A85). Skipped without TEST_DATABASE_URL,
 // unless REQUIRE_POSTGRES_TESTS=1, as CI sets it.
+import { connect, createServer, type AddressInfo, type Socket } from "node:net";
+
 import { Client } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { closePool, DatabaseError, withSnapshot, WrongRoleError } from "../../src/data/db";
-import { PAGE_SIZE, PgSource } from "../../src/data/pg-source";
+import { NOT_JUDGED_SHOWN, PAGE_SIZE, PgSource } from "../../src/data/pg-source";
 import { settingsFrom, type ConnectionSettings } from "../../src/data/settings";
 import type { DecisionQuery } from "../../src/data/types";
+import { parseDecisionQuery } from "../../src/rules/params";
+import { utcDay } from "../../src/rules/schedule";
 import { verdict } from "../../src/rules/verdict";
 import {
   adminUrl,
@@ -32,8 +36,35 @@ const QUERY: DecisionQuery = {
   category: null,
   runId: null,
   currentOnly: false,
+  openOnly: false,
   page: 1,
 };
+
+/** A TCP proxy to the database whose connections can be reset (RST) at will. */
+async function resettableProxy(host: string, port: number) {
+  const sockets: Socket[] = [];
+  const server = createServer((inbound) => {
+    const outbound = connect(port, host);
+    sockets.push(inbound, outbound);
+    for (const socket of [inbound, outbound]) {
+      socket.on("error", () => undefined);
+    }
+    inbound.pipe(outbound);
+    outbound.pipe(inbound);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return {
+    port: (server.address() as AddressInfo).port,
+    reset(): void {
+      for (const socket of sockets) {
+        socket.resetAndDestroy();
+      }
+    },
+    close(): Promise<void> {
+      return new Promise((resolve) => server.close(() => resolve()));
+    },
+  };
+}
 
 describe("the migration files", () => {
   it("are read with migrate.py's bootstrap", () => {
@@ -133,6 +164,84 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
     expect((failure as Error).message).toBe("database error (SQLSTATE 3D000)");
   });
 
+  it("closes a connection whose read failed, so the next read on it works", async () => {
+    const settings = settingsFrom(dashboardUrl);
+    if (settings.state !== "ready") {
+      throw new Error("unreachable");
+    }
+    const key = `${dashboardUrl}#after-failure`;
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const failure = await withSnapshot(key, settings.connection, (query) => query("select 1/0")).catch(
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(DatabaseError);
+      expect((failure as DatabaseError).code).toBe("22012");
+      // Returned to the pool, the connection would still be in the failed
+      // transaction, and this read would fail with 25P02.
+      const after = await withSnapshot(key, settings.connection, (query) => query("select 1 as one"));
+      expect(after).toEqual([{ one: 1 }]);
+      expect(spy.mock.calls).toEqual([["dashboard: database error (SQLSTATE 22012)"]]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("fails a read whose connection is reset, with one line logged and no unhandled error", async () => {
+    const settings = settingsFrom(dashboardUrl);
+    if (settings.state !== "ready") {
+      throw new Error("unreachable");
+    }
+    const proxy = await resettableProxy(settings.connection.host, settings.connection.port);
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const failure = await withSnapshot(
+        `${dashboardUrl}#reset`,
+        { ...settings.connection, host: "127.0.0.1", port: proxy.port },
+        (query) => {
+          const sleeping = query("select pg_sleep(5)");
+          setTimeout(() => proxy.reset(), 300);
+          return sleeping;
+        },
+      ).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(DatabaseError);
+      expect((failure as Error).message).toBe("database connection failed (ECONNRESET)");
+      // The client's own "error" events come with the failure; an unhandled
+      // one would fail this run (Vitest reports unhandled errors).
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(spy.mock.calls).toEqual([["dashboard: database connection failed (ECONNRESET)"]]);
+    } finally {
+      spy.mockRestore();
+      await proxy.close();
+    }
+  });
+
+  it("logs one line when the server closes an idle pooled connection, then reads again", async () => {
+    const settings = settingsFrom(dashboardUrl);
+    if (settings.state !== "ready") {
+      throw new Error("unreachable");
+    }
+    const key = `${dashboardUrl}#idle`;
+    const [held] = await withSnapshot(key, settings.connection, (query) =>
+      query<{ pid: number }>("select pg_backend_pid() as pid"),
+    );
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      // The connection waits idle in the pool; the pool's own "error"
+      // listener must take the event, or it would end the process.
+      await admin.query("select pg_terminate_backend($1)", [held?.pid]);
+      await vi.waitFor(() => expect(spy).toHaveBeenCalled(), { timeout: 5_000, interval: 20 });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(spy.mock.calls).toEqual([["dashboard: database error (SQLSTATE 57P01)"]]);
+      const again = await withSnapshot(key, settings.connection, (query) =>
+        query<{ pid: number }>("select pg_backend_pid() as pid"),
+      );
+      expect(again[0]?.pid).not.toBe(held?.pid);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("reads freshness", async () => {
     const freshness = await source.freshness();
     expect(freshness.lastCompleteFinishedAt?.toISOString()).toBe("2027-01-15T13:50:00.000Z");
@@ -208,7 +317,7 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
 
   it("pages through every decision, newest first", async () => {
     const first = await source.decisions(QUERY);
-    expect(first.total).toBe(FILLERS + 12);
+    expect(first.total).toBe(FILLERS + 13);
     expect(first.rows).toHaveLength(PAGE_SIZE);
     expect(first.rows[0]).toMatchObject({
       postingId: P.testEngineer,
@@ -219,13 +328,13 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
       isCurrent: true,
     });
     const second = await source.decisions({ ...QUERY, page: 2 });
-    expect(second.rows).toHaveLength(FILLERS + 12 - PAGE_SIZE);
+    expect(second.rows).toHaveLength(FILLERS + 13 - PAGE_SIZE);
     const ids = [...first.rows, ...second.rows].map((row) => Number(row.decisionId));
     expect(ids).toEqual([...ids].sort((a, b) => b - a));
-    expect(new Set(ids).size).toBe(FILLERS + 12);
+    expect(new Set(ids).size).toBe(FILLERS + 13);
     const beyond = await source.decisions({ ...QUERY, page: 3 });
     expect(beyond.rows).toEqual([]);
-    expect(beyond.total).toBe(FILLERS + 12);
+    expect(beyond.total).toBe(FILLERS + 13);
   });
 
   it("marks earlier decisions and can show only current ones", async () => {
@@ -237,7 +346,25 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
     const current = await source.decisions({ ...QUERY, q: "examplealpha:1010", currentOnly: true });
     expect(current.rows.map((row) => row.outcome)).toEqual(["no_match"]);
     const all = await source.decisions({ ...QUERY, currentOnly: true });
-    expect(all.total).toBe(FILLERS + 11);
+    expect(all.total).toBe(FILLERS + 12);
+  });
+
+  it("can show only decisions of open postings, as Today counts them", async () => {
+    const today = await source.today(NOW);
+    const notJudged = today.notJudgedCounts.reduce((sum, item) => sum + item.count, 0);
+    expect(notJudged).toBe(2);
+    // The link "see them all" on Today: its total is Today's count.
+    const link = parseDecisionQuery({ outcome: "not_decided", current: "1", open: "1" });
+    expect((await source.decisions(link)).total).toBe(notJudged);
+    // Without the filter, the closed posting's decision is counted too.
+    const all = await source.decisions({ ...link, openOnly: false });
+    expect(all.rows.map((row) => row.postingId)).toEqual([P.testEngineer, P.epsilon, P.closedWaiting]);
+    // Matches: the closed posting and the one on a board no longer listed are left out.
+    const matches = await source.decisions({ ...QUERY, outcome: "match", currentOnly: true, openOnly: true });
+    expect(matches.total).toBe(today.matches.length + today.dismissedMatches);
+    expect((await source.decisions({ ...QUERY, outcome: "match", currentOnly: true })).total).toBe(
+      matches.total + 2,
+    );
   });
 
   it.each([
@@ -245,11 +372,20 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
     ["test_e", ["Test_Engineer Co-op"]],
     ["TEST_ENGINEER", ["Test_Engineer Co-op"]],
     ["graduate", ["Changed Intern"]],
+    ["example zeta", ["Zeta Intern"]],
     ["example beta", []],
     ["no such words", []],
   ])("searches for %j as written", async (text, titles) => {
     const page = await source.decisions({ ...QUERY, q: text });
     expect(page.rows.map((row) => row.title)).toEqual(titles);
+  });
+
+  it("searches for a text with a control character, as the page reads it", async () => {
+    const query = parseDecisionQuery({ q: "a\u0000b" });
+    expect(query.q).toBe("a b");
+    // "on a board no longer listed" is the reason of the Zeta decision.
+    const page = await source.decisions(query);
+    expect(page.rows.map((row) => row.title)).toEqual(["Zeta Intern"]);
   });
 
   it.each([
@@ -475,5 +611,113 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
     expect(after.lastComplete?.run.runId).toBe(added.rows[0]?.id);
     expect(after.latestRun?.runId).toBe(added.rows[0]?.id);
     expect((await source.freshness()).lastCompleteFinishedAt?.toISOString()).toBe("2027-01-15T19:45:00.000Z");
+  });
+
+  // The tests from here on add rows, so they come last, in this order.
+
+  it(`lists only the ${NOT_JUDGED_SHOWN} newest postings not judged, and counts them all`, async () => {
+    const extra = NOT_JUDGED_SHOWN + 1;
+    await admin.query(
+      `insert into job_ledger.postings
+         (posting_id, board_id, external_id, title, content_hash, meta_hash, status,
+          first_seen_at, last_seen_at, first_seen_run_id, last_seen_run_id)
+       select 'greenhouse:examplealpha:' || (3000 + i), $1, (3000 + i)::text, 'Waiting role ' || i,
+              'content-w' || i, 'meta-w' || i, 'open',
+              timestamptz '2027-01-15 14:00:00+00' + i * interval '1 second',
+              timestamptz '2027-01-15 14:00:00+00' + i * interval '1 second', $2, $2
+       from generate_series(1, $3::int) as i`,
+      [seeded.ids.alpha, seeded.runs.today, extra],
+    );
+    await admin.query(
+      `insert into job_ledger.decisions
+         (posting_id, run_id, decided_at, content_hash, seen_event_id, matcher_version, outcome,
+          not_decided_cause)
+       select 'greenhouse:examplealpha:' || (3000 + i), $1, timestamptz '2027-01-15 14:30:00+00',
+              'content-w' || i, 1, 'mv-example-0002', 'not_decided', 'monthly_budget_reached'
+       from generate_series(1, $2::int) as i`,
+      [seeded.runs.today, extra],
+    );
+    const today = await source.today(NOW);
+    expect(today.notJudgedCounts).toEqual([
+      { cause: "monthly_budget_reached", count: extra + 1 },
+      { cause: "no_description", count: 1 },
+    ]);
+    // Newest first seen first: 3101 down to 3002; 3001 and the older two are counted only.
+    expect(today.notJudged.map((item) => item.postingId)).toEqual(
+      Array.from({ length: NOT_JUDGED_SHOWN }, (_, index) => `greenhouse:examplealpha:${3000 + extra - index}`),
+    );
+  });
+
+  it("counts a run that finished at exactly 00:00 UTC for the new day only (A77)", async () => {
+    const added = await admin.query<{ id: string }>(
+      `insert into job_ledger.runs (started_at, finished_at, status, triggered_by, code_version, boards_listed)
+       values ('2027-01-15T23:50:00Z', '2027-01-16T00:00:00Z', 'complete', 'workflow_dispatch', 'test', 0)
+       returning run_id::text as id`,
+    );
+    const midnight = added.rows[0]?.id;
+    const now = new Date("2027-01-16T08:00:00Z");
+    const today = await source.today(now);
+    expect(today.lastComplete?.run.runId).toBe(midnight);
+    expect(today.previousDay?.run.runId).not.toBe(midnight);
+    expect(utcDay(today.previousDay?.run.finishedAt as Date)).toBe("2027-01-15");
+    const result = verdict({ now, ...today });
+    expect(result.isToday).toBe(true);
+    expect(result.run?.runId).toBe(midnight);
+
+    const before = await source.companies("2027-01-15");
+    expect(before.run?.runId).not.toBe(midnight);
+    expect(utcDay(before.run?.finishedAt as Date)).toBe("2027-01-15");
+    expect((await source.companies("2027-01-16")).run?.runId).toBe(midnight);
+    expect((await source.companies(null)).day).toBe("2027-01-16");
+  });
+
+  it("is Complete when a company's only unread board is on a system the tool cannot read (A78)", async () => {
+    const [company] = (
+      await admin.query<{ id: string }>(
+        "insert into job_ledger.companies (name) values ('Example Eta') returning company_id::text as id",
+      )
+    ).rows;
+    const boards: string[] = [];
+    for (const ats of ["greenhouse", "workday"]) {
+      const { rows } = await admin.query<{ id: string }>(
+        `insert into job_ledger.boards (ats, region, token, token_key, api_host, company_name, company_id)
+         values ($1, 'global', 'exampleeta', 'exampleeta', 'boards-api.example.com', 'Example Eta', $2)
+         returning board_id::text as id`,
+        [ats, company?.id],
+      );
+      boards.push(rows[0]?.id as string);
+    }
+    const { rows } = await admin.query<{ id: string }>(
+      `insert into job_ledger.runs (started_at, finished_at, status, triggered_by, code_version, boards_listed)
+       values ('2027-01-16T13:20:00Z', '2027-01-16T13:40:00Z', 'complete', 'schedule', 'test', 2)
+       returning run_id::text as id`,
+    );
+    const runId = rows[0]?.id;
+    for (const [boardId, outcome, seen] of [
+      [boards[0], "ok", 1],
+      [boards[1], "unsupported", null],
+    ] as const) {
+      await admin.query(
+        `insert into job_ledger.board_fetches
+           (run_id, board_id, company_id, fetched_at, outcome, requests_sent, postings_seen, warnings)
+         values ($1, $2, $3, '2027-01-16T13:30:00Z', $4, $5, $6, '[]'::jsonb)`,
+        [runId, boardId, company?.id, outcome, outcome === "ok" ? 1 : 0, seen],
+      );
+    }
+
+    const day = await source.companies("2027-01-16");
+    expect(day.run?.runId).toBe(runId);
+    expect(
+      day.companies.map((item) => [item.name, item.coverage, item.boardsListed, item.boardsChecked, item.boardsFailed, item.boardsSkipped, item.boardsNotCovered]),
+    ).toEqual([["Example Eta", "partial", 2, 1, 0, 0, 1]]);
+
+    const now = new Date("2027-01-16T20:00:00Z");
+    const today = await source.today(now);
+    expect(today.lastComplete?.run.runId).toBe(runId);
+    const result = verdict({ now, ...today });
+    // Only the postings waiting for a decision are a gap; the Workday board is not.
+    expect(result.gaps.map((gap) => gap.kind)).toEqual(["postings_not_decided"]);
+    expect(result.notCovered.map((item) => item.name)).toEqual(["Example Eta"]);
+    expect(verdict({ now, ...today, undecided: [] }).kind).toBe("complete");
   });
 });

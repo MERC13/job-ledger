@@ -103,8 +103,16 @@ export async function withSnapshot<T>(
 ): Promise<T> {
   let client: PoolClient | null = null;
   let failed = false;
+  // A connection that breaks while it is checked out (a reset between Vercel
+  // and the pooler, say) also emits "error" on the client, besides failing
+  // the query. The pool listens only while a client is idle, so without this
+  // the event would end the process. The read fails, and is logged, below.
+  const onError = (): void => {
+    failed = true;
+  };
   try {
     client = await poolFor(key, settings).connect();
+    client.on("error", onError);
     const held = client;
     const query: Query = async <Row,>(text: string, values: readonly unknown[] = []) => {
       // A text and its values only: pg makes a named prepared statement
@@ -127,6 +135,7 @@ export async function withSnapshot<T>(
     throw clean;
   } finally {
     if (client !== null) {
+      client.removeListener("error", onError);
       // A failed connection is closed rather than handed to the next page.
       client.release(failed);
     }

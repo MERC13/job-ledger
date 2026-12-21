@@ -105,6 +105,8 @@ export default async function TodayPage() {
         {!result.isToday ? (
           <p>
             Shown: the verdict for {result.day}, the day before today ({now.toISOString().slice(0, 10)}).
+            Open postings still waiting for a decision count toward today&apos;s verdict only, not
+            this one.
           </p>
         ) : null}
         {result.run !== null ? (
@@ -133,7 +135,12 @@ export default async function TodayPage() {
             </summary>
             <ul>
               {result.notCovered.map((company) => (
-                <li key={company.companyId}>{company.name}</li>
+                <li key={company.companyId}>
+                  {company.name}
+                  {company.boardsNotCovered < company.boardsListed
+                    ? `: ${count(company.boardsNotCovered)} of ${count(company.boardsListed)} boards`
+                    : ""}
+                </li>
               ))}
             </ul>
           </details>
@@ -166,7 +173,7 @@ export default async function TodayPage() {
             ? `. The ${count(data.notJudged.length)} newest are listed; `
             : null}
           {notJudgedTotal > data.notJudged.length ? (
-            <Link href="/decisions?outcome=not_decided&current=1">see them all</Link>
+            <Link href="/decisions?outcome=not_decided&current=1&open=1">see them all</Link>
           ) : null}
         </p>
         {data.notJudged.length > 0 ? <PostingTable postings={data.notJudged} showCause /> : null}

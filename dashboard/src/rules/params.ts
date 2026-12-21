@@ -51,12 +51,19 @@ export function parsePage(value: string | undefined): number {
   return Math.min(Number(value), MAX_PAGE);
 }
 
-/** The search text, trimmed, at most 200 characters, or null when empty. */
+// Control characters: PostgreSQL text cannot hold NUL, which would fail the
+// query, and none of them belongs in a search.
+const CONTROL = /[\u0000-\u001f\u007f]/g;
+
+/**
+ * The search text with control characters made spaces, trimmed, at most 200
+ * characters, or null when empty.
+ */
 export function parseSearch(value: string | undefined): string | null {
   if (value === undefined) {
     return null;
   }
-  const trimmed = value.trim().slice(0, MAX_QUERY_LENGTH);
+  const trimmed = value.replace(CONTROL, " ").trim().slice(0, MAX_QUERY_LENGTH);
   return trimmed === "" ? null : trimmed;
 }
 
@@ -70,6 +77,7 @@ export function parseDecisionQuery(params: SearchParams): DecisionQuery {
     category: oneOf(CATEGORIES, first(params.category)),
     runId: parseRunId(first(params.run)),
     currentOnly: first(params.current) === "1",
+    openOnly: first(params.open) === "1",
     page: parsePage(first(params.page)),
   };
 }
@@ -85,6 +93,7 @@ export function decisionQueryString(query: DecisionQuery, page: number): string 
   if (query.category !== null) params.set("category", query.category);
   if (query.runId !== null) params.set("run", query.runId);
   if (query.currentOnly) params.set("current", "1");
+  if (query.openOnly) params.set("open", "1");
   if (page > 1) params.set("page", String(page));
   const text = params.toString();
   return text === "" ? "" : `?${text}`;

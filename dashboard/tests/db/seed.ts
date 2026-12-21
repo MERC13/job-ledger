@@ -43,6 +43,7 @@ export const P = {
   closed: `${ALPHA}1009`,
   changed: `${ALPHA}1010`,
   cleared: `${ALPHA}1011`,
+  closedWaiting: `${ALPHA}1012`,
   unlistedBoard: "greenhouse:examplezeta:1201",
   epsilon: "greenhouse:exampleepsilon:1301",
 } as const;
@@ -331,6 +332,10 @@ export async function seed(admin: Client): Promise<Seeded> {
   });
   await posting(P.closed, b.alpha, { title: "Closed Intern", status: "closed", closed_at: "2027-01-15T13:40:00Z" });
   await decide(admin, P.closed, runs.yesterday, { ...match, reason: "Fits, but closed" });
+  // Closed while it waited for a decision: not on Today, and left out by
+  // Decisions' "open postings only".
+  await posting(P.closedWaiting, b.alpha, { title: "Waiting Intern", status: "closed", closed_at: "2027-01-15T13:40:00Z" });
+  await decide(admin, P.closedWaiting, runs.yesterday, { outcome: "not_decided", not_decided_cause: "cap_reached" });
   await posting(P.unlistedBoard, b.zeta, { title: "Zeta Intern" });
   await decide(admin, P.unlistedBoard, runs.yesterday, { ...match, reason: "Fits, on a board no longer listed" });
   await posting(P.epsilon, b.eps1, { title: "Epsilon Intern", first_seen_at: "2027-01-14T13:40:00Z" });

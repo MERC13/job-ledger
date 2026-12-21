@@ -1,7 +1,9 @@
 // Checks the output of `next build` (SPEC.md, A75 and A87):
 //
 // 1. No page was rendered at build time: each one reads the database for
-//    each request, so a new run shows without a redeploy.
+//    each request, so a new run shows without a redeploy. Only Next.js's own
+//    routes that render none of this app's layout may be, since the layout
+//    reads the database too.
 // 2. The browser's files hold no database address, and the whole build holds
 //    nothing of the address it was built with.
 //
@@ -14,6 +16,10 @@ import { fileURLToPath } from "node:url";
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const NEXT = join(ROOT, ".next");
 const PAGES = ["/", "/decisions", "/receipts", "/companies", "/postings/[id]"];
+// Rendered at build time by Next.js itself, without the app's layout: the page
+// shown when the root layout fails. /_not-found renders the layout, so it is
+// not here.
+const BUILD_TIME_ALLOWED = ["/_global-error"];
 // Text that a database address, or code that reads one, would leave in the browser's files.
 const BROWSER_NEVER = [
   "DASHBOARD_DATABASE_URL",
@@ -48,7 +54,7 @@ function shown(path) {
   return relative(ROOT, path).replaceAll("\\", "/");
 }
 
-// 1. Every page exists and none was prerendered.
+// 1. Every page exists, and nothing but the allowed routes was prerendered.
 const routes = readJson("app-path-routes-manifest.json");
 if (routes !== null) {
   const built = new Set(Object.values(routes));
@@ -65,8 +71,8 @@ if (prerendered !== null) {
     ...Object.keys(prerendered.dynamicRoutes ?? {}),
   ];
   for (const route of atBuild) {
-    if (PAGES.includes(route) || route.startsWith("/postings/")) {
-      problems.push(`the page ${route} was rendered at build time; it must be rendered per request`);
+    if (!BUILD_TIME_ALLOWED.includes(route)) {
+      problems.push(`the route ${route} was rendered at build time; it must be rendered per request`);
     }
   }
 }

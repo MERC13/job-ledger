@@ -131,6 +131,8 @@ export interface DecisionQuery {
   category: (typeof CATEGORIES)[number] | null;
   runId: string | null;
   currentOnly: boolean;
+  /** Only decisions of open postings on listed boards, as daily_list holds them. */
+  openOnly: boolean;
   page: number;
 }
 

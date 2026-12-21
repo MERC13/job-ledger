@@ -6,7 +6,7 @@ A job-search agent for one person. Its point is trust: it shows what it checked 
 
 ## Status
 
-Milestones 1 and 2 of 9 are built. Milestone 3 (matching) is built and waits for its first runs (SPEC.md, section 9): the profile builder and free rules, the Claude matcher with its spending limits, and `--decide` in the daily run. The storage milestone is built: a weekly encrypted backup that is restored and compared as soon as it is made, and removal of posting text 90 days after a posting stops being listed. The code reads public job boards on Greenhouse, Lever and Ashby, gives every posting a stable ID, and reports for each run which boards were checked and which postings were seen, new, changed, closed and reopened, and whether each company was covered. A daily run in GitHub Actions stores the results in PostgreSQL and, once the profile and the preferences are uploaded, gives every open posting a decision: a no-match by a free rule, a match or no-match by Claude, or "not decided" with its cause. Claude is called only while the monthly budget is above 0. Milestone 4's first part is built: a command-line tool with which the owner shortlists, marks applied and dismisses postings, and two database roles of the project's own, one that may only read (for the dashboard) and one that may only add the owner's statuses. The dashboard itself is milestone 4's second part; the other receipts, prep packets and application drafts are later milestones (SPEC.md, section 7).
+Milestones 1 and 2 of 9 are built. Milestone 3 (matching) is built and waits for its first runs (SPEC.md, section 9): the profile builder and free rules, the Claude matcher with its spending limits, and `--decide` in the daily run. The storage milestone is built: a weekly encrypted backup that is restored and compared as soon as it is made, and removal of posting text 90 days after a posting stops being listed. The code reads public job boards on Greenhouse, Lever and Ashby, gives every posting a stable ID, and reports for each run which boards were checked and which postings were seen, new, changed, closed and reopened, and whether each company was covered. A daily run in GitHub Actions stores the results in PostgreSQL and, once the profile and the preferences are uploaded, gives every open posting a decision: a no-match by a free rule, a match or no-match by Claude, or "not decided" with its cause. Claude is called only while the monthly budget is above 0. Milestone 4's first part is built: a command-line tool with which the owner shortlists, marks applied and dismisses postings, and two database roles of the project's own, one that may only read (for the dashboard) and one that may only add the owner's statuses. Its second part, the dashboard, is built and waits for its Vercel project (NEXT_STEPS.md, item 6): a view-only Next.js site in `dashboard/` that reads the database on the server as the read-only role and shows today's verdict and matches, every decision, the coverage and spending receipts of each run, each company's coverage by day, and each posting with the commands that mark it. The other receipts, prep packets and application drafts are later milestones (SPEC.md, section 7).
 
 ## Set up
 
@@ -97,6 +97,17 @@ Exit codes: 0 the run succeeded; 1 no board was read or recently read, or more t
 
 Tests use invented data and cannot open a network connection. The tests that need PostgreSQL are skipped when `TEST_DATABASE_URL` is not set. When it is set, it must name a database whose name ends in `_test`, or those tests fail rather than touch another database. CI always runs them.
 
+The dashboard has its own checks, run from `dashboard/` with Node.js 26; its README gives the build check's invented address:
+
+```bash
+cd dashboard
+npm ci
+npm run lint
+npm run typecheck
+npm test
+npm run build
+```
+
 ## How it treats the job boards
 
 - It sends GET requests only, to four documented public API hosts, and never follows a redirect. Nothing in it can submit an application.
@@ -129,6 +140,7 @@ The resume, the preferences and the real company list live in `profile/`, which 
 | `src/job_ledger/backup.py` | the weekly backup: the dump, the counts, encryption and the restore check |
 | `src/job_ledger/retention.py` | removing old posting text, and the storage report |
 | `src/job_ledger/owner.py`, `roles.py` | the owner's statuses, and the SCRAM password lines of the two database roles |
+| `dashboard/` | the view-only site on Vercel, with its own tests and build check ([dashboard/README.md](dashboard/README.md)) |
 | `config/companies.example.toml` | the placeholder company list |
 | `tests/` | the tests |
-| `.github/workflows/` | CI, the dry run, the daily run, migrations, the weekly backup and its round trip on invented data |
+| `.github/workflows/` | CI (with the dashboard's job), the dry run, the daily run, migrations, the weekly backup and its round trip on invented data |

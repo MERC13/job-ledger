@@ -1,8 +1,8 @@
 name: CI
 
 # Lint, format check, workflow check and every test, including the tests
-# that need PostgreSQL. No secret is used and nothing outside the runner is
-# contacted by the tests.
+# that need PostgreSQL; then the dashboard's lint, typecheck, tests and build.
+# No secret is used and nothing outside the runner is contacted by the tests.
 
 on:
   pull_request:
@@ -66,3 +66,61 @@ jobs:
         run: actionlint
       - name: Test
         run: python -m pytest
+
+  dashboard:
+    name: Dashboard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        # The same image as the test job's.
+        image: postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: job_ledger_dashboard_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      # A throwaway database inside this job. This is not a secret.
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/job_ledger_dashboard_test
+      # Fail, instead of skip, if the data layer's tests cannot run.
+      REQUIRE_POSTGRES_TESTS: "1"
+      NEXT_TELEMETRY_DISABLED: "1"
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # Vercel's default, and package.json's engines.
+          node-version: "26"
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - name: Install
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Test
+        run: npm test
+      - name: Build
+        env:
+          # Invented, with an example.com host: the next step checks that the
+          # build holds none of it and that no page was rendered at build time.
+          DASHBOARD_DATABASE_URL: postgresql://job_ledger_dashboard.canary:canary0build1password@canary-host.example.com:6543/postgres
+        run: npm run build
+      - name: Check the build
+        env:
+          DASHBOARD_DATABASE_URL: postgresql://job_ledger_dashboard.canary:canary0build1password@canary-host.example.com:6543/postgres
+        run: npm run check:build

@@ -224,6 +224,26 @@ def decision_story(store: Any) -> list[list[Any]]:
     return queues
 
 
+# The owner's statuses on the story's postings (SPEC.md, A69), written as the
+# owner's command-line tool writes them: one posting shortlisted, one applied,
+# and one dismissed and then unmarked.
+EXPECTED_MARKS = {
+    STORY_ID[2]: ["shortlisted"],
+    STORY_ID[4]: ["applied"],
+    STORY_ID[5]: ["dismissed", "cleared"],
+}
+
+
+def mark_story(conn: Any) -> None:
+    """Store the owner's statuses of EXPECTED_MARKS. Run after ``decision_story``."""
+    from job_ledger.owner import Mark, record
+
+    record(conn, STORY_ID[2], Mark("shortlisted"))
+    record(conn, STORY_ID[4], Mark("applied", applied_on=START.date()))
+    record(conn, STORY_ID[5], Mark("dismissed", reason="Invented reason: the team is too far."))
+    record(conn, STORY_ID[5], Mark("cleared"))
+
+
 def queue_of(candidates: list[Any]) -> list[tuple[str, int]]:
     return [(item.posting_id, item.priority) for item in candidates]
 

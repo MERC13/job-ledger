@@ -6,7 +6,7 @@ A job-search agent for one person. Its point is trust: it shows what it checked 
 
 ## Status
 
-Milestones 1 and 2 of 9 are built. Milestone 3 (matching) is built and waits for its first runs (SPEC.md, section 9): the profile builder and free rules, the Claude matcher with its spending limits, and `--decide` in the daily run. The storage milestone is built: a weekly encrypted backup that is restored and compared as soon as it is made, and removal of posting text 90 days after a posting stops being listed. The code reads public job boards on Greenhouse, Lever and Ashby, gives every posting a stable ID, and reports for each run which boards were checked and which postings were seen, new, changed, closed and reopened, and whether each company was covered. A daily run in GitHub Actions stores the results in PostgreSQL and, once the profile and the preferences are uploaded, gives every open posting a decision: a no-match by a free rule, a match or no-match by Claude, or "not decided" with its cause. Claude is called only while the monthly budget is above 0. The other receipts, prep packets, application drafts and the dashboard are later milestones (SPEC.md, section 7).
+Milestones 1 and 2 of 9 are built. Milestone 3 (matching) is built and waits for its first runs (SPEC.md, section 9): the profile builder and free rules, the Claude matcher with its spending limits, and `--decide` in the daily run. The storage milestone is built: a weekly encrypted backup that is restored and compared as soon as it is made, and removal of posting text 90 days after a posting stops being listed. The code reads public job boards on Greenhouse, Lever and Ashby, gives every posting a stable ID, and reports for each run which boards were checked and which postings were seen, new, changed, closed and reopened, and whether each company was covered. A daily run in GitHub Actions stores the results in PostgreSQL and, once the profile and the preferences are uploaded, gives every open posting a decision: a no-match by a free rule, a match or no-match by Claude, or "not decided" with its cause. Claude is called only while the monthly budget is above 0. Milestone 4's first part is built: a command-line tool with which the owner shortlists, marks applied and dismisses postings, and two database roles of the project's own, one that may only read (for the dashboard) and one that may only add the owner's statuses. The dashboard itself is milestone 4's second part; the other receipts, prep packets and application drafts are later milestones (SPEC.md, section 7).
 
 ## Set up
 
@@ -63,6 +63,25 @@ Matching reads a profile built from the resume, without contact details. `build-
 .venv/Scripts/python.exe -m job_ledger build-profile
 ```
 
+The owner marks postings from the laptop. These commands read only `OWNER_DATABASE_URL`, an address that logs in as the role `job_ledger_owner`, and refuse any other login; the code does not read `.env`, so load it into the shell first. A shortlisted or applied posting keeps its text past the 90 days, and a repeat of the current status writes nothing (SPEC.md, A69 to A74):
+
+```bash
+set -a; . ./.env; set +a
+.venv/Scripts/python.exe -m job_ledger shortlist ID
+.venv/Scripts/python.exe -m job_ledger applied ID --on 2027-01-15
+.venv/Scripts/python.exe -m job_ledger dismiss ID --reason "Too far to commute"
+.venv/Scripts/python.exe -m job_ledger unmark ID
+.venv/Scripts/python.exe -m job_ledger marked
+```
+
+Without `--on`, `applied` records today. `marked ID` shows one posting's history. These commands exit 0 when done, also when nothing needed writing, 2 on a usage or configuration error (such as an unknown ID or a login as another role) and 3 on a database error (such as a waiting migration or a refused password). The two roles cannot log in until the owner gives each a password: `role-password` reads it as one line on standard input and prints the one `alter role` line to run in Supabase's SQL editor, which holds a SCRAM secret made from the password and never the password itself (NEXT_STEPS.md, item 6). In Git Bash, `read -rs` takes the pasted password without showing it, and it never reaches the command line or the shell's history:
+
+```bash
+read -rs PW && printf '%s\n' "$PW" | .venv/Scripts/python.exe -m job_ledger role-password job_ledger_owner; unset PW
+```
+
+The bare command asks at a hidden prompt only in a terminal where Python can hide what is typed, such as Windows Terminal; Git Bash's own window gives Python no terminal, so there it would show what is pasted.
+
 Every Sunday "Back up the database" dumps the database's `job_ledger` schema with pg_dump 17, encrypts it with gpg and the passphrase in the repository secret `BACKUP_PASSPHRASE`, and keeps it for 90 days as the run's artifact. A second job of the same run restores that backup into a throwaway database and compares every table's rows and digest with the counts taken at the dump; it never sees the database address. "Backup round trip" runs the same commands on invented data for pull requests that change them. The backup commands exit 1 when a step fails or the restore differs, 2 on a usage or configuration error, 3 on a database error and 4 on an unexpected error in the program. SPEC.md, A33 and A55 to A59, gives the details, and NEXT_STEPS.md, item 3, how to make the passphrase.
 
 Exit codes: 0 the run succeeded; 1 no board was read or recently read, or more than a fifth of the boards on supported systems failed or were skipped (set with `--max-unread-share`), even if the run itself is stored as complete with errors; 2 a usage or configuration error; 3 a database error; 4 an unexpected error in the program (run again with `--verbose` for details), including a Claude API request the API rejected as faulty; 5 with `--decide`, the Claude API refused calls (no API credit, the Console spend limit, or the key) while `CLAUDE_MONTHLY_BUDGET_USD` is above 0. When several apply, the first in this order wins: 2, 1, 4, 5.
@@ -109,6 +128,7 @@ The resume, the preferences and the real company list live in `profile/`, which 
 | `src/job_ledger/decide.py`, `matcher.py`, `claude.py`, `budget.py`, `pricing.py` | decisions: the queue, the prompt and the answer, the only module that calls Claude, the spending limits, and the prices with the reserve |
 | `src/job_ledger/backup.py` | the weekly backup: the dump, the counts, encryption and the restore check |
 | `src/job_ledger/retention.py` | removing old posting text, and the storage report |
+| `src/job_ledger/owner.py`, `roles.py` | the owner's statuses, and the SCRAM password lines of the two database roles |
 | `config/companies.example.toml` | the placeholder company list |
 | `tests/` | the tests |
 | `.github/workflows/` | CI, the dry run, the daily run, migrations, the weekly backup and its round trip on invented data |

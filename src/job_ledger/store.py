@@ -41,7 +41,7 @@ _LOCAL_HOSTS = frozenset({"", "localhost", "127.0.0.1", "::1"})
 
 
 class DatabaseUrlError(ConfigError):
-    """DATABASE_URL cannot be used. The message never repeats any part of it."""
+    """A database address cannot be used. The message never repeats any part of it."""
 
 
 class RunLockError(Exception):
@@ -109,26 +109,27 @@ class Store(Protocol):
     ) -> None: ...
 
 
-def parse_database_url(database_url: str) -> dict[str, Any]:
+def parse_database_url(database_url: str, name: str = "DATABASE_URL") -> dict[str, Any]:
     """Split a connection string into its settings, or fail without echoing it.
 
     The address holds a password, and the parser's own messages quote the
-    part they could not read.
+    part they could not read. ``name`` is the variable the address came from,
+    which the messages name.
     """
     try:
         params = conninfo.conninfo_to_dict(database_url)
     except psycopg.Error:
-        raise DatabaseUrlError("DATABASE_URL is not a valid PostgreSQL connection string") from None
+        raise DatabaseUrlError(f"{name} is not a valid PostgreSQL connection string") from None
     if "@" in str(params.get("host") or ""):
         # A password with an "@" that is not written as %40 ends up in the host.
         raise DatabaseUrlError(
-            "DATABASE_URL has an '@' in its host: write any '@' in the password as %40"
+            f"{name} has an '@' in its host: write any '@' in the password as %40"
         )
     # One port per host, comma-separated; an empty one means the default.
     ports = [part.strip() for part in str(params.get("port") or "").split(",")]
     if not all(port.isdigit() for port in ports if port):
         raise DatabaseUrlError(
-            "DATABASE_URL has a port that is not a number: write any ':' or '/' in the "
+            f"{name} has a port that is not a number: write any ':' or '/' in the "
             "password as %3A or %2F"
         )
     return params
@@ -142,14 +143,15 @@ def _is_local(hosts: str) -> bool:
     )
 
 
-def connect(database_url: str) -> psycopg.Connection:
+def connect(database_url: str, name: str = "DATABASE_URL") -> psycopg.Connection:
     """Open a connection that works through a connection pooler.
 
     Server-side prepared statements are off. A remote host must use TLS unless
     the address or PGSSLMODE says otherwise. The host may also come from
     PGHOST or PGHOSTADDR, which libpq reads; a service file's host is not seen.
+    ``name`` is the variable the address came from, for error messages.
     """
-    params = parse_database_url(database_url)
+    params = parse_database_url(database_url, name)
     if "sslmode" not in params and not os.environ.get("PGSSLMODE"):
         host = str(params.get("host") or os.environ.get("PGHOST") or "")
         hostaddr = str(params.get("hostaddr") or os.environ.get("PGHOSTADDR") or "")
@@ -961,6 +963,12 @@ class PgStore:
         from job_ledger.retention import RemovedTexts
 
         with self._conn.transaction():
+            # The owner's shortlist must not land while the batch runs: the
+            # batch would miss the new hold and remove the text (A74). SHARE
+            # makes the owner's insert wait for this batch, and an insert not
+            # yet committed makes this batch wait for it, so the hold check
+            # below sees every hold. Readers are not blocked.
+            self._conn.execute("lock table job_ledger.owner_status in share mode")
             rows = self._conn.execute(
                 _REMOVE_TEXTS, {"cutoff": cutoff, "at": at, "limit": limit}
             ).fetchall()

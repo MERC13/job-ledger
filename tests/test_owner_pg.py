@@ -15,6 +15,8 @@ from __future__ import annotations
 import base64
 import contextlib
 import os
+import threading
+import time
 from collections.abc import Iterator
 from datetime import timedelta
 from typing import Any
@@ -23,6 +25,7 @@ import psycopg
 import pytest
 from psycopg import conninfo, sql
 
+import conftest
 import scenario
 from fakes import START
 from job_ledger import cli, owner, retention, roles
@@ -199,6 +202,43 @@ def test_the_removal_keeps_a_shortlisted_or_applied_postings_text(pg_conn: Any) 
     )
 
 
+def test_a_shortlist_landing_during_the_removal_keeps_its_text(pg_conn: Any) -> None:
+    # The owner's shortlist is written but not yet committed when the daily
+    # run's removal starts. The removal waits for it, then sees the hold
+    # (A74). Without the wait it would remove the text of a posting that is
+    # shortlisted a moment later.
+    migrate(pg_conn)
+    store = PgStore(pg_conn)
+    scenario.run_days(store)
+    closed = scenario.ID[4]
+    done: list[Any] = []
+    with psycopg.connect(os.environ["TEST_DATABASE_URL"].strip()) as tool:
+        owner.record(tool, closed, owner.Mark("shortlisted"))
+        removal = threading.Thread(
+            target=lambda: done.append(retention.prune_text(store, now=store.database_now()))
+        )
+        removal.start()
+        try:
+            deadline = time.monotonic() + 10
+            while not scalar(
+                tool,
+                "select count(*) from pg_locks"
+                " where relation = 'job_ledger.owner_status'::regclass and not granted",
+            ):
+                assert removal.is_alive(), "the removal did not wait for the owner's shortlist"
+                assert time.monotonic() < deadline, "the removal never asked for its lock"
+                time.sleep(0.05)
+        finally:
+            tool.commit()
+            removal.join(timeout=30)
+    assert not removal.is_alive()
+    assert done[0].removed.postings == 0
+    assert not scalar(
+        pg_conn,
+        f"select text_cleared_at is not null from job_ledger.postings where posting_id = '{closed}'",
+    )
+
+
 # --- The roles ----------------------------------------------------------------------
 
 
@@ -227,8 +267,12 @@ def test_the_roles_have_no_right_but_reading_past_row_level_security(pg_conn: An
         ).fetchall()
     )
     assert settings == {
-        DASHBOARD: ["statement_timeout=20s", "default_transaction_read_only=on"],
-        OWNER: ["statement_timeout=20s"],
+        DASHBOARD: [
+            "statement_timeout=20s",
+            "idle_in_transaction_session_timeout=60s",
+            "default_transaction_read_only=on",
+        ],
+        OWNER: ["statement_timeout=20s", "idle_in_transaction_session_timeout=60s"],
     }
 
 
@@ -465,6 +509,8 @@ def test_grant_app_roles_runs_again_and_rebuilds_a_restored_database(pg_conn: An
 def test_a_role_already_holding_more_rights_is_refused(pg_conn: Any) -> None:
     migrate(pg_conn)
     for grant, undo in (
+        (f"alter role {OWNER} superuser", f"alter role {OWNER} nosuperuser"),
+        (f"alter role {OWNER} replication", f"alter role {OWNER} noreplication"),
         (f"alter role {OWNER} createdb", f"alter role {OWNER} nocreatedb"),
         (f"alter role {OWNER} createrole", f"alter role {OWNER} nocreaterole"),
         # A member of another role could SET ROLE to it, NOINHERIT or not.
@@ -482,6 +528,20 @@ def test_a_role_already_holding_more_rights_is_refused(pg_conn: Any) -> None:
     assert pg_conn.execute(
         "select rolbypassrls, rolinherit from pg_roles where rolname = %s", (DASHBOARD,)
     ).fetchone() == (True, False)
+
+
+def test_the_tests_refuse_a_server_where_a_role_can_already_log_in(pg_conn: Any) -> None:
+    # Roles belong to the whole server. A role that can already log in means
+    # the server is not a throwaway one, and the tests would take its LOGIN
+    # and password away.
+    migrate(pg_conn)
+    conftest.throwaway_server(pg_conn)
+    with (
+        login_allowed(pg_conn, OWNER),
+        pytest.raises(pytest.fail.Exception, match=f"{OWNER} can already log in"),
+    ):
+        conftest.throwaway_server(pg_conn)
+    conftest.throwaway_server(pg_conn)
 
 
 # --- Passwords (A73) ------------------------------------------------------------------

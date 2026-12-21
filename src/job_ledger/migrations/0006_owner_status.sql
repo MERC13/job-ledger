@@ -83,6 +83,9 @@ begin
         end if;
         execute format('alter role %I noinherit bypassrls', app_role);
         execute format('alter role %I set statement_timeout = %L', app_role, '20s');
+        -- A session left inside an open transaction would hold its locks and
+        -- stall a later migration or the daily run's text removal (A72).
+        execute format('alter role %I set idle_in_transaction_session_timeout = %L', app_role, '60s');
     end loop;
     -- The dashboard only reads. Its sessions start read-only as well, so a
     -- grant given by mistake still writes nothing.

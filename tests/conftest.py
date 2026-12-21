@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import socket
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
 
@@ -39,6 +40,31 @@ def _no_claude_client(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli, "make_transport", refuse)
 
 
+def throwaway_server(conn: Any) -> None:
+    """Fail unless the test server is a throwaway one.
+
+    The tests make, change and drop the roles job_ledger_dashboard and
+    job_ledger_owner, and roles belong to the whole server, not to the
+    ``_test`` database. So they never run on Supabase, nor where either role
+    can already log in. Nothing has been changed when this fails.
+    """
+    supabase, can_log_in = conn.execute(
+        "select exists (select 1 from pg_roles where rolname = 'supabase_admin'),"
+        " (select string_agg(rolname, ', ' order by rolname) from pg_roles"
+        "  where rolname in ('job_ledger_dashboard', 'job_ledger_owner') and rolcanlogin)"
+    ).fetchone()
+    if supabase:
+        pytest.fail(
+            "TEST_DATABASE_URL points at a Supabase server; the postgres tests change "
+            "server-wide roles and run only on a throwaway server; nothing was changed"
+        )
+    if can_log_in:
+        pytest.fail(
+            f"{can_log_in} can already log in on this server, so it is not a throwaway "
+            "server; nothing was changed"
+        )
+
+
 @pytest.fixture
 def pg_conn() -> Iterator[object]:
     """A connection to an empty test database, for tests marked ``postgres``.
@@ -60,6 +86,7 @@ def pg_conn() -> Iterator[object]:
     if not name.endswith("_test"):
         pytest.fail("TEST_DATABASE_URL must name a database whose name ends in _test")
     with connect(url) as conn:
+        throwaway_server(conn)
         conn.execute("drop schema if exists job_ledger cascade")
         try:
             yield conn

@@ -963,6 +963,12 @@ class PgStore:
         from job_ledger.retention import RemovedTexts
 
         with self._conn.transaction():
+            # The owner's shortlist must not land while the batch runs: the
+            # batch would miss the new hold and remove the text (A74). SHARE
+            # makes the owner's insert wait for this batch, and an insert not
+            # yet committed makes this batch wait for it, so the hold check
+            # below sees every hold. Readers are not blocked.
+            self._conn.execute("lock table job_ledger.owner_status in share mode")
             rows = self._conn.execute(
                 _REMOVE_TEXTS, {"cutoff": cutoff, "at": at, "limit": limit}
             ).fetchall()

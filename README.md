@@ -74,11 +74,13 @@ set -a; . ./.env; set +a
 .venv/Scripts/python.exe -m job_ledger marked
 ```
 
-Without `--on`, `applied` records today. `marked ID` shows one posting's history. These commands exit 0 when done, also when nothing needed writing, 2 on a usage or configuration error (such as an unknown ID or a login as another role) and 3 on a database error (such as a waiting migration or a refused password). The two roles cannot log in until the owner gives each a password: `role-password` reads it at a hidden prompt, or as one line on standard input, and prints the one `alter role` line to run in Supabase's SQL editor, which holds a SCRAM secret made from the password and never the password itself (NEXT_STEPS.md, item 6):
+Without `--on`, `applied` records today. `marked ID` shows one posting's history. These commands exit 0 when done, also when nothing needed writing, 2 on a usage or configuration error (such as an unknown ID or a login as another role) and 3 on a database error (such as a waiting migration or a refused password). The two roles cannot log in until the owner gives each a password: `role-password` reads it as one line on standard input and prints the one `alter role` line to run in Supabase's SQL editor, which holds a SCRAM secret made from the password and never the password itself (NEXT_STEPS.md, item 6). In Git Bash, `read -rs` takes the pasted password without showing it, and it never reaches the command line or the shell's history:
 
 ```bash
-.venv/Scripts/python.exe -m job_ledger role-password job_ledger_owner
+read -rs PW && printf '%s\n' "$PW" | .venv/Scripts/python.exe -m job_ledger role-password job_ledger_owner; unset PW
 ```
+
+The bare command asks at a hidden prompt only in a terminal where Python can hide what is typed, such as Windows Terminal; Git Bash's own window gives Python no terminal, so there it would show what is pasted.
 
 Every Sunday "Back up the database" dumps the database's `job_ledger` schema with pg_dump 17, encrypts it with gpg and the passphrase in the repository secret `BACKUP_PASSPHRASE`, and keeps it for 90 days as the run's artifact. A second job of the same run restores that backup into a throwaway database and compares every table's rows and digest with the counts taken at the dump; it never sees the database address. "Backup round trip" runs the same commands on invented data for pull requests that change them. The backup commands exit 1 when a step fails or the restore differs, 2 on a usage or configuration error, 3 on a database error and 4 on an unexpected error in the program. SPEC.md, A33 and A55 to A59, gives the details, and NEXT_STEPS.md, item 3, how to make the passphrase.
 

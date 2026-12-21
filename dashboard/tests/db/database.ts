@@ -70,6 +70,17 @@ export async function connectAdmin(url: string): Promise<Client> {
 
 /** Drops the schema and applies every migration in one transaction, as migrate.py does. */
 export async function migrateFresh(admin: Client): Promise<void> {
+  // Roles belong to the whole server, and these tests give the dashboard's
+  // role a login and a password. Never on Supabase, whatever the database's name.
+  const supabase = await admin.query<{ found: boolean }>(
+    "select exists (select 1 from pg_roles where rolname = 'supabase_admin') as found",
+  );
+  if (supabase.rows[0]?.found === true) {
+    throw new Error(
+      "TEST_DATABASE_URL points at a Supabase server; these tests change server-wide roles " +
+        "and run only on a throwaway server; nothing was changed",
+    );
+  }
   await admin.query("drop schema if exists job_ledger cascade");
   await admin.query("begin");
   try {

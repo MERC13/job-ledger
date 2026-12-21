@@ -706,6 +706,8 @@ def test_the_round_trip_uses_no_secret_and_only_throwaway_local_databases() -> N
     for path in (
         "src/job_ledger/backup.py",
         "src/job_ledger/migrations/**",
+        # The seed writes the owner's statuses through it.
+        "src/job_ledger/owner.py",
         ".github/workflows/backup.yml",
         ".github/workflows/backup-round-trip.yml",
     ):

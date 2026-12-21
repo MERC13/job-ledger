@@ -57,6 +57,7 @@ TABLES = {
     "matcher_versions",
     "api_calls",
     "decisions",
+    "owner_status",
 }
 VIEWS = {
     "run_totals",
@@ -65,6 +66,7 @@ VIEWS = {
     "current_decisions",
     "daily_list",
     "text_holds",
+    "current_owner_status",
 }
 MIGRATIONS = [
     "0001_discovery",
@@ -72,9 +74,10 @@ MIGRATIONS = [
     "0003_listed_boards",
     "0004_decisions",
     "0005_text_retention",
+    "0006_owner_status",
 ]
 # Every function the migrations make; none may be run by an API role.
-FUNCTIONS = ("reject_change()", "check_text_removal()")
+FUNCTIONS = ("reject_change()", "check_text_removal()", "grant_app_roles()")
 # Supabase's API roles. service_role bypasses row-level security, so only
 # missing privileges keep it out.
 API_ROLES = ("anon", "authenticated", "service_role")
@@ -217,6 +220,7 @@ def test_the_functions_run_with_fixed_settings(pg_conn: Any) -> None:
     assert settings == {
         "job_ledger.reject_change()": ['search_path=""'],
         "job_ledger.check_text_removal()": ['search_path=""', "TimeZone=UTC"],
+        "job_ledger.grant_app_roles()": ['search_path=""'],
     }
     assert sorted(settings) == sorted(f"job_ledger.{function}" for function in FUNCTIONS)
 

@@ -1,4 +1,5 @@
-"""Command line: ``discover``, ``migrate``, ``prune-text``, ``add-board``, ``build-profile`` and the backup commands.
+"""Command line: ``discover``, ``migrate``, ``prune-text``, ``add-board``, ``build-profile``,
+the backup commands, the owner's commands and ``role-password``.
 
 Run as ``python -m job_ledger``.
 
@@ -13,7 +14,12 @@ API rejected as faulty; 5 the Claude API refused calls (no API credit, the
 Console spend limit, or the key) while the monthly budget is above 0. When
 several apply, the first in this order wins: 2, 1, 4, 5. The backup commands
 exit 1 when a step fails or the restored copy differs, 2 on a usage error, 3
-on a database error and 4 on an unexpected error in this program.
+on a database error and 4 on an unexpected error in this program. The owner's
+commands (``shortlist``, ``applied``, ``dismiss``, ``unmark`` and ``marked``)
+and ``role-password`` exit 0 on success, 2 on a usage or configuration error,
+such as an unknown posting, a login as another role or a password that
+``role-password`` refuses, 3 on a database error, such as a waiting migration
+or a login the database refuses, and 4 on an unexpected error.
 """
 
 from __future__ import annotations
@@ -21,10 +27,12 @@ from __future__ import annotations
 import argparse
 import contextlib
 import functools
+import getpass
 import json
 import logging
 import os
 import sys
+from collections import Counter
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -32,7 +40,7 @@ from typing import TYPE_CHECKING, Any
 
 import psycopg
 
-from job_ledger import __version__, backup, report, retention
+from job_ledger import __version__, backup, owner, report, retention, roles
 from job_ledger.config import ConfigError, load_boards, parse_list_text, read_list_text
 from job_ledger.discovery import READ_FLOOR, run_discovery
 from job_ledger.http import DEFAULT_USER_AGENT, Limits, PoliteClient, request_cap_for
@@ -212,7 +220,60 @@ def build_parser() -> argparse.ArgumentParser:
     )
     build.add_argument("--verbose", action="store_true", help="log details of unexpected errors")
     _add_backup_commands(commands)
+    _add_owner_commands(commands)
     return parser
+
+
+def _add_owner_commands(commands: Any) -> None:
+    """The owner's tool (SPEC.md, A28 and A69 to A74) and the role passwords (A73)."""
+    posting = {"metavar": "ID", "help": "the posting's ID, system:board:posting"}
+    verbose = {"action": "store_true", "help": "log details of unexpected errors"}
+    where = f"(reads {owner.URL_NAME}; writes only the owner's statuses)"
+
+    shortlist = commands.add_parser("shortlist", help=f"mark a posting shortlisted {where}")
+    shortlist.add_argument("posting_id", **posting)
+    shortlist.add_argument("--verbose", **verbose)
+
+    applied = commands.add_parser("applied", help=f"mark a posting applied {where}")
+    applied.add_argument("posting_id", **posting)
+    applied.add_argument(
+        "--on",
+        metavar="YYYY-MM-DD",
+        help="the day you applied (default: today on this computer); not a day still to come",
+    )
+    applied.add_argument("--verbose", **verbose)
+
+    dismiss = commands.add_parser("dismiss", help=f"dismiss a posting, with a reason {where}")
+    dismiss.add_argument("posting_id", **posting)
+    dismiss.add_argument(
+        "--reason",
+        required=True,
+        metavar="TEXT",
+        help=f"why, in one line of at most {owner.MAX_REASON} characters",
+    )
+    dismiss.add_argument("--verbose", **verbose)
+
+    unmark = commands.add_parser(
+        "unmark", help=f"end a posting's status; its history stays {where}"
+    )
+    unmark.add_argument("posting_id", **posting)
+    unmark.add_argument("--verbose", **verbose)
+
+    listing = commands.add_parser(
+        "marked",
+        help=f"list the postings with a status, or one posting's history (reads {owner.URL_NAME}; "
+        "writes nothing)",
+    )
+    listing.add_argument("posting_id", nargs="?", **posting)
+    listing.add_argument("--verbose", **verbose)
+
+    password = commands.add_parser(
+        "role-password",
+        help="read a role's new password at a hidden prompt and print the one SQL line that sets "
+        "it, holding only its SCRAM-SHA-256 secret (connects to nothing)",
+    )
+    password.add_argument("role", choices=roles.ROLES)
+    password.add_argument("--verbose", **verbose)
 
 
 def _add_backup_commands(commands: Any) -> None:
@@ -282,6 +343,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _build_profile(args)
         if args.command.startswith("backup-"):
             return _backup(args)
+        if args.command in (*owner.WRITE_COMMANDS, owner.READ_COMMAND):
+            return _owner(args)
+        if args.command == "role-password":
+            return _role_password(args)
         if args.command == "prune-text":
             return _prune_text(args)
         return _discover(args)
@@ -555,6 +620,116 @@ def _prune_text(args: argparse.Namespace) -> int:
         # GitHub shows these on the run; a failed run also emails the owner (A34).
         print(f"::{'error' if over else 'warning'}::{message}", flush=True)
     return EXIT_RUN_FAILED if over else EXIT_OK
+
+
+def _owner_mark(args: argparse.Namespace) -> owner.Mark | None:
+    """What a command asks to record, checked before any connection; None for ``marked``."""
+    if args.command == "shortlist":
+        return owner.Mark("shortlisted")
+    if args.command == "applied":
+        return owner.Mark("applied", applied_on=owner.applied_on_from(args.on, owner.today()))
+    if args.command == "dismiss":
+        return owner.Mark("dismissed", reason=owner.reason_from(args.reason))
+    if args.command == "unmark":
+        return owner.Mark("cleared")
+    return None
+
+
+def _owner(args: argparse.Namespace) -> int:
+    """Record or list the owner's statuses (SPEC.md, A69 to A74)."""
+    mark = _owner_mark(args)
+    posting_id = None if args.posting_id is None else owner.posting_id_from(args.posting_id)
+    # Only this variable: the pipeline's DATABASE_URL can write everything.
+    url = os.environ.get(owner.URL_NAME, "").strip()
+    if not url:
+        raise ConfigError(
+            f"{owner.URL_NAME} is not set. It is the address that logs in as {owner.ROLE} "
+            "(NEXT_STEPS.md, item 6)."
+        )
+    with connect(url, name=owner.URL_NAME) as conn:
+        owner.check_role(conn)
+        _refuse_waiting_migrations(conn)
+        if posting_id is None:
+            return _list_marked(conn)
+        posting = owner.find_posting(conn, posting_id)
+        if posting is None:
+            raise ConfigError(f"no stored posting has the ID {posting_id!r}; nothing was written")
+        if mark is None:
+            return _show_history(conn, posting)
+        return _record_mark(conn, posting, mark)
+
+
+def _record_mark(conn: psycopg.Connection, posting: owner.Posting, mark: owner.Mark) -> int:
+    current = owner.current_status(conn, posting.posting_id)
+    if mark.status == "cleared" and (current is None or current.status == "cleared"):
+        print(f"{owner.name_of(posting)}\nnothing to unmark: it has no status; nothing was written")
+        return EXIT_OK
+    if current is not None and current.same_as(mark):
+        print(
+            f"{owner.name_of(posting)}\nalready {owner.describe(current)}, since "
+            f"{owner.when(current.recorded_at)}; nothing was written"
+        )
+        return EXIT_OK
+    stored = owner.record(conn, posting.posting_id, mark)
+    print(owner.name_of(posting))
+    if mark.status == "cleared" and current is not None:
+        print(f"unmarked (it was {owner.describe(current)}), at {owner.when(stored.recorded_at)}")
+    else:
+        print(f"{owner.describe(stored)}, recorded at {owner.when(stored.recorded_at)}")
+    for warning in owner.warnings_for(posting, mark):
+        print(f"warning: {warning}", file=sys.stderr)
+    return EXIT_OK
+
+
+def _list_marked(conn: psycopg.Connection) -> int:
+    rows = owner.marked(conn)
+    if not rows:
+        print("nothing is marked")
+        return EXIT_OK
+    for row in rows:
+        print(f"{owner.describe(row.status)} (since {owner.when(row.status.recorded_at)})")
+        print(f"  {owner.name_of(row.posting)}")
+    counts = Counter(row.status.status for row in rows)
+    parts = ", ".join(f"{counts[name]} {name}" for name in ("shortlisted", "applied", "dismissed"))
+    print(f"{len(rows)} posting(s) marked: {parts}")
+    return EXIT_OK
+
+
+def _show_history(conn: psycopg.Connection, posting: owner.Posting) -> int:
+    print(owner.name_of(posting))
+    print(
+        f"open: {'yes' if posting.is_open else 'no'}; current decision: {posting.outcome or 'none'}"
+    )
+    entries = owner.history(conn, posting.posting_id)
+    if not entries:
+        print("no status recorded")
+    for entry in entries:
+        print(f"  {owner.when(entry.recorded_at)}  {owner.describe(entry)}")
+    return EXIT_OK
+
+
+def _read_password(role: str) -> str:
+    """A hidden prompt at a terminal; otherwise one line from standard input."""
+    stream = sys.stdin
+    if stream is None:
+        raise ConfigError("no password was given; nothing was printed")
+    try:
+        if stream.isatty():
+            return getpass.getpass(f"New password for {role} (not shown; paste it, then Enter): ")
+        text = stream.read()
+    except (EOFError, KeyboardInterrupt):
+        raise ConfigError("no password was given; nothing was printed") from None
+    text = text.removesuffix("\n").removesuffix("\r")
+    if "\n" in text or "\r" in text:
+        raise roles.PasswordError("give the password as one line; nothing was printed")
+    return text
+
+
+def _role_password(args: argparse.Namespace) -> int:
+    """Print the SQL line that sets a role's password, from its SCRAM secret only (A73)."""
+    password = roles.check_password(_read_password(args.role))
+    print(roles.alter_role_line(args.role, roles.scram_secret(password)))
+    return EXIT_OK
 
 
 def _append(path: Path, text: str) -> None:

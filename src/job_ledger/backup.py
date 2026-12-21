@@ -65,7 +65,7 @@ HIGHEST_MAX_MB = 500
 RESTORE_URL_NAME = "RESTORE_DATABASE_URL"
 
 # The tables whose triggers reject every update, delete and truncate.
-APPEND_ONLY_TABLES = frozenset({"posting_events", "decisions", "matcher_versions"})
+APPEND_ONLY_TABLES = frozenset({"posting_events", "decisions", "matcher_versions", "owner_status"})
 
 # Symmetric AES-256 with the strongest key derivation gpg offers, no
 # compression (the dump is compressed already). The passphrase comes on
@@ -247,10 +247,7 @@ class Connection:
 
 def connection_from(url: str, name: str = "DATABASE_URL") -> Connection:
     """Split ``url`` into libpq environment variables, or fail without echoing it."""
-    try:
-        params = parse_database_url(url)
-    except DatabaseUrlError as error:
-        raise DatabaseUrlError(str(error).replace("DATABASE_URL", name, 1)) from None
+    params = parse_database_url(url, name)
     unknown = sorted(set(params) - set(_LIBPQ))
     if unknown:
         raise DatabaseUrlError(

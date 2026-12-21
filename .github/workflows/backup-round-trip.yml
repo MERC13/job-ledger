@@ -16,6 +16,7 @@ on:
       - "src/job_ledger/store.py"
       - "src/job_ledger/migrate.py"
       - "src/job_ledger/migrations/**"
+      - "src/job_ledger/owner.py"
       - "tests/backup_seed.py"
       - "tests/scenario.py"
       - "tests/fakes.py"

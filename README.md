@@ -74,7 +74,7 @@ set -a; . ./.env; set +a
 .venv/Scripts/python.exe -m job_ledger marked
 ```
 
-Without `--on`, `applied` records today. `marked ID` shows one posting's history. These commands exit 0 when done, also when nothing needed writing, 2 on a usage or configuration error (such as an unknown ID or a login as another role) and 3 on a database error (such as a waiting migration or a refused password). The two roles cannot log in until the owner gives each a password: `role-password` reads it at a hidden prompt and prints the one `alter role` line to run in Supabase's SQL editor, which holds a SCRAM secret made from the password and never the password itself (NEXT_STEPS.md, item 6):
+Without `--on`, `applied` records today. `marked ID` shows one posting's history. These commands exit 0 when done, also when nothing needed writing, 2 on a usage or configuration error (such as an unknown ID or a login as another role) and 3 on a database error (such as a waiting migration or a refused password). The two roles cannot log in until the owner gives each a password: `role-password` reads it at a hidden prompt, or as one line on standard input, and prints the one `alter role` line to run in Supabase's SQL editor, which holds a SCRAM secret made from the password and never the password itself (NEXT_STEPS.md, item 6):
 
 ```bash
 .venv/Scripts/python.exe -m job_ledger role-password job_ledger_owner

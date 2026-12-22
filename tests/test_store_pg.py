@@ -69,6 +69,8 @@ TABLES = {
     "label_sets",
     "label_items",
     "labels",
+    "second_source_entries",
+    "miss_rate_snapshots",
 }
 VIEWS = {
     "run_totals",
@@ -78,6 +80,7 @@ VIEWS = {
     "daily_list",
     "text_holds",
     "current_owner_status",
+    "missed_postings",
 }
 MIGRATIONS = [
     "0001_discovery",
@@ -89,6 +92,7 @@ MIGRATIONS = [
     "0007_prep_packets",
     "0008_applications",
     "0009_labels",
+    "0010_miss_rate",
 ]
 # Every function the migrations make; none may be run by an API role.
 FUNCTIONS = ("reject_change()", "check_text_removal()", "grant_app_roles()")

@@ -69,7 +69,7 @@ async function resettableProxy(host: string, port: number) {
 describe("the migration files", () => {
   it("are read with migrate.py's bootstrap", () => {
     expect(bootstrapSql()).toContain("create schema if not exists job_ledger;");
-    expect(migrations().map((item) => item.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(migrations().map((item) => item.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   });
 });
 
@@ -500,6 +500,50 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
       since: new Date("2026-12-15T20:00:00Z"),
     });
     expect(receipts?.monthToDate).toEqual({ allUsd: "0.382000", since: new Date("2027-01-01T00:00:00Z") });
+  });
+
+  it("reads a run's miss rate, with figures only where there is enough data", async () => {
+    const today = (await source.receipts(seeded.runs.today, NOW))?.missRate;
+    expect(today).toEqual({
+      computedAt: new Date("2027-01-15T13:35:00Z"),
+      listError: null,
+      status: "estimated",
+      counts: {
+        entriesListed: 60,
+        entriesInReach: 40,
+        entriesOutside: 18,
+        outsideInScope: 11,
+        entriesUnlinked: 2,
+        entriesMalformed: 1,
+        windowStart: new Date("2026-12-18T13:35:00Z"),
+        foundByFeeds: 40,
+        foundByList: 25,
+        foundByBoth: 20,
+        notOnBoard: 3,
+        missed: 5,
+        missedBoards: 4,
+      },
+      figures: {
+        total: 49.76,
+        totalLow: 46.02,
+        totalHigh: 65.31,
+        missedByFeeds: 0.196,
+        missedByFeedsLow: 0.131,
+        missedByFeedsHigh: 0.388,
+        missedByBoth: 0.096,
+      },
+    });
+    const yesterday = (await source.receipts(seeded.runs.yesterday, NOW))?.missRate;
+    expect(yesterday).toMatchObject({ status: "not_enough_data", figures: null, counts: { foundByBoth: 4 } });
+    const failed = (await source.receipts(seeded.runs.failed, NOW))?.missRate;
+    expect(failed).toEqual({
+      computedAt: new Date("2027-01-15T15:00:00Z"),
+      listError: "timeout: no answer in time",
+      status: null,
+      counts: null,
+      figures: null,
+    });
+    expect((await source.receipts(seeded.runs.old, NOW))?.missRate).toBeNull();
   });
 
   it("gives no receipts for a run that does not exist", async () => {

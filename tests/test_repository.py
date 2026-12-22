@@ -43,6 +43,7 @@ from job_ledger.drafts import draft_settings
 from job_ledger.http import ALLOWED_HOSTS
 from job_ledger.prep import prep_settings
 from job_ledger.pricing import PRICES
+from job_ledger.second_source import URL_VARIABLE, url_from_env
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -352,7 +353,12 @@ def test_the_company_list_secret_is_written_privately_and_removed() -> None:
 
 # What decisions read in the daily run, by the code's own names (SPEC.md 6.5).
 _DECISION_SECRETS = (*SECRET_NAMES, API_KEY_NAME)
-_DECISION_VARIABLES = (*VARIABLE_NAMES, PREP_RUN_CAP_VARIABLE, APPLY_RUN_CAP_VARIABLE)
+_DECISION_VARIABLES = (
+    *VARIABLE_NAMES,
+    PREP_RUN_CAP_VARIABLE,
+    APPLY_RUN_CAP_VARIABLE,
+    URL_VARIABLE,
+)
 _DISCOVER = re.compile(r"\bjob_ledger\s+discover\b")
 # "secrets.NAME", "vars.NAME", or the same written as secrets['NAME']. GitHub
 # reads context and secret names in any case, so the pattern does too.
@@ -425,6 +431,7 @@ def test_the_daily_run_decides_without_verbose_output_or_names() -> None:
     assert args.command == "discover"
     assert args.decide, "the daily run does not pass --decide"
     assert args.prep, "the daily run does not pass --prep"
+    assert args.miss_rate, "the daily run does not pass --miss-rate"
     assert not args.dry_run
     assert not args.show_names, "--show-names puts company names in the log"
     assert not args.verbose, "--verbose prints error details that can name the database"
@@ -535,7 +542,9 @@ def test_the_names_handed_over_are_the_ones_the_code_reads() -> None:
         SHARE_VARIABLE: "5",
         PREP_RUN_CAP_VARIABLE: "0.75",
         APPLY_RUN_CAP_VARIABLE: "0.60",
+        URL_VARIABLE: scenario.LIST_URL,
     }
+    assert url_from_env(environ) == scenario.LIST_URL
     assert set(environ) == {*_DECISION_SECRETS, *_DECISION_VARIABLES}
     settings = settings_from_env(environ)
     assert settings is not None

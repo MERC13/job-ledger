@@ -746,6 +746,11 @@ class PgStore:
     def __init__(self, conn: psycopg.Connection) -> None:
         self._conn = conn
 
+    @property
+    def connection(self) -> psycopg.Connection:
+        """The run's own connection, for a step that keeps its SQL beside its code."""
+        return self._conn
+
     def start_run(
         self, *, started_at: datetime, triggered_by: str, code_version: str, boards_listed: int
     ) -> int:

@@ -409,6 +409,7 @@ def test_a_role_cannot_log_in_before_the_owner_sets_its_password(pg_conn: Any) -
 
 
 def test_the_dashboard_logged_in_reads_every_row_past_row_level_security(story: Any) -> None:
+    scenario.miss_story(story)
     expected = {
         name: scalar(
             story, sql.SQL("select count(*) from job_ledger.{}").format(sql.Identifier(name))

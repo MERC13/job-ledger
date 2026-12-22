@@ -14,7 +14,9 @@ from job_ledger.boards import Adapter, FetchResult, Validator
 from job_ledger.claude import ApiFailure, ApiFailureKind
 from job_ledger.decide import DecisionSummary
 from job_ledger.discovery import RunReport, run_discovery
+from job_ledger.estimate import estimate
 from job_ledger.models import BoardConfig, ErrorKind, FetchError
+from job_ledger.second_source import MissRateSummary
 
 SECRETS = ("Example Co", "Missing Co", "Sample Co", "exampleco", "nosuchboard", "sampleco")
 
@@ -167,7 +169,7 @@ def test_markdown_is_a_valid_table_even_with_odd_names() -> None:
 
 def test_json_report_can_be_written_and_read_back() -> None:
     data = json.loads(json.dumps(report.to_dict(stored_report())))
-    assert data["report_version"] == 5
+    assert data["report_version"] == 6
     assert data["requests"] == {"sent": 2, "cap": 26}
     assert data["started_at"].startswith("2026-01-06T13:17:00")
 
@@ -365,7 +367,7 @@ def test_skipped_decisions_say_why() -> None:
 def test_the_worked_example_of_spec_6_5_in_every_format() -> None:
     result, summary = scenario.worked_example()
     data = report.to_dict(result, decisions=summary)
-    assert data["report_version"] == 5
+    assert data["report_version"] == 6
     decisions = data["decisions"]
     assert decisions["computed"] is True
     assert decisions["candidates"] == 7
@@ -460,6 +462,84 @@ def test_money_is_shown_with_two_to_six_places(amount: str, shown: str) -> None:
 
 
 # --- Prep packets (SPEC.md 6.4) ----------------------------------------------------
+
+
+def miss_rate(n1: int, n2: int, m: int) -> MissRateSummary:
+    return MissRateSummary(
+        requests_sent=2,
+        listed=60,
+        in_reach=40,
+        outside=18,
+        outside_in_scope=11,
+        unlinked=2,
+        malformed=1,
+        window_start=scenario.START,
+        window_end=scenario.START + timedelta(days=28),
+        not_on_board=3,
+        missed=n2 - m,
+        missed_boards=4,
+        estimate=estimate(n1, n2, m),
+    )
+
+
+def test_without_the_list_the_miss_rate_is_not_computed() -> None:
+    unread = MissRateSummary(list_error="timeout: no answer | in time", requests_sent=2)
+    for result, found, reason in (
+        (stored_report(), None, "--miss-rate was not given"),
+        (dry_report(), None, "a dry run stores nothing"),
+        (stored_report(), MissRateSummary.skipped("no address"), "no address"),
+    ):
+        data = report.to_dict(result, miss_rate=found)["miss_rate"]
+        assert data == {"computed": False, "skipped_because": reason, "list_error": None}
+        markdown = report.to_markdown(result, miss_rate=found)
+        assert f"### Miss rate\n\nNot computed: {reason}.\n" in markdown
+        assert f"Missed:   not computed ({reason})" in report.to_text(result, miss_rate=found)
+    data = report.to_dict(stored_report(), miss_rate=unread)["miss_rate"]
+    assert data["list_error"] == "timeout: no answer | in time"
+    assert "the public list could not be read (timeout: no answer \\| in time)" in (
+        report.to_markdown(stored_report(), miss_rate=unread)
+    )
+
+
+def test_the_worked_example_of_spec_6_2_in_every_format() -> None:
+    found = miss_rate(40, 25, 20)
+    data = report.to_dict(stored_report(), miss_rate=found)["miss_rate"]
+    assert data["computed"] is True
+    assert (data["total"], data["total_range"]) == (49.8, [46.0, 65.3])
+    assert data["missed_by_feeds"] == pytest.approx(0.196, abs=0.001)
+    assert (data["missed"], data["missed_boards"], data["not_on_board"]) == (5, 4, 3)
+    assert data["window"] == {
+        "from": "2026-01-05T13:17:00+00:00",
+        "to": "2026-02-02T13:17:00+00:00",
+    }
+    markdown = report.to_markdown(stored_report(), miss_rate=found)
+    assert "| Missed by the feeds | at least about 20% (range 13% to 39%) |" in markdown
+    assert "| Missed by the feeds and the list | about 10% |" in markdown
+    assert "| Jobs in scope, estimated | 50 (46 to 65) |" in markdown
+    assert "| On the list only | 5, on 4 boards not read |" in markdown
+    assert "| Outside reach | 11 in scope on systems not read |" in markdown
+    assert (
+        "Missed:   at least about 20% (range 13% to 39%); found by the feeds 40, by the public "
+        "list 25, by both 20; 11 more on systems not read"
+    ) in report.to_text(stored_report(), miss_rate=found)
+
+
+@pytest.mark.parametrize(
+    ("m", "words"),
+    [
+        (6, "not enough data: 6 found both ways, and 7 are needed"),
+        (0, "not estimable: no job was found both ways"),
+    ],
+)
+def test_no_share_is_shown_without_enough_data(m: int, words: str) -> None:
+    found = miss_rate(40, 25, m)
+    data = report.to_dict(stored_report(), miss_rate=found)["miss_rate"]
+    assert data["missed_by_feeds"] is None and data["total_range"] is None
+    for text in (
+        report.to_markdown(stored_report(), miss_rate=found),
+        report.to_text(stored_report(), miss_rate=found),
+    ):
+        assert words in text and "%" not in text.split("iss", 1)[1].split("Prep", 1)[0]
 
 
 def test_without_prep_the_packets_are_not_computed() -> None:

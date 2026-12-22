@@ -210,6 +210,40 @@ export interface MatcherVersion {
   firstUsedAt: Date;
 }
 
+/** A run's comparison with the public list and its estimate (section 6.2). */
+export interface MissRate {
+  computedAt: Date;
+  /** Why the list could not be read; null when it was. */
+  listError: string | null;
+  /** Null when the list could not be read. */
+  counts: {
+    entriesListed: number;
+    entriesInReach: number;
+    entriesOutside: number;
+    outsideInScope: number;
+    entriesUnlinked: number;
+    entriesMalformed: number;
+    windowStart: Date;
+    foundByFeeds: number;
+    foundByList: number;
+    foundByBoth: number;
+    notOnBoard: number;
+    missed: number;
+    missedBoards: number;
+  } | null;
+  status: "estimated" | "not_enough_data" | "not_estimable" | null;
+  /** Null unless the status is "estimated". Shares run from 0 to 1. */
+  figures: {
+    total: number;
+    totalLow: number;
+    totalHigh: number;
+    missedByFeeds: number;
+    missedByFeedsLow: number;
+    missedByFeedsHigh: number;
+    missedByBoth: number;
+  } | null;
+}
+
 export interface ReceiptsData {
   totals: RunTotals;
   companyStates: { coverage: Coverage; count: number }[];
@@ -222,6 +256,8 @@ export interface ReceiptsData {
   window: { allUsd: string; matchingUsd: string; calls: number; since: Date };
   monthToDate: { allUsd: string; since: Date };
   matcherVersions: MatcherVersion[];
+  /** Null when the run did not compare its boards with a public list. */
+  missRate: MissRate | null;
 }
 
 export interface CompaniesData {

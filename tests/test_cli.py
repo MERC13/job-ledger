@@ -22,8 +22,10 @@ from fakes import FakeClaude, MemoryStore, model_reply
 from job_ledger import cli
 from job_ledger.claude import ApiFailure, ApiFailureKind
 from job_ledger.config import load_boards
+from job_ledger.estimate import estimate
 from job_ledger.http import DEFAULT_USER_AGENT, PoliteClient
 from job_ledger.questions import make_question
+from job_ledger.second_source import MissRateSummary
 from job_ledger.store import RUN_LOCK_KEY
 
 LIST = """
@@ -473,6 +475,7 @@ def test_migrate_applies_once_then_has_nothing_to_do(
         "applied 0004_decisions\napplied 0005_text_retention\napplied 0006_owner_status\n"
         "applied 0007_prep_packets\napplied 0008_applications\n"
         "applied 0009_labels\n"
+        "applied 0010_miss_rate\n"
     )
     assert cli.main(["migrate"]) == cli.EXIT_OK
     assert capsys.readouterr().out == "nothing to apply: the database is up to date\n"
@@ -484,7 +487,7 @@ def test_discover_before_migrate_stops_before_any_request(
 ) -> None:
     assert cli.main(["discover", "--companies", str(companies)]) == cli.EXIT_DATABASE
     assert (
-        "9 migration(s) behind the code: run the migrate command first" in capsys.readouterr().err
+        "10 migration(s) behind the code: run the migrate command first" in capsys.readouterr().err
     )
     assert wire.requests == []
 
@@ -611,6 +614,7 @@ DECIDE_VARIABLES = (
     "CLAUDE_MONTHLY_BUDGET_USD",
     "MATCH_MONTHLY_CAP_USD",
     "PREP_RUN_CAP_USD",
+    "SECOND_SOURCE_URL",
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_CUSTOM_HEADERS",
     "PROFILE_TEXT",
@@ -683,7 +687,7 @@ def test_decide_judges_the_open_postings_and_reports_the_spending(
     assert memory_db.keys == [KEY]
     assert len(memory_db.claude.create_calls) == 3
     data = json.loads(report_path.read_text(encoding="utf-8"))
-    assert data["report_version"] == 5
+    assert data["report_version"] == 6
     assert data["decisions"]["computed"] is True
     assert data["decisions"]["candidates"] == 3
     assert data["decisions"]["model"] == {"match": 2, "no_match": 1}
@@ -959,6 +963,110 @@ def test_a_refusal_while_drafting_sets_the_exit_code(
     monkeypatch.setattr(cli, "READ_FLOOR", timedelta(0))
     memory_db.claude.replies = [ApiFailure(ApiFailureKind.NO_API_CREDIT, http_status=402)]
     assert decide(companies, "--draft") == cli.EXIT_API_REFUSED
+
+
+# --- discover --miss-rate ---------------------------------------------------------
+
+
+def a_miss_rate() -> MissRateSummary:
+    return MissRateSummary(
+        requests_sent=2,
+        listed=30,
+        in_reach=25,
+        outside=5,
+        outside_in_scope=4,
+        window_start=scenario.START,
+        window_end=scenario.START + timedelta(days=28),
+        not_on_board=1,
+        missed=5,
+        missed_boards=3,
+        estimate=estimate(40, 25, 20),
+    )
+
+
+def test_the_list_is_checked_after_the_boards_and_before_any_claude_call(
+    companies: Path,
+    memory_db: MemoryDatabase,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    asked: list[dict[str, Any]] = []
+
+    def check(**given: Any) -> MissRateSummary:
+        assert len(memory_db.store.postings) == 3
+        assert memory_db.claude.calls == []
+        asked.append(given)
+        return a_miss_rate()
+
+    monkeypatch.setenv("SECOND_SOURCE_URL", scenario.LIST_URL)
+    monkeypatch.setattr("job_ledger.second_source.run_miss_rate", check)
+    monkeypatch.setattr(MemoryStore, "connection", "the run's connection", raising=False)
+    memory_db.claude.replies = [model_reply("match")] * 3
+    report_path, summary_path = tmp_path / "report.json", tmp_path / "summary.md"
+    arguments = ["--report-json", str(report_path), "--summary-file", str(summary_path)]
+    assert decide(companies, "--miss-rate", *arguments) == cli.EXIT_OK
+    (given,) = asked
+    assert (given["conn"], given["run_id"]) == ("the run's connection", 1)
+    assert (given["url"], given["user_agent"]) == (scenario.LIST_URL, cli.DEFAULT_USER_AGENT)
+    assert len(memory_db.store.decisions) == 3
+    data = json.loads(report_path.read_text(encoding="utf-8"))["miss_rate"]
+    assert (data["found_by_feeds"], data["found_by_list"], data["found_by_both"]) == (40, 25, 20)
+    assert "### Miss rate" in summary_path.read_text(encoding="utf-8")
+    assert "Missed:   at least about 20% (range 13% to 39%)" in capsys.readouterr().out
+
+
+def test_without_an_address_the_list_is_skipped_and_the_postings_are_decided(
+    companies: Path, memory_db: MemoryDatabase, capsys: pytest.CaptureFixture[str]
+) -> None:
+    memory_db.claude.replies = [model_reply("match")] * 3
+    assert decide(companies, "--miss-rate") == cli.EXIT_OK
+    assert "Missed:   not computed (SECOND_SOURCE_URL is not set)" in capsys.readouterr().out
+    assert len(memory_db.store.decisions) == 3
+
+
+def test_miss_rate_needs_decide_and_an_address_on_the_lists_host(
+    companies: Path,
+    wire: Wire,
+    memory_db: MemoryDatabase,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main(["discover", "--companies", str(companies), "--miss-rate"]) == cli.EXIT_USAGE
+    assert "--miss-rate uses the settings of --decide" in capsys.readouterr().err
+    monkeypatch.setenv("SECOND_SOURCE_URL", "https://example.com/SENTINEL.json")
+    assert decide(companies, "--miss-rate") == cli.EXIT_USAGE
+    error = capsys.readouterr().err
+    assert "SECOND_SOURCE_URL must be the address of a .json file" in error
+    assert "SENTINEL" not in error
+    assert wire.requests == []
+
+
+def test_without_the_preferences_the_list_is_skipped_too(
+    companies: Path,
+    memory_db: MemoryDatabase,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("SECOND_SOURCE_URL", scenario.LIST_URL)
+    monkeypatch.setenv("PREFERENCES_TOML", "")
+    decide(companies, "--miss-rate")
+    assert "Missed:   not computed (PREFERENCES_TOML is empty)" in capsys.readouterr().out
+
+
+def test_a_fault_while_comparing_fails_the_run_after_the_decisions(
+    companies: Path, memory_db: MemoryDatabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(**given: Any) -> Any:
+        raise RuntimeError("invented")
+
+    monkeypatch.setenv("SECOND_SOURCE_URL", scenario.LIST_URL)
+    monkeypatch.setattr("job_ledger.second_source.run_miss_rate", fail)
+    monkeypatch.setattr(MemoryStore, "connection", None, raising=False)
+    memory_db.claude.replies = [model_reply("match")] * 3
+    assert decide(companies, "--miss-rate", "--prep", "--draft") == cli.EXIT_INTERNAL
+    assert len(memory_db.store.decisions) == 3
+    assert memory_db.store.runs[1]["status"] == "failed"
 
 
 def test_decide_cannot_be_a_dry_run(

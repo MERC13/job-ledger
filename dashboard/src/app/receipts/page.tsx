@@ -3,7 +3,7 @@ import Link from "next/link";
 import { openSource } from "../../data/open";
 import { WINDOW_DAYS } from "../../data/pg-source";
 import type { Coverage, ReceiptsData } from "../../data/types";
-import { count, short, usd, utcDate, utcTime } from "../../rules/format";
+import { count, percent, short, usd, utcDate, utcTime } from "../../rules/format";
 import { label } from "../../rules/labels";
 import { first, parseRunId, type SearchParams } from "../../rules/params";
 import { NotReady, RunLine } from "../../ui/parts";
@@ -232,6 +232,79 @@ function Spending65({ data }: { data: ReceiptsData }) {
   );
 }
 
+function MissRate62({ data }: { data: ReceiptsData }) {
+  const found = data.missRate;
+  if (found === null || found.counts === null) {
+    return (
+      <section>
+        <h2>Estimated miss rate (6.2)</h2>
+        <p>
+          {found === null
+            ? "Not computed: this run was not compared with a public list."
+            : `Not computed: the public list could not be read (${found.listError}).`}
+        </p>
+      </section>
+    );
+  }
+  const { counts: c, figures: f } = found;
+  return (
+    <section>
+      <h2>Estimated miss rate (6.2)</h2>
+      {f !== null ? (
+        <p>
+          The feeds missed at least about {percent(f.missedByFeeds)} of the jobs in scope on the systems this tool reads
+          (range {percent(f.missedByFeedsLow)} to {percent(f.missedByFeedsHigh)}). The feeds and the list are not
+          independent, so the real share is probably higher; the range covers chance only.
+        </p>
+      ) : (
+        <p>
+          {found.status === "not_enough_data"
+            ? `Not enough data: ${count(c.foundByBoth)} found both ways, and 7 are needed.`
+            : "Not estimable: no job was found both ways."}
+        </p>
+      )}
+      <table className="figures">
+        <tbody>
+          <tr><th>Found by the feeds</th><td>{count(c.foundByFeeds)}</td></tr>
+          <tr><th>Found by the public list</th><td>{count(c.foundByList)}</td></tr>
+          <tr><th>Found by both</th><td>{count(c.foundByBoth)}</td></tr>
+          <tr><th>On the list only</th><td>{count(c.missed)}</td></tr>
+          <tr><th>Boards those are on, not read</th><td>{count(c.missedBoards)}</td></tr>
+          <tr><th>Left out: their board was read without them</th><td>{count(c.notOnBoard)}</td></tr>
+          {f !== null ? (
+            <>
+              <tr>
+                <th>Jobs in scope, estimated</th>
+                <td>
+                  {count(Math.round(f.total))} ({count(Math.round(f.totalLow))} to {count(Math.round(f.totalHigh))})
+                </td>
+              </tr>
+              <tr><th>Missed by the feeds and the list</th><td>{percent(f.missedByBoth)}</td></tr>
+            </>
+          ) : null}
+          <tr><th>Entries listed</th><td>{count(c.entriesListed)}</td></tr>
+          <tr><th>Outside reach</th><td>{count(c.entriesOutside)}</td></tr>
+          <tr><th>of which in scope</th><td>{count(c.outsideInScope)}</td></tr>
+          <tr><th>Entries that could not be read</th><td>{count(c.entriesMalformed)}</td></tr>
+        </tbody>
+      </table>
+      <Sum
+        parts={[
+          ["on systems read", c.entriesInReach],
+          ["elsewhere", c.entriesOutside],
+          ["no posting in the link", c.entriesUnlinked],
+        ]}
+        total={c.entriesListed}
+        totalName="entries listed"
+      />
+      <p>
+        Window: {utcTime(c.windowStart)} to {utcTime(found.computedAt)}. Jobs outside reach are not part of the estimate.
+        The postings on the list only are in the database view <code>missed_postings</code>.
+      </p>
+    </section>
+  );
+}
+
 export default async function ReceiptsPage({
   searchParams,
 }: {
@@ -264,13 +337,13 @@ export default async function ReceiptsPage({
       {data !== null ? (
         <>
           <Coverage61 data={data} />
+          <MissRate62 data={data} />
           <Spending65 data={data} />
         </>
       ) : null}
       <section>
         <h2>Later receipts</h2>
         <ul>
-          <li>Estimated miss rate (6.2): not built yet, milestone 5.</li>
           <li>
             Matcher precision and recall (6.3): worked out from the owner&apos;s hand labels and printed by the owner&apos;s
             tool (accuracy).

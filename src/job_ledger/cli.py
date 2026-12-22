@@ -70,6 +70,7 @@ if TYPE_CHECKING:
     from job_ledger.drafts import DraftSettings, DraftSummary
     from job_ledger.forms import FormSource
     from job_ledger.prep import PrepSettings, PrepSummary
+    from job_ledger.second_source import ListClient, MissRateSummary
 
 EXIT_OK, EXIT_RUN_FAILED, EXIT_USAGE, EXIT_DATABASE, EXIT_INTERNAL = 0, 1, 2, 3, 4
 EXIT_API_REFUSED = 5
@@ -162,6 +163,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="also draft each application the owner asked for since the last run, within "
         "APPLY_RUN_CAP_USD (needs --decide); nothing is ever submitted",
+    )
+    discover.add_argument(
+        "--miss-rate",
+        action="store_true",
+        help="first compare the boards with the public list at SECOND_SOURCE_URL and estimate "
+        "what discovery misses (needs --decide)",
     )
     discover.add_argument("--verbose", action="store_true", help="log details of unexpected errors")
 
@@ -523,6 +530,13 @@ def make_forms(*, user_agent: str) -> FormSource:
     from job_ledger.forms import FormReader
 
     return FormReader(user_agent=user_agent)
+
+
+def make_list_client(*, user_agent: str) -> ListClient:
+    """The client the public list is read with (SPEC.md A18). Tests replace this with a fake one."""
+    from job_ledger.second_source import LIST_HOST
+
+    return PoliteClient(user_agent=user_agent, allowed_hosts=frozenset({LIST_HOST}))
 
 
 def _tolerate_unprintable(stream: Any) -> None:
@@ -1194,6 +1208,8 @@ def _discover(args: argparse.Namespace) -> int:
         raise ConfigError("--prep uses the settings of --decide, so give both")
     if args.draft and not args.decide:
         raise ConfigError("--draft uses the settings of --decide, so give both")
+    if args.miss_rate and not args.decide:
+        raise ConfigError("--miss-rate uses the settings of --decide, so give both")
     boards = load_boards(args.companies)
     user_agent = _user_agent()
     _check_output(args.report_json, "--report-json")
@@ -1222,6 +1238,17 @@ def _discover(args: argparse.Namespace) -> int:
         else:
             assert decisions is not None and decisions.skipped_because is not None
             drafts = DraftSummary.skipped(decisions.skipped_because)
+    list_url: str | None = None
+    miss_rate: MissRateSummary | None = None
+    if args.miss_rate:
+        from job_ledger.second_source import URL_VARIABLE, MissRateSummary, url_from_env
+
+        list_url = url_from_env(os.environ)
+        if settings is None:
+            assert decisions is not None and decisions.skipped_because is not None
+            miss_rate = MissRateSummary.skipped(decisions.skipped_because)
+        elif list_url is None:
+            miss_rate = MissRateSummary.skipped(f"{URL_VARIABLE} is not set")
     request_cap = request_cap_for(len(boards))
     total = len(boards)
     position = 0
@@ -1273,29 +1300,43 @@ def _discover(args: argparse.Namespace) -> int:
                 now=lambda: datetime.now(UTC),
             )
 
-    def draft_and_decide(store: PgStore, run_id: int) -> None:
-        try:
-            draft_applications(store, run_id)
-        except Exception:
-            decide_postings(store, run_id)
-            raise
-        decide_postings(store, run_id)
+    def check_against_list(store: PgStore, run_id: int) -> None:
+        nonlocal miss_rate
+        if settings is not None and list_url is not None:
+            from job_ledger.second_source import run_miss_rate
 
-    def prep_and_decide(store: PgStore, run_id: int) -> None:
+            miss_rate = run_miss_rate(
+                conn=store.connection,
+                run_id=run_id,
+                url=list_url,
+                prefs=settings.preferences,
+                client_factory=functools.partial(make_list_client, user_agent=user_agent),
+                user_agent=user_agent,
+                now=lambda: datetime.now(UTC),
+            )
+
+    def after_boards(store: PgStore, run_id: int) -> None:
         # The few postings the owner chose go before the backlog (A94, A107).
         # A fault in one step still fails the run, after the steps that follow.
-        try:
-            make_packets(store, run_id)
-        except Exception:
-            draft_and_decide(store, run_id)
-            raise
-        draft_and_decide(store, run_id)
+        steps = [check_against_list, make_packets, draft_applications, decide_postings]
+
+        def run_from(position: int) -> None:
+            if position == len(steps):
+                return
+            try:
+                steps[position](store, run_id)
+            except Exception:
+                run_from(position + 1)
+                raise
+            run_from(position + 1)
+
+        run_from(0)
 
     def run(store: PgStore | None) -> int:
         hook = None
         if store is not None and settings is not None:
             # Called after the last board, while the run still holds its lock.
-            hook = functools.partial(prep_and_decide, store)
+            hook = functools.partial(after_boards, store)
         with PoliteClient(user_agent=user_agent, limits=Limits(max_requests=request_cap)) as client:
             result = run_discovery(
                 boards,
@@ -1315,6 +1356,7 @@ def _discover(args: argparse.Namespace) -> int:
             "decisions": decisions,
             "prep": prep,
             "drafts": drafts,
+            "miss_rate": miss_rate,
         }
         sys.stdout.write(report.to_text(result, **shown))
         written = True

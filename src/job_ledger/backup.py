@@ -82,6 +82,7 @@ APPEND_ONLY_TABLES = frozenset(
         "label_sets",
         "label_items",
         "labels",
+        "miss_rate_snapshots",
     }
 )
 

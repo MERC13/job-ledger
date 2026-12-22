@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta
 from typing import Any
+from uuid import NAMESPACE_URL, uuid5
 
 from fakes import START, CountingClient, FakeSource, board, not_found, posting
 from job_ledger.discovery import READ_FLOOR, RunReport, run_discovery
@@ -808,3 +809,114 @@ def label_story(conn: Any) -> Any:
     stored = labels.newest_set(conn)
     assert stored is not None and stored.is_finished
     return stored
+
+
+# --- The public list --------------------------------------------------------
+#
+# One board whose feed is compared with an invented public list. The IDs have
+# the length of real ones, because the list is matched on them alone.
+
+LISTED = board("greenhouse", "listco", company="List Co", index=1)
+LIST_URL = "https://raw.githubusercontent.com/example/openings/main/listings.json"
+LIST_START = START + timedelta(days=400)
+
+
+def number(of: int) -> str:
+    return str(4_000_000 + of)
+
+
+def on_board(of: int, token: str = "listco") -> str:
+    """The address the list gives for one posting of a Greenhouse board."""
+    return f"https://job-boards.greenhouse.io/{token}/jobs/{number(of)}"
+
+
+def list_entry(url: str, **changes: Any) -> dict[str, Any]:
+    """One entry as the public list writes it, for an internship in the wanted country."""
+    entry = {
+        "id": str(uuid5(NAMESPACE_URL, url)),
+        "url": url,
+        "company_name": "Listed Co",
+        "title": "Software Engineering Intern",
+        "locations": ["Harbor City, CA"],
+        "active": True,
+        "is_visible": True,
+        "date_posted": 1_790_000_000,
+        "date_updated": 1_790_000_000,
+        "terms": ["Summer 2027"],
+    }
+    entry.update(changes)
+    return entry
+
+
+class FakeList(CountingClient):
+    """Stands in for the client that reads the public list."""
+
+    def __init__(self, content: Any, **more: Any) -> None:
+        super().__init__(count_robots=True, **more)
+        self.content = content
+        self.asked: list[str] = []
+        self.closed = False
+
+    def get_json(self, url: str, params: Any = None) -> Any:
+        self.requests_sent += 1
+        self.asked.append(url)
+        if isinstance(self.content, Exception):
+            raise self.content
+        return self.content
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def listed_intern(of: int, **changes: Any) -> Any:
+    values = {"title": "Software Engineering Intern", "location": "Harbor City, CA"}
+    values["locations"] = ("Harbor City, CA",)
+    return posting(LISTED, number(of), **{**values, **changes})
+
+
+def compare_once(
+    conn: Any, postings: Any, content: Any, *, days: float = 0, boards: Any = (LISTED,), **more: Any
+) -> Any:
+    """Read the board, then compare it with the list, as the daily run does. Returns the summary."""
+    from job_ledger.second_source import run_miss_rate
+    from job_ledger.store import PgStore
+
+    moment = LIST_START + timedelta(days=days)
+    content_of_board = postings if isinstance(postings, Exception) else list(postings)
+    client = FakeList(content, **more)
+    result: list[Any] = []
+
+    def check(run_id: int) -> None:
+        result.append(
+            run_miss_rate(
+                conn=conn,
+                run_id=run_id,
+                url=LIST_URL,
+                prefs=story_settings().preferences,
+                client_factory=lambda: client,
+                user_agent="example-reader/1.0",
+                now=lambda: moment + timedelta(minutes=5),
+            )
+        )
+
+    run_discovery(
+        list(boards),
+        client=CountingClient(),
+        store=PgStore(conn),
+        now=lambda: moment,
+        triggered_by="test",
+        code_version="test",
+        request_cap=22,
+        adapters={"greenhouse": FakeSource(boards={"listco": content_of_board}).adapter()},
+        before_finish=check,
+    )
+    assert client.closed
+    return result[0]
+
+
+def miss_story(conn: Any) -> Any:
+    """Nine jobs in the feed, eight of them on the list, which has two more of a board not read."""
+    feed = [listed_intern(n) for n in range(1, 10)]
+    entries = [list_entry(on_board(n)) for n in range(1, 9)]
+    entries += [list_entry(on_board(n, "newco"), date_posted=1_790_000_000 + n) for n in (21, 22)]
+    return compare_once(conn, feed, entries)

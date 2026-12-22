@@ -69,7 +69,7 @@ async function resettableProxy(host: string, port: number) {
 describe("the migration files", () => {
   it("are read with migrate.py's bootstrap", () => {
     expect(bootstrapSql()).toContain("create schema if not exists job_ledger;");
-    expect(migrations().map((item) => item.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(migrations().map((item) => item.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
   });
 });
 

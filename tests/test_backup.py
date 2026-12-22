@@ -558,6 +558,9 @@ FACTS = Facts(
         "application_packets": _table(1, "a" * 32, append_only=True, triggers="b" * 32),
         "application_questions": _table(4, "a" * 32, append_only=True, triggers="b" * 32),
         "application_approvals": _table(1, "a" * 32, append_only=True, triggers="b" * 32),
+        "label_sets": _table(1, "a" * 32, append_only=True, triggers="b" * 32),
+        "label_items": _table(4, "a" * 32, append_only=True, triggers="b" * 32),
+        "labels": _table(4, "a" * 32, append_only=True, triggers="b" * 32),
         "posting_events": _table(12, "6" * 32, append_only=True, triggers="7" * 32),
         "postings": _table(10, "8" * 32),
     },
@@ -672,6 +675,9 @@ LISTING = """;
 3411; 0 16510 TABLE DATA job_ledger application_packets postgres
 3412; 0 16520 TABLE DATA job_ledger application_questions postgres
 3413; 0 16530 TABLE DATA job_ledger application_requests postgres
+3414; 0 16540 TABLE DATA job_ledger label_sets postgres
+3415; 0 16550 TABLE DATA job_ledger label_items postgres
+3416; 0 16560 TABLE DATA job_ledger labels postgres
 3407; 0 16470 TABLE DATA job_ledger owner_sources postgres
 3408; 0 16480 TABLE DATA job_ledger prep_packets postgres
 3409; 0 16490 TABLE DATA job_ledger sources postgres
@@ -685,7 +691,7 @@ LISTING = """;
 
 def test_the_archive_listing_is_counted_not_printed() -> None:
     contents = backup.read_contents(LISTING)
-    assert contents.entries == 18
+    assert contents.entries == 21
     assert contents.pg_dump == "17.12"
     assert contents.table_data == set(FACTS.tables)
     assert contents.sequence_values == set(FACTS.sequences)
@@ -728,6 +734,9 @@ def test_an_identical_restore_is_the_same_line_by_line() -> None:
         "boards: 3 rows at dump, 3 restored, same",
         "claims: 5 rows at dump, 5 restored, same",
         "decisions: 9 rows at dump, 9 restored, same",
+        "label_items: 4 rows at dump, 4 restored, same",
+        "label_sets: 1 rows at dump, 1 restored, same",
+        "labels: 4 rows at dump, 4 restored, same",
         "matcher_versions: 1 rows at dump, 1 restored, same",
         "owner_sources: 1 rows at dump, 1 restored, same",
         "owner_status: 2 rows at dump, 2 restored, same",
@@ -807,8 +816,8 @@ def test_a_sequence_the_dump_did_not_have_is_a_difference() -> None:
 def test_every_restored_table_must_have_row_level_security_and_the_append_only_triggers() -> None:
     assert [line.ok for line in backup.properties(FACTS)] == [True, True]
     assert [line.text for line in backup.properties(FACTS)] == [
-        "row-level security: on for 14 of 14 tables",
-        "append-only triggers: in place on 12 of 12 tables",
+        "row-level security: on for 17 of 17 tables",
+        "append-only triggers: in place on 15 of 15 tables",
     ]
     open_table = _with_table(FACTS, "boards", replace(FACTS.tables["boards"], row_security=False))
     assert [line.ok for line in backup.properties(open_table)] == [False, True]

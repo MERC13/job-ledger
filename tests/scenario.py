@@ -790,3 +790,21 @@ def stored_application(conn: Any) -> int:
     )
     application_view.record_approval(conn, number, "ab" * 32)
     return number
+
+
+# --- Hand labels ------------------------------------------------------------
+
+
+def label_story(conn: Any) -> Any:
+    """Draw a sample from the decisions stored so far and answer yes to all of it."""
+    import random
+    from dataclasses import replace
+
+    from job_ledger import labels
+
+    drawn = labels.draw_set(conn, anyway=True, rng=random.Random(1))
+    for item in labels.items_of(conn, drawn):
+        labels.save(conn, replace(item, is_match=True))
+    stored = labels.newest_set(conn)
+    assert stored is not None and stored.is_finished
+    return stored

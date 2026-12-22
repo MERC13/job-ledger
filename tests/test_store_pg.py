@@ -66,6 +66,9 @@ TABLES = {
     "application_packets",
     "application_questions",
     "application_approvals",
+    "label_sets",
+    "label_items",
+    "labels",
 }
 VIEWS = {
     "run_totals",
@@ -85,6 +88,7 @@ MIGRATIONS = [
     "0006_owner_status",
     "0007_prep_packets",
     "0008_applications",
+    "0009_labels",
 ]
 # Every function the migrations make; none may be run by an API role.
 FUNCTIONS = ("reject_change()", "check_text_removal()", "grant_app_roles()")

@@ -38,8 +38,7 @@ pytestmark = pytest.mark.postgres
 # Invented, and used only against throwaway local databases.
 PASSWORD = "Invented0Password1For2Tests3Only4"
 DASHBOARD, OWNER = roles.ROLES
-# What the owner's tool reads; it writes four columns of owner_status and two
-# each of the other three tables of the owner's own.
+# What the owner's tool reads, and below it the columns it writes.
 OWNER_READS = {
     "schema_migrations",
     "boards",
@@ -57,12 +56,18 @@ OWNER_READS = {
     "application_packets",
     "application_questions",
     "application_approvals",
+    "label_sets",
+    "label_items",
+    "labels",
 }
 OWNER_WRITES = {
     "owner_status": {"posting_id", "status", "applied_on", "reason"},
     "owner_sources": {"posting_id", "url"},
     "application_requests": {"posting_id", "questions"},
     "application_approvals": {"application_id", "sha256"},
+    "label_sets": {"matcher_version", "matches", "model_rejects", "rule_rejects", "not_decided"},
+    "label_items": {"label_set_id", "position", "posting_id", "decision_id", "stratum", "shown"},
+    "labels": {"label_item_id", "is_match", "unsure", "rubric_fp"},
 }
 PRIVILEGES = ("select", "insert", "update", "delete", "truncate", "references", "trigger")
 S = scenario.STORY_ID
@@ -113,6 +118,7 @@ def story(pg_conn: Any) -> Any:
     scenario.mark_story(pg_conn)
     scenario.packet_story(pg_conn)
     scenario.stored_application(pg_conn)
+    scenario.label_story(pg_conn)
     return pg_conn
 
 

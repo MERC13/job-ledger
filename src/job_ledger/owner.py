@@ -1,11 +1,12 @@
 """The owner's command-line tool: shortlist, applied, dismiss, unmark, marked,
-add-source, packet, draft, application and approve.
+add-source, packet, draft, application, approve, label-sample, label and accuracy.
 
-It runs on the laptop (SPEC.md, A28, A69 to A74, A92 and A100). It reads the
+It runs on the laptop (SPEC.md, A28, A69 to A74, A92, A100 and A108). It reads the
 database address from OWNER_DATABASE_URL only, logs in as the role
 ``job_ledger_owner`` and writes only the owner's own tables: ``owner_status``,
-``owner_sources``, ``application_requests`` and ``application_approvals``,
-whose rows are never changed or removed: "unmark" adds a ``cleared`` row. It
+``owner_sources``, ``application_requests``, ``application_approvals`` and the
+three of the hand labels, whose rows are never changed or removed: "unmark"
+adds a ``cleared`` row. It
 reaches no job board and no company page, never calls Claude, never submits
 an application and takes no run lock.
 
@@ -37,6 +38,12 @@ PACKET_COMMAND = "packet"
 DRAFT_COMMAND = "draft"
 APPLICATION_COMMAND = "application"
 APPROVE_COMMAND = "approve"
+# The commands about hand labels: one draws the sample, one asks for labels,
+# one prints the figures. None takes a posting ID.
+SAMPLE_COMMAND = "label-sample"
+LABEL_COMMAND = "label"
+ACCURACY_COMMAND = "accuracy"
+LABEL_COMMANDS = (SAMPLE_COMMAND, LABEL_COMMAND, ACCURACY_COMMAND)
 COMMANDS = (
     *WRITE_COMMANDS,
     READ_COMMAND,
@@ -45,6 +52,7 @@ COMMANDS = (
     DRAFT_COMMAND,
     APPLICATION_COMMAND,
     APPROVE_COMMAND,
+    *LABEL_COMMANDS,
 )
 # The owner's addresses that one packet reads (A92).
 MAX_SOURCES = 5

@@ -167,7 +167,7 @@ def test_markdown_is_a_valid_table_even_with_odd_names() -> None:
 
 def test_json_report_can_be_written_and_read_back() -> None:
     data = json.loads(json.dumps(report.to_dict(stored_report())))
-    assert data["report_version"] == 3
+    assert data["report_version"] == 4
     assert data["requests"] == {"sent": 2, "cap": 26}
     assert data["started_at"].startswith("2026-01-06T13:17:00")
 
@@ -365,7 +365,7 @@ def test_skipped_decisions_say_why() -> None:
 def test_the_worked_example_of_spec_6_5_in_every_format() -> None:
     result, summary = scenario.worked_example()
     data = report.to_dict(result, decisions=summary)
-    assert data["report_version"] == 3
+    assert data["report_version"] == 4
     decisions = data["decisions"]
     assert decisions["computed"] is True
     assert decisions["candidates"] == 7
@@ -457,6 +457,89 @@ def test_a_clamped_share_and_a_refused_call_are_explained() -> None:
 )
 def test_money_is_shown_with_two_to_six_places(amount: str, shown: str) -> None:
     assert report.usd(Decimal(amount)) == shown
+
+
+# --- Prep packets (SPEC.md 6.4) ----------------------------------------------------
+
+
+def test_without_prep_the_packets_are_not_computed() -> None:
+    from job_ledger.prep import PrepSummary
+
+    for result, prep, reason in (
+        (stored_report(), None, "--prep was not given"),
+        (dry_report(), None, "a dry run stores nothing"),
+        (stored_report(), PrepSummary.skipped("PROFILE_TEXT is empty"), "PROFILE_TEXT is empty"),
+    ):
+        data = report.to_dict(result, prep=prep)
+        assert data["prep"] == {"computed": False, "skipped_because": reason}
+        markdown = report.to_markdown(result, prep=prep)
+        assert f"### Prep packets\n\nNot computed: {reason}.\n" in markdown
+        assert f"Prep:     not computed ({reason})" in report.to_text(result, prep=prep)
+
+
+def test_the_prep_story_in_every_format() -> None:
+    store = MemoryStore()
+    summary = scenario.prep_story(store, store.mark, store.add_source)
+    ((_, packet),) = store.packets
+    cost = report.usd(packet.cost)
+    result = stored_report()
+    data = report.to_dict(result, prep=summary)
+    prep = data["prep"]
+    assert (prep["requests"], prep["already_made"], prep["made"]) == (1, 0, 1)
+    assert prep["sources"] == {"attempted": 3, "fetched": 2, "blocked": 1, "failed": 0}
+    assert (prep["lines"], prep["quote_checks"]) == (6, {"passed": 4, "failed": 1})
+    assert prep["second_pass"] == {
+        "supported": 1,
+        "partly_supported": 1,
+        "not_supported": 1,
+        "not_checkable": 1,
+    }
+    assert prep["claims"] == {"shown": 1, "flagged": 1, "dropped": 4}
+    assert {k: v for k, v in prep["dropped"].items() if v} == {
+        "no_citation": 1,
+        "quote_not_found": 1,
+        "not_supported": 1,
+        "not_checkable": 1,
+    }
+    # Every line is shown, flagged or dropped, and every dropped one has one reason.
+    assert sum(prep["claims"].values()) == prep["lines"]
+    assert sum(prep["dropped"].values()) == prep["claims"]["dropped"]
+    assert (prep["spending"]["calls"], prep["spending"]["cost_usd"]) == (6, cost)
+    assert json.loads(json.dumps(data)) == data
+    markdown = report.to_markdown(result, prep=summary)
+    for line in (
+        "| Shortlisted postings | 1 |",
+        "| Packets made | 1 |",
+        "| Not made | none |",
+        "| Waiting for a later run | none |",
+        "| Sources | attempted 3, fetched 2, blocked 1 |",
+        "| Quote checks | passed 4, failed 1 |",
+        "| Claims | shown 1, flagged 1, dropped 4 |",
+        f"| Cost | ${cost} of a $3.00 cap |",
+        "| Calls stopped | no |",
+    ):
+        assert f"\n{line}\n" in markdown
+    text = report.to_text(result, prep=summary)
+    assert (
+        "Prep:     1 shortlisted, 0 with a packet already, 1 made, not made: none, "
+        f"waiting: none; 6 calls, ${cost} of a $3.00 cap\n"
+    ) in text
+    for output in (json.dumps(data), markdown, text):
+        for private in ("Story Co", "storyco", "example.com/about", "hikers", "Python"):
+            assert private not in output
+
+
+def test_a_refused_prep_call_is_explained() -> None:
+    store = MemoryStore()
+    summary = scenario.prep_once(
+        store,
+        FakeClaude([ApiFailure(ApiFailureKind.NO_API_CREDIT, http_status=402)]),
+        before=lambda: store.mark(scenario.STORY_ID[1], "shortlisted"),
+    )
+    markdown = report.to_markdown(stored_report(), prep=summary)
+    assert "| Waiting for a later run | no API credit 1 |" in markdown
+    assert "| Calls stopped | no API credit |" in markdown
+    assert "\nThe Claude API refused calls, so the run exits 5.\n" in markdown
 
 
 def test_the_decisions_report_holds_no_reason_title_or_posting_id() -> None:

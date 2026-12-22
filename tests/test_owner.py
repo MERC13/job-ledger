@@ -131,6 +131,8 @@ def test_a_title_cannot_send_a_terminal_its_escape_sequences() -> None:
         ["unmark", "greenhouse:exampleco:1"],
         ["marked"],
         ["marked", "greenhouse:exampleco:1"],
+        ["add-source", "greenhouse:exampleco:1", "https://www.example.com/about"],
+        ["packet", "greenhouse:exampleco:1"],
     ],
 )
 def test_the_owner_commands_read_only_owner_database_url(
@@ -157,6 +159,9 @@ def test_the_owner_commands_read_only_owner_database_url(
         (["dismiss", "greenhouse:exampleco:1", "--reason", "a\nb"], "one line"),
         (["dismiss", "greenhouse:exampleco:1", "--reason", "x" * 200], "200 characters"),
         (["shortlist", "  "], "the posting ID is empty"),
+        (["add-source", "greenhouse:exampleco:1", "http://www.example.com/about"], "https"),
+        (["add-source", "greenhouse:exampleco:1", "https://127.0.0.1/about"], "address"),
+        (["packet", ""], "the posting ID is empty"),
     ],
 )
 def test_a_bad_request_is_refused_before_any_connection(

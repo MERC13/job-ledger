@@ -65,7 +65,18 @@ HIGHEST_MAX_MB = 500
 RESTORE_URL_NAME = "RESTORE_DATABASE_URL"
 
 # The tables whose triggers reject every update, delete and truncate.
-APPEND_ONLY_TABLES = frozenset({"posting_events", "decisions", "matcher_versions", "owner_status"})
+APPEND_ONLY_TABLES = frozenset(
+    {
+        "posting_events",
+        "decisions",
+        "matcher_versions",
+        "owner_status",
+        "owner_sources",
+        "prep_packets",
+        "sources",
+        "claims",
+    }
+)
 
 # Symmetric AES-256 with the strongest key derivation gpg offers, no
 # compression (the dump is compressed already). The passphrase comes on

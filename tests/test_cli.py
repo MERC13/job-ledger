@@ -8,6 +8,7 @@ import logging
 import os
 import sys
 from collections.abc import Callable
+from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ import httpx
 import psycopg
 import pytest
 
+import scenario
 from fakes import FakeClaude, MemoryStore, model_reply
 from job_ledger import cli
 from job_ledger.claude import ApiFailure, ApiFailureKind
@@ -468,6 +470,7 @@ def test_migrate_applies_once_then_has_nothing_to_do(
     assert capsys.readouterr().out == (
         "applied 0001_discovery\napplied 0002_daily_run\napplied 0003_listed_boards\n"
         "applied 0004_decisions\napplied 0005_text_retention\napplied 0006_owner_status\n"
+        "applied 0007_prep_packets\n"
     )
     assert cli.main(["migrate"]) == cli.EXIT_OK
     assert capsys.readouterr().out == "nothing to apply: the database is up to date\n"
@@ -479,7 +482,7 @@ def test_discover_before_migrate_stops_before_any_request(
 ) -> None:
     assert cli.main(["discover", "--companies", str(companies)]) == cli.EXIT_DATABASE
     assert (
-        "6 migration(s) behind the code: run the migrate command first" in capsys.readouterr().err
+        "7 migration(s) behind the code: run the migrate command first" in capsys.readouterr().err
     )
     assert wire.requests == []
 
@@ -605,6 +608,7 @@ DECIDE_VARIABLES = (
     "MATCH_RUN_CAP_USD",
     "CLAUDE_MONTHLY_BUDGET_USD",
     "MATCH_MONTHLY_CAP_USD",
+    "PREP_RUN_CAP_USD",
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_CUSTOM_HEADERS",
     "PROFILE_TEXT",
@@ -677,7 +681,7 @@ def test_decide_judges_the_open_postings_and_reports_the_spending(
     assert memory_db.keys == [KEY]
     assert len(memory_db.claude.create_calls) == 3
     data = json.loads(report_path.read_text(encoding="utf-8"))
-    assert data["report_version"] == 3
+    assert data["report_version"] == 4
     assert data["decisions"]["computed"] is True
     assert data["decisions"]["candidates"] == 3
     assert data["decisions"]["model"] == {"match": 2, "no_match": 1}
@@ -716,6 +720,118 @@ def test_decide_settings_that_cannot_work_stop_the_run_before_any_request(
     assert message in capsys.readouterr().err
     assert wire.requests == []
     assert memory_db.store.runs == {}
+
+
+def test_prep_runs_before_the_decisions_and_reports_counts_only(
+    companies: Path,
+    memory_db: MemoryDatabase,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    memory_db.claude.replies = [model_reply("match")] * 3
+    assert decide(companies) == cli.EXIT_OK
+    shortlisted = min(memory_db.store.postings)
+    text = memory_db.store.postings[shortlisted]["posting"].description_text
+    memory_db.store.mark(shortlisted, "shortlisted")
+    memory_db.store.add_source(shortlisted, scenario.ABOUT_URL)
+    # The boards were read moments ago, so this run reads none and decides nothing new.
+    monkeypatch.setattr(cli, "READ_FLOOR", timedelta(0))
+    reader = scenario.FakeReader(scenario.page())
+    agents: list[str] = []
+
+    def make_reader(urls: Any, *, user_agent: str) -> Any:
+        agents.append(user_agent)
+        return reader(urls)
+
+    monkeypatch.setattr(cli, "make_reader", make_reader)
+    line = ("SENTINEL-CLAIM.", [scenario.cite(0, text, text)])
+    memory_db.claude.replies = [
+        scenario.cited_reply(line),
+        scenario.check_reply(note="SENTINEL-NOTE."),
+        scenario.suggest_reply("SENTINEL-SUGGESTION."),
+    ]
+    report_path, summary_path = tmp_path / "report.json", tmp_path / "summary.md"
+    capsys.readouterr()
+    arguments = ["--report-json", str(report_path), "--summary-file", str(summary_path)]
+    assert decide(companies, "--prep", *arguments) == cli.EXIT_OK
+    assert agents == [cli.DEFAULT_USER_AGENT]
+    written = capsys.readouterr()
+    report_text = report_path.read_text(encoding="utf-8")
+    summary = summary_path.read_text(encoding="utf-8")
+    data = json.loads(report_text)["prep"]
+    assert (data["computed"], data["requests"], data["made"]) == (True, 1, 1)
+    assert data["sources"] == {"attempted": 2, "fetched": 2, "blocked": 0, "failed": 0}
+    assert data["spending"]["run_cap_usd"] == "3.00"
+    assert "| Claims | shown 1 |" in summary
+    assert "Prep:     1 shortlisted, 0 with a packet already, 1 made" in written.out
+    # The packet's calls count in the window that decisions then read.
+    window = json.loads(report_text)["spending"]["window_31_days"]
+    assert Decimal(window["total_usd"]) > Decimal(window["matching_usd"])
+    everything = report_text + summary + written.out + written.err
+    for private in ("SENTINEL", "example.com/about", shortlisted, "About us"):
+        assert private not in everything
+
+
+def test_prep_needs_decide_and_a_cap_that_can_be_read(
+    companies: Path,
+    wire: Wire,
+    memory_db: MemoryDatabase,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    command = ["discover", "--companies", str(companies), "--prep"]
+    assert cli.main(command) == cli.EXIT_USAGE
+    assert "--prep uses the settings of --decide" in capsys.readouterr().err
+    monkeypatch.setenv("PREP_RUN_CAP_USD", "lots")
+    assert decide(companies, "--prep") == cli.EXIT_USAGE
+    assert "PREP_RUN_CAP_USD" in capsys.readouterr().err
+    assert wire.requests == []
+
+
+def test_prep_is_skipped_with_the_decisions_when_the_profile_is_missing(
+    companies: Path,
+    memory_db: MemoryDatabase,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("PROFILE_TEXT", "")
+    path = tmp_path / "report.json"
+    assert decide(companies, "--prep", "--report-json", str(path)) == cli.EXIT_OK
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["prep"] == {"computed": False, "skipped_because": "PROFILE_TEXT is empty"}
+
+
+def test_a_fault_in_prep_fails_the_run_after_the_decisions(
+    companies: Path, memory_db: MemoryDatabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail() -> Any:
+        raise RuntimeError("invented")
+
+    monkeypatch.setattr(memory_db.store, "prep_requests", fail)
+    memory_db.claude.replies = [model_reply("match")] * 3
+    assert decide(companies, "--prep") == cli.EXIT_INTERNAL
+    assert len(memory_db.store.decisions) == 3
+    assert memory_db.store.runs[1]["status"] == "failed"
+
+
+@pytest.mark.parametrize(
+    ("kind", "code"),
+    [("no_api_credit", cli.EXIT_API_REFUSED), ("request_rejected", cli.EXIT_INTERNAL)],
+)
+def test_a_refusal_during_prep_sets_the_exit_code(
+    kind: str,
+    code: int,
+    companies: Path,
+    memory_db: MemoryDatabase,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    memory_db.claude.replies = [model_reply("match")] * 3
+    assert decide(companies) == cli.EXIT_OK
+    memory_db.store.mark(min(memory_db.store.postings), "shortlisted")
+    monkeypatch.setattr(cli, "READ_FLOOR", timedelta(0))
+    memory_db.claude.replies = [ApiFailure(ApiFailureKind(kind), http_status=400)]
+    assert decide(companies, "--prep") == code
 
 
 def test_decide_cannot_be_a_dry_run(

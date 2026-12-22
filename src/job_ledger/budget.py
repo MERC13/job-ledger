@@ -7,6 +7,9 @@ reserve, its most possible cost:
 2. the budget: what every purpose together may spend in the last 31 days;
 3. the share: what matching may spend in the same 31 days, never more than the budget.
 
+Prep (milestone 7) has its own run cap, ``PREP_RUN_CAP_USD``, and draws on the
+same budget; the matching share does not apply to it (A22).
+
 The 31-day totals are read once, at the start of the run, under the run
 lock; the run's own spending is added as it goes.
 """
@@ -35,6 +38,8 @@ RUN_CAP_VARIABLE = "MATCH_RUN_CAP_USD"
 BUDGET_VARIABLE = "CLAUDE_MONTHLY_BUDGET_USD"
 SHARE_VARIABLE = "MATCH_MONTHLY_CAP_USD"
 LIMIT_VARIABLES = (RUN_CAP_VARIABLE, BUDGET_VARIABLE, SHARE_VARIABLE)
+PREP_RUN_CAP_VARIABLE = "PREP_RUN_CAP_USD"
+DEFAULT_PREP_RUN_CAP = Decimal("3.00")
 
 # The not-decided causes a refusal names.
 CAP_REACHED = "cap_reached"
@@ -73,6 +78,11 @@ def limits_from_env(environ: Mapping[str, str]) -> Limits:
     )
 
 
+def prep_run_cap_from_env(environ: Mapping[str, str]) -> Decimal:
+    """What one run may spend on prep packets: $3.00 when unset (A22)."""
+    return _dollars(environ, PREP_RUN_CAP_VARIABLE, DEFAULT_PREP_RUN_CAP, places=2)
+
+
 def _dollars(
     environ: Mapping[str, str],
     name: str,
@@ -103,6 +113,8 @@ class Ledger:
     window_all: Decimal
     window_matching: Decimal
     run_spent: Decimal = Decimal(0)
+    # False for prep: only matching has a share of the budget.
+    matching: bool = True
 
     def refusal(self, reserve: Decimal) -> str | None:
         """The limit a call with this reserve would break, or None when it may be made."""
@@ -110,7 +122,7 @@ class Ledger:
             return CAP_REACHED
         if self.window_all + self.run_spent + reserve > self.limits.budget:
             return MONTHLY_BUDGET_REACHED
-        if self.window_matching + self.run_spent + reserve > min(
+        if self.matching and self.window_matching + self.run_spent + reserve > min(
             self.limits.share, self.limits.budget
         ):
             return MATCHING_SHARE_REACHED

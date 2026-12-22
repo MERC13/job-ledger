@@ -4,7 +4,8 @@ The report holds counts and reasons only: no posting titles or text. Company
 names and board tokens appear only when ``show_names`` is set, because the
 real company list is private and reports reach logs. Decisions and the
 spending receipt (SPEC.md 6.5) are counts and amounts too: never a decision's
-reason, a posting ID, the profile or the preferences.
+reason, a posting ID, the profile or the preferences. So are the prep packets
+(6.4): never a claim, a quote, a source's address or a suggestion.
 """
 
 from __future__ import annotations
@@ -18,8 +19,9 @@ from job_ledger.models import BoardRecord, Outcome, public_system
 
 if TYPE_CHECKING:
     from job_ledger.decide import DecisionSummary
+    from job_ledger.prep import PrepSummary
 
-REPORT_VERSION = 3
+REPORT_VERSION = 4
 NOT_COMPUTED = "not computed"
 # How much of a fingerprint the report shows.
 FINGERPRINT_CHARS = 12
@@ -49,11 +51,15 @@ def _reason(record: BoardRecord) -> str:
 
 
 def to_dict(
-    report: RunReport, *, show_names: bool = False, decisions: DecisionSummary | None = None
+    report: RunReport,
+    *,
+    show_names: bool = False,
+    decisions: DecisionSummary | None = None,
+    prep: PrepSummary | None = None,
 ) -> dict[str, Any]:
     """Return the report as plain data, ready to be written as JSON.
 
-    Without ``decisions``, the decisions are reported as not computed.
+    Without ``decisions`` or ``prep``, those are reported as not computed.
     """
     rows = []
     for record in report.records:
@@ -118,6 +124,7 @@ def to_dict(
             for warning in record.warnings
         ],
         "board_results": rows,
+        "prep": _prep(report, prep),
         "decisions": _decisions(report, decisions),
         "spending": _spending(decisions),
     }
@@ -152,6 +159,61 @@ def _decisions(report: RunReport, decisions: DecisionSummary | None) -> dict[str
         "waiting_after_run": dict(decisions.waiting_after_run),
         "open_total": decisions.open_total,
         "open_with_outcome": decisions.open_with_outcome,
+    }
+
+
+def _prep(report: RunReport, prep: PrepSummary | None) -> dict[str, Any]:
+    """The run's prep packets (SPEC.md 6.4), as counts."""
+    if prep is None:
+        reason: str | None = (
+            "a dry run stores nothing" if report.dry_run else "--prep was not given"
+        )
+    else:
+        reason = prep.skipped_because
+    if prep is None or reason is not None or prep.spending is None:
+        return {"computed": False, "skipped_because": reason}
+    receipt = prep.spending
+    return {
+        "computed": True,
+        "skipped_because": None,
+        "requests": prep.requests,
+        "already_made": prep.already_made,
+        "made": prep.made,
+        "not_made": dict(prep.not_made),
+        "waiting": dict(prep.waiting),
+        # Of the packets stored in this run.
+        "sources": dict(prep.sources),
+        "lines": prep.lines,
+        "quote_checks": {"passed": prep.quotes_passed, "failed": prep.quotes_failed},
+        "second_pass": dict(prep.verdicts),
+        "claims": dict(prep.claims),
+        "dropped": dict(prep.dropped),
+        # Of every packet the run worked on, one that then waited included.
+        "spending": {
+            "purpose": "prep",
+            "model": receipt.model,
+            "prices_checked": receipt.prices_checked,
+            "token_counts": receipt.token_counts,
+            "calls": receipt.calls,
+            "tokens": {
+                "input": receipt.input_tokens,
+                "output": receipt.output_tokens,
+                "cache_write": receipt.cache_write_tokens,
+                "cache_read": receipt.cache_read_tokens,
+            },
+            "cost_usd": usd(receipt.cost),
+            "run_cap_usd": usd(receipt.run_cap),
+            "refusals": receipt.refusals,
+            "cut_off": receipt.cut_off,
+            "invalid": receipt.invalid,
+            "unavailable": receipt.unavailable,
+            "reserve_exceeded": receipt.reserve_exceeded,
+            "stopped": receipt.stopped,
+            "window_31_days_usd": usd(receipt.window_total),
+            "budget_usd": usd(receipt.budget),
+            "month_to_date_usd": usd(receipt.month_total),
+            "api_refused": prep.api_refused,
+        },
     }
 
 
@@ -305,6 +367,49 @@ def _decisions_markdown(data: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _counts(counts: dict[str, int]) -> str:
+    """The counts above zero in words, or "none"."""
+    return ", ".join(f"{_cause(name)} {count}" for name, count in counts.items() if count) or "none"
+
+
+def _prep_markdown(data: dict[str, Any]) -> list[str]:
+    prep = data["prep"]
+    lines = ["### Prep packets", ""]
+    if not prep["computed"]:
+        return [*lines, f"Not computed: {_cell(prep['skipped_because'])}.", ""]
+    spending = prep["spending"]
+    stopped = spending["stopped"]
+    checks = prep["quote_checks"]
+    lines += [
+        "| Prep | Value |",
+        "| --- | --- |",
+        f"| Shortlisted postings | {prep['requests']} |",
+        f"| Packet made in an earlier run | {prep['already_made']} |",
+        f"| Packets made | {prep['made']} |",
+        f"| Not made | {_counts(prep['not_made'])} |",
+        f"| Waiting for a later run | {_counts(prep['waiting'])} |",
+        f"| Sources | {_counts(prep['sources'])} |",
+        f"| Lines written by the model | {prep['lines']} |",
+        f"| Quote checks | passed {checks['passed']}, failed {checks['failed']} |",
+        f"| Second pass | {_counts(prep['second_pass'])} |",
+        f"| Claims | {_counts(prep['claims'])} |",
+        f"| Dropped because | {_counts(prep['dropped'])} |",
+        f"| Model | {_cell(spending['model'])} (prices checked {spending['prices_checked']}) |",
+        f"| Calls | {spending['calls']}, after {spending['token_counts']} token counts |",
+        f"| Tokens | {_counts(spending['tokens'])} |",
+        f"| Cost | ${spending['cost_usd']} of a ${spending['run_cap_usd']} cap |",
+        f"| Unusable answers | refused {spending['refusals']}, cut off {spending['cut_off']}, "
+        f"invalid {spending['invalid']} |",
+        f"| API unavailable | {spending['unavailable']} |",
+        f"| Over their reserve | {spending['reserve_exceeded']} |",
+        f"| Calls stopped | {_cause(stopped) if stopped else 'no'} |",
+        "",
+    ]
+    if spending["api_refused"]:
+        lines += ["The Claude API refused calls, so the run exits 5.", ""]
+    return lines
+
+
 def _spending_markdown(data: dict[str, Any]) -> list[str]:
     spending = data["spending"]
     if spending is None:
@@ -356,10 +461,14 @@ def _moment(iso: str | None) -> str:
 
 
 def to_markdown(
-    report: RunReport, *, show_names: bool = False, decisions: DecisionSummary | None = None
+    report: RunReport,
+    *,
+    show_names: bool = False,
+    decisions: DecisionSummary | None = None,
+    prep: PrepSummary | None = None,
 ) -> str:
     """Return the report as Markdown, for a GitHub Actions job summary."""
-    data = to_dict(report, show_names=show_names, decisions=decisions)
+    data = to_dict(report, show_names=show_names, decisions=decisions, prep=prep)
     lines = [
         f"## {_heading(report)}",
         "",
@@ -390,6 +499,7 @@ def to_markdown(
             "A dry run writes nothing and has no stored state, so only boards and postings seen are computed.",
             "",
         ]
+    lines += _prep_markdown(data)
     lines += _decisions_markdown(data)
     lines += _spending_markdown(data)
     for title, items in (
@@ -482,6 +592,21 @@ def _decisions_line(data: dict[str, Any]) -> str:
     )
 
 
+def _prep_line(data: dict[str, Any]) -> str:
+    prep = data["prep"]
+    if not prep["computed"]:
+        return f"Prep:     {NOT_COMPUTED} ({prep['skipped_because']})"
+    spending = prep["spending"]
+    stopped = spending["stopped"]
+    return (
+        f"Prep:     {prep['requests']} shortlisted, {prep['already_made']} with a packet already, "
+        f"{prep['made']} made, not made: {_counts(prep['not_made'])}, waiting: "
+        f"{_counts(prep['waiting'])}; {spending['calls']} calls, ${spending['cost_usd']} of a "
+        f"${spending['run_cap_usd']} cap"
+        + (f"; calls stopped: {_cause(stopped)}" if stopped else "")
+    )
+
+
 def _spending_line(data: dict[str, Any]) -> str | None:
     spending = data["spending"]
     if spending is None:
@@ -497,10 +622,14 @@ def _spending_line(data: dict[str, Any]) -> str | None:
 
 
 def to_text(
-    report: RunReport, *, show_names: bool = False, decisions: DecisionSummary | None = None
+    report: RunReport,
+    *,
+    show_names: bool = False,
+    decisions: DecisionSummary | None = None,
+    prep: PrepSummary | None = None,
 ) -> str:
     """Return the totals as plain text, for the terminal."""
-    data = to_dict(report, show_names=show_names, decisions=decisions)
+    data = to_dict(report, show_names=show_names, decisions=decisions, prep=prep)
     boards = data["boards"]
     companies = data["companies"]
     postings = data["postings"]
@@ -516,6 +645,7 @@ def to_text(
         f"{companies['not_covered']} not covered",
         "Postings: " + _postings_line(postings),
         f"Requests: {report.requests_sent} sent of at most {report.request_cap}",
+        _prep_line(data),
         _decisions_line(data),
     ]
     spending = _spending_line(data)

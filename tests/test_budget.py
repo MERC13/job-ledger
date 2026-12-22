@@ -15,10 +15,12 @@ from job_ledger.budget import (
     MATCHING_SHARE_REACHED,
     MAX_BUDGET,
     MONTHLY_BUDGET_REACHED,
+    PREP_RUN_CAP_VARIABLE,
     WINDOW,
     Ledger,
     Limits,
     limits_from_env,
+    prep_run_cap_from_env,
 )
 from job_ledger.claude import Usage
 from job_ledger.config import ConfigError
@@ -148,6 +150,23 @@ def test_the_budget_binds_at_35() -> None:
     ledger = Ledger(limits(), window_all=Decimal("34.90"), window_matching=Decimal("10"))
     # 34.90 + 0.115 = 35.015 > 35
     assert ledger.refusal(Decimal("0.115")) == MONTHLY_BUDGET_REACHED
+
+
+def test_prep_has_its_own_cap_and_no_share() -> None:
+    assert prep_run_cap_from_env({}) == Decimal("3.00")
+    assert prep_run_cap_from_env({PREP_RUN_CAP_VARIABLE: "0.50"}) == Decimal("0.50")
+    for bad in ("1.005", "-1", "three", "1000"):
+        with pytest.raises(ConfigError, match=PREP_RUN_CAP_VARIABLE):
+            prep_run_cap_from_env({PREP_RUN_CAP_VARIABLE: bad})
+    used = {"window_all": Decimal("30"), "window_matching": Decimal("25")}
+    assert Ledger(limits(), **used).refusal(Decimal("0.5")) == MATCHING_SHARE_REACHED
+    prep = Ledger(limits(run_cap="3.00"), **used, matching=False)
+    assert prep.refusal(Decimal("3")) is None
+    prep.add(Decimal("2.6"))
+    assert prep.refusal(Decimal("0.5")) == CAP_REACHED
+    assert Ledger(limits(run_cap="9"), **used, matching=False).refusal(Decimal("5.01")) == (
+        MONTHLY_BUDGET_REACHED
+    )
 
 
 def test_the_budget_is_checked_before_the_share() -> None:

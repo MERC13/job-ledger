@@ -84,6 +84,9 @@ class FetchError(Exception):
         self.kind = kind
         self.detail = detail
         self.http_status = http_status
+        # Where a redirect of robots.txt points. Kept out of ``detail`` and
+        # the message, because it is an address.
+        self.location: str | None = None
 
 
 @dataclass(frozen=True)

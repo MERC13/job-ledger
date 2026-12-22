@@ -1,10 +1,12 @@
-"""The owner's command-line tool: shortlist, applied, dismiss, unmark and marked.
+"""The owner's command-line tool: shortlist, applied, dismiss, unmark, marked,
+add-source and packet.
 
-It runs on the laptop (SPEC.md, A28 and A69 to A74). It reads the database
-address from OWNER_DATABASE_URL only, logs in as the role ``job_ledger_owner``
-and writes only ``job_ledger.owner_status``, whose rows are never changed or
-removed: "unmark" adds a ``cleared`` row. It reaches no job board, never calls
-Claude and takes no run lock.
+It runs on the laptop (SPEC.md, A28, A69 to A74 and A92). It reads the
+database address from OWNER_DATABASE_URL only, logs in as the role
+``job_ledger_owner`` and writes only ``job_ledger.owner_status`` and
+``job_ledger.owner_sources``, whose rows are never changed or removed:
+"unmark" adds a ``cleared`` row. It reaches no job board and no company page,
+never calls Claude and takes no run lock.
 
 What it prints names postings, titles and companies, for the owner's own
 terminal; it never prints the database address.
@@ -26,6 +28,12 @@ ROLE = "job_ledger_owner"
 # The commands that write a status, and the one that only reads.
 WRITE_COMMANDS = ("shortlist", "applied", "dismiss", "unmark")
 READ_COMMAND = "marked"
+# The commands about prep packets: one adds an address, one prints a packet.
+SOURCE_COMMAND = "add-source"
+PACKET_COMMAND = "packet"
+COMMANDS = (*WRITE_COMMANDS, READ_COMMAND, SOURCE_COMMAND, PACKET_COMMAND)
+# The owner's addresses that one packet reads (A92).
+MAX_SOURCES = 5
 MAX_REASON = 199
 # A posting ID is "<system>:<board>:<posting>" (SPEC.md, 2.1); this only
 # keeps a pasted paragraph from being looked up.
@@ -163,13 +171,20 @@ order by s.recorded_at desc, s.owner_status_id desc
 """
 
 
+_SOURCES = """
+select url from job_ledger.owner_sources where posting_id = %s order by owner_source_id
+"""
+
+_INSERT_SOURCE = "insert into job_ledger.owner_sources (posting_id, url) values (%s, %s)"
+
+
 def check_role(conn: psycopg.Connection) -> None:
-    """Refuse any login but the owner role, whose grants keep the tool to owner_status."""
+    """Refuse any login but the owner role, whose grants keep the tool to the owner's own rows."""
     row = conn.execute(_CURRENT_USER).fetchone()
     if row is None or row[0] != ROLE:
         raise ConfigError(
             f"{URL_NAME} must log in as {ROLE} (on Supabase's pooler, {ROLE}.<project ref>), "
-            "whose rights are limited to the owner's statuses; nothing was read or written"
+            "whose rights are limited to the owner's own rows; nothing was read or written"
         )
 
 
@@ -191,6 +206,14 @@ def record(conn: psycopg.Connection, posting_id: str, mark: Mark) -> Status:
     row = conn.execute(_INSERT, (posting_id, mark.status, mark.applied_on, mark.reason)).fetchone()
     assert row is not None
     return Status(*row)
+
+
+def sources_of(conn: psycopg.Connection, posting_id: str) -> list[str]:
+    return [row[0] for row in conn.execute(_SOURCES, (posting_id,)).fetchall()]
+
+
+def add_source(conn: psycopg.Connection, posting_id: str, url: str) -> None:
+    conn.execute(_INSERT_SOURCE, (posting_id, url))
 
 
 def marked(conn: psycopg.Connection) -> list[Marked]:

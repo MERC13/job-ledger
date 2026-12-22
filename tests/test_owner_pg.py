@@ -38,7 +38,8 @@ pytestmark = pytest.mark.postgres
 # Invented, and used only against throwaway local databases.
 PASSWORD = "Invented0Password1For2Tests3Only4"
 DASHBOARD, OWNER = roles.ROLES
-# What the owner's tool reads; it writes four columns of owner_status.
+# What the owner's tool reads; it writes four columns of owner_status and two
+# of owner_sources.
 OWNER_READS = {
     "schema_migrations",
     "boards",
@@ -48,8 +49,15 @@ OWNER_READS = {
     "current_decisions",
     "owner_status",
     "current_owner_status",
+    "owner_sources",
+    "prep_packets",
+    "sources",
+    "claims",
 }
-OWNER_WRITES = {"posting_id", "status", "applied_on", "reason"}
+OWNER_WRITES = {
+    "owner_status": {"posting_id", "status", "applied_on", "reason"},
+    "owner_sources": {"posting_id", "url"},
+}
 PRIVILEGES = ("select", "insert", "update", "delete", "truncate", "references", "trigger")
 S = scenario.STORY_ID
 
@@ -93,10 +101,11 @@ def refused(conn: Any, statement: Any) -> type[psycopg.Error]:
 
 @pytest.fixture
 def story(pg_conn: Any) -> Any:
-    """The decision story and the owner's statuses on it: rows in every table and view."""
+    """The decision story, the owner's statuses and a packet: rows in every table and view."""
     migrate(pg_conn)
     scenario.decision_story(PgStore(pg_conn))
     scenario.mark_story(pg_conn)
+    scenario.packet_story(pg_conn)
     return pg_conn
 
 
@@ -107,7 +116,8 @@ def test_owner_statuses_cannot_be_changed_or_removed(story: Any) -> None:
     for statement in (
         "update job_ledger.owner_status set status = 'cleared'",
         "delete from job_ledger.owner_status",
-        "truncate job_ledger.owner_status",
+        # Without "cascade", the packets that name a status refuse it first.
+        "truncate job_ledger.owner_status cascade",
     ):
         with pytest.raises(psycopg.errors.RestrictViolation, match="append-only"):
             story.execute(statement)
@@ -311,26 +321,28 @@ def test_the_dashboard_may_read_every_table_and_view_and_nothing_else(pg_conn: A
             ), (table, column, privilege)
 
 
-def test_the_owner_tool_may_read_what_it_shows_and_write_four_columns(pg_conn: Any) -> None:
+def test_the_owner_tool_may_read_what_it_shows_and_write_six_columns(pg_conn: Any) -> None:
     migrate(pg_conn)
     assert _privileges(pg_conn, OWNER) == {(name, "select") for name in OWNER_READS}
-    inserts = {
-        column
-        for (column,) in pg_conn.execute(
-            "select attname from pg_attribute where attrelid = 'job_ledger.owner_status'::regclass"
-            " and attnum > 0 and has_column_privilege(%s, attrelid, attnum, 'insert')",
-            (OWNER,),
-        ).fetchall()
-    }
-    assert inserts == OWNER_WRITES
-    for privilege in ("update", "references"):
-        assert not scalar(
-            pg_conn,
-            "select has_any_column_privilege(%s, 'job_ledger.owner_status', %s)",
-            OWNER,
-            privilege,
-        )
-    others = (TABLES | VIEWS) - {"owner_status"}
+    for table, columns in OWNER_WRITES.items():
+        inserts = {
+            column
+            for (column,) in pg_conn.execute(
+                "select attname from pg_attribute where attrelid = %s::regclass"
+                " and attnum > 0 and has_column_privilege(%s, attrelid, attnum, 'insert')",
+                (f"job_ledger.{table}", OWNER),
+            ).fetchall()
+        }
+        assert inserts == columns
+        for privilege in ("update", "references"):
+            assert not scalar(
+                pg_conn,
+                "select has_any_column_privilege(%s, %s, %s)",
+                OWNER,
+                f"job_ledger.{table}",
+                privilege,
+            )
+    others = (TABLES | VIEWS) - set(OWNER_WRITES)
     for name in sorted(others):
         assert not scalar(
             pg_conn,
@@ -461,6 +473,12 @@ def test_the_owner_logged_in_records_a_status_and_nothing_else(story: Any) -> No
             "delete from job_ledger.owner_status",
             "truncate job_ledger.owner_status",
             f"insert into job_ledger.decisions (posting_id) values ('{S[1]}')",
+            "insert into job_ledger.owner_sources (posting_id, url, recorded_at)"
+            f" values ('{S[1]}', 'https://www.example.com/', now())",
+            "delete from job_ledger.owner_sources",
+            "update job_ledger.prep_packets set calls = 0",
+            "insert into job_ledger.claims (packet_id, position, text, status)"
+            " values (1, 99, 'x', 'dropped')",
             "update job_ledger.postings set title = title",
             "delete from job_ledger.boards",
             "create table job_ledger.scratch (id integer)",

@@ -74,7 +74,7 @@ log = logging.getLogger(__name__)
 DEFAULT_MODEL = "claude-opus-5-5"
 PURPOSE = "matching"
 # Model calls stop after this long, so a slow model cannot run into the
-# job's own time limit (45 minutes).
+# job's own time limit (90 minutes).
 TIME_LIMIT = timedelta(minutes=20)
 # Model calls stop after this many answers in a row that the API could not give.
 UNAVAILABLE_LIMIT = 3
@@ -150,9 +150,14 @@ class Candidate:
     content_hash: str
     # The posting's latest event now.
     seen_event_id: int
-    # 1: an event in this run; 2: any other; 3: the model's answer failed last time.
+    # 1: new, or an event in this run; 2: any other; 3: the model's answer failed last time.
     priority: int
     current: CurrentDecision | None
+
+    @property
+    def waiting(self) -> bool:
+        """Not new, so a part of matching's share is kept from it (A122)."""
+        return self.priority > 1
 
 
 @dataclass(frozen=True)
@@ -218,6 +223,8 @@ class SpendingReceipt:
     budget: Decimal
     share: Decimal
     share_clamped: bool
+    # The part of the share kept for new postings (A122).
+    kept_for_new: Decimal
     token_counts: int = 0
     calls: int = 0
     input_tokens: int = 0
@@ -505,7 +512,9 @@ class _Run:
             self._not_decided(candidate, TIME_LIMIT_REACHED, tags)
             return
         # A check that needs no request: a zero budget or cap makes none at all.
-        refusal = self.ledger.refusal(self.lower)
+        # New postings come first in the queue, so the first waiting one that is
+        # refused has only waiting ones after it.
+        refusal = self.ledger.refusal(self.lower, waiting=candidate.waiting)
         if refusal is not None:
             self._stop(refusal, refusal)
             self._not_decided(candidate, refusal, tags)
@@ -523,7 +532,7 @@ class _Run:
             # This posting alone could cost more than a run may spend.
             self._not_decided(candidate, CAP_REACHED, tags)
             return
-        refusal = self.ledger.refusal(reserve)
+        refusal = self.ledger.refusal(reserve, waiting=candidate.waiting)
         if refusal is not None:
             self._stop(refusal, refusal)
             self._not_decided(candidate, refusal, tags)
@@ -725,6 +734,7 @@ class _Run:
             budget=limits.budget,
             share=limits.share,
             share_clamped=limits.share_clamped,
+            kept_for_new=limits.kept_for_new,
             token_counts=self.token_counts,
             calls=self.calls,
             input_tokens=self.usage["input"],

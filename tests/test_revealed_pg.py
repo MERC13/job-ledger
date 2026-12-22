@@ -284,6 +284,11 @@ def test_the_owners_postings_are_judged_before_revealed_ones(conn: Any) -> None:
     queue = list(PgStore(conn).decision_candidates(3, "version"))
     assert queue[0].posting_id == f"greenhouse:newco:{number(25)}"
     assert [candidate.priority for candidate in queue] == [1] + [2] * 12
+    # Nobody judged it, so the next day it is still new, and still first (A122).
+    daily(conn, source, entries, days=3)
+    queue = list(PgStore(conn).decision_candidates(4, "version"))
+    assert queue[0].posting_id == f"greenhouse:newco:{number(25)}"
+    assert [candidate.waiting for candidate in queue] == [False] + [True] * 12
 
 
 @pytest.mark.parametrize(

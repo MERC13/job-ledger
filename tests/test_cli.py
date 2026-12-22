@@ -690,7 +690,7 @@ def test_decide_judges_the_open_postings_and_reports_the_spending(
     assert memory_db.keys == [KEY]
     assert len(memory_db.claude.create_calls) == 3
     data = json.loads(report_path.read_text(encoding="utf-8"))
-    assert data["report_version"] == 7
+    assert data["report_version"] == 8
     assert data["decisions"]["computed"] is True
     assert data["decisions"]["candidates"] == 3
     assert data["decisions"]["model"] == {"match": 2, "no_match": 1}

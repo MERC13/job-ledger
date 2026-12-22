@@ -6,6 +6,8 @@ reserve, its most possible cost:
 1. the run cap: what this run may spend;
 2. the budget: what every purpose together may spend in the last 31 days;
 3. the share: what matching may spend in the same 31 days, never more than the budget.
+   A posting that waited from an earlier run may use only two thirds of it: the last
+   third is kept for the postings runs find new (A122).
 
 Prep (milestone 7) and applying (milestone 8) have their own run caps,
 ``PREP_RUN_CAP_USD`` and ``APPLY_RUN_CAP_USD``, and draw on the same budget; the
@@ -21,7 +23,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import timedelta
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 
 from job_ledger.config import ConfigError
 
@@ -61,6 +63,11 @@ class Limits:
     # True when MATCH_MONTHLY_CAP_USD was set above the budget and was lowered
     # to it. The default share is lowered too, but nobody asked for it.
     share_clamped: bool
+
+    @property
+    def kept_for_new(self) -> Decimal:
+        """The part of the share that postings waiting from earlier runs may not use (A122)."""
+        return (self.share / 3).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
 
 
 def limits_from_env(environ: Mapping[str, str]) -> Limits:
@@ -124,15 +131,20 @@ class Ledger:
     # False for prep and applying: only matching has a share of the budget.
     matching: bool = True
 
-    def refusal(self, reserve: Decimal) -> str | None:
-        """The limit a call with this reserve would break, or None when it may be made."""
+    def refusal(self, reserve: Decimal, *, waiting: bool = False) -> str | None:
+        """The limit a call with this reserve would break, or None when it may be made.
+
+        ``waiting`` is for a posting that is not new: a third of the share is
+        kept from it, so a long backlog cannot leave new postings unjudged.
+        """
         if self.run_spent + reserve > self.limits.run_cap:
             return CAP_REACHED
         if self.window_all + self.run_spent + reserve > self.limits.budget:
             return MONTHLY_BUDGET_REACHED
-        if self.matching and self.window_matching + self.run_spent + reserve > min(
-            self.limits.share, self.limits.budget
-        ):
+        share = min(self.limits.share, self.limits.budget)
+        if waiting:
+            share -= self.limits.kept_for_new
+        if self.matching and self.window_matching + self.run_spent + reserve > share:
             return MATCHING_SHARE_REACHED
         return None
 

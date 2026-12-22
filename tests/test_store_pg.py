@@ -1428,8 +1428,11 @@ def test_both_stores_agree_on_a_longer_story(pg_conn: Any) -> None:
     priorities = {c.posting_id.rsplit(":", 1)[1]: c.priority for c in pg_days[4][0]}
     assert priorities == {"1": 2, "6": 2, "Zed": 3}
     assert pg_days[4][1].waiting["output_cut_off"] == 1
-    # Day 6, a new version: nothing is last.
-    assert {candidate.priority for candidate in pg_days[5][0]} == {2}
+    # Day 6, a new version: nothing is last. Zed, found new on day 1 and never
+    # judged, counts as new again (A122); what was judged before waits.
+    priorities = {c.posting_id.rsplit(":", 1)[1]: c.priority for c in pg_days[5][0]}
+    assert priorities.pop("Zed") == 1
+    assert set(priorities.values()) == {2}
     missing = scalar(
         pg_conn,
         "select count(*) from job_ledger.open_postings p left join job_ledger.current_decisions d"

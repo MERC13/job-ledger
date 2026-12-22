@@ -499,6 +499,8 @@ class MemoryStore:
                 and same_content
             ):
                 priority = 3
+            elif not backlog and (decision is None or decision["outcome"] == "not_decided"):
+                priority = 1
             else:
                 priority = 2
             if row["text_cleared_at"] is not None:

@@ -2,8 +2,19 @@
 import { describe, expect, it } from "vitest";
 
 import { LOAD_ENV, ownerCommands } from "../../src/rules/commands";
-import { postingIdFrom, postingPath, safeHref, shellQuote, usd, utcTime } from "../../src/rules/format";
+import { percent, postingIdFrom, postingPath, safeHref, shellQuote, usd, utcTime } from "../../src/rules/format";
 import { causeLabel, label } from "../../src/rules/labels";
+
+describe("percent", () => {
+  it.each([
+    [0, "0%"],
+    [0.196, "20%"],
+    [0.994, "99%"],
+    [1, "100%"],
+  ])("writes %j as %j", (share, expected) => {
+    expect(percent(share)).toBe(expected);
+  });
+});
 
 describe("safeHref", () => {
   it.each([

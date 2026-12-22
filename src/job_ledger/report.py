@@ -6,7 +6,8 @@ real company list is private and reports reach logs. Decisions and the
 spending receipt (SPEC.md 6.5) are counts and amounts too: never a decision's
 reason, a posting ID, the profile or the preferences. So are the prep packets
 (6.4): never a claim, a quote, a source's address or a suggestion. So are the
-applications (6.6): never a question, an answer or a resume line.
+applications (6.6): never a question, an answer or a resume line. So is the
+miss rate (6.2): never an entry of the public list.
 """
 
 from __future__ import annotations
@@ -23,8 +24,9 @@ if TYPE_CHECKING:
     from job_ledger.drafts import DraftSummary
     from job_ledger.metered import CallSpending
     from job_ledger.prep import PrepSummary
+    from job_ledger.second_source import MissRateSummary
 
-REPORT_VERSION = 5
+REPORT_VERSION = 6
 NOT_COMPUTED = "not computed"
 # How much of a fingerprint the report shows.
 FINGERPRINT_CHARS = 12
@@ -60,10 +62,12 @@ def to_dict(
     decisions: DecisionSummary | None = None,
     prep: PrepSummary | None = None,
     drafts: DraftSummary | None = None,
+    miss_rate: MissRateSummary | None = None,
 ) -> dict[str, Any]:
     """Return the report as plain data, ready to be written as JSON.
 
-    Without ``decisions``, ``prep`` or ``drafts``, those are reported as not computed.
+    Without ``decisions``, ``prep``, ``drafts`` or ``miss_rate``, those are
+    reported as not computed.
     """
     rows = []
     for record in report.records:
@@ -128,6 +132,7 @@ def to_dict(
             for warning in record.warnings
         ],
         "board_results": rows,
+        "miss_rate": _miss_rate(report, miss_rate),
         "prep": _prep(report, prep),
         "applying": _applying(report, drafts),
         "decisions": _decisions(report, decisions),
@@ -164,6 +169,57 @@ def _decisions(report: RunReport, decisions: DecisionSummary | None) -> dict[str
         "waiting_after_run": dict(decisions.waiting_after_run),
         "open_total": decisions.open_total,
         "open_with_outcome": decisions.open_with_outcome,
+    }
+
+
+def _miss_rate(report: RunReport, found: MissRateSummary | None) -> dict[str, Any]:
+    """The comparison with the public list and the estimate (SPEC.md 6.2), as counts."""
+    if found is None:
+        reason: str | None = (
+            "a dry run stores nothing" if report.dry_run else "--miss-rate was not given"
+        )
+    else:
+        reason = found.skipped_because
+    if found is None or reason is not None:
+        return {"computed": False, "skipped_because": reason, "list_error": None}
+    if found.estimate is None:
+        return {"computed": False, "skipped_because": None, "list_error": found.list_error}
+    figures = found.estimate.figures
+    return {
+        "computed": True,
+        "skipped_because": None,
+        "list_error": None,
+        "requests": found.requests_sent,
+        # Entries listed now. "outside" is on systems this tool does not read.
+        "entries": {
+            "listed": found.listed,
+            "in_reach": found.in_reach,
+            "outside": found.outside,
+            "outside_in_scope": found.outside_in_scope,
+            "unlinked": found.unlinked,
+            "malformed": found.malformed,
+        },
+        "window": {"from": _iso(found.window_start), "to": _iso(found.window_end)},
+        # In-scope jobs in the window.
+        "found_by_feeds": found.estimate.n1,
+        "found_by_list": found.estimate.n2,
+        "found_by_both": found.estimate.m,
+        "not_on_board": found.not_on_board,
+        "missed": found.missed,
+        "missed_boards": found.missed_boards,
+        "status": found.estimate.status,
+        "total": round(figures.total, 1) if figures else None,
+        "total_range": [round(figures.total_low, 1), round(figures.total_high, 1)]
+        if figures
+        else None,
+        "missed_by_feeds": round(figures.missed_by_feeds, 4) if figures else None,
+        "missed_by_feeds_range": [
+            round(figures.missed_by_feeds_low, 4),
+            round(figures.missed_by_feeds_high, 4),
+        ]
+        if figures
+        else None,
+        "missed_by_both": round(figures.missed_by_both, 4) if figures else None,
     }
 
 
@@ -413,6 +469,67 @@ def _counts(counts: dict[str, int]) -> str:
     return ", ".join(f"{_cause(name)} {count}" for name, count in counts.items() if count) or "none"
 
 
+def _percent(share: float) -> str:
+    return f"{share * 100:.0f}%"
+
+
+def _miss_rate_words(data: dict[str, Any]) -> str:
+    """The estimate in one sentence, or why there is none (A19)."""
+    found = data["miss_rate"]
+    if found["status"] == "not_estimable":
+        return "not estimable: no job was found both ways"
+    if found["status"] == "not_enough_data":
+        return f"not enough data: {found['found_by_both']} found both ways, and 7 are needed"
+    low, high = found["missed_by_feeds_range"]
+    return (
+        f"at least about {_percent(found['missed_by_feeds'])} "
+        f"(range {_percent(low)} to {_percent(high)})"
+    )
+
+
+def _miss_rate_reason(found: dict[str, Any]) -> str:
+    if found["list_error"] is not None:
+        return f"the public list could not be read ({found['list_error']})"
+    return str(found["skipped_because"])
+
+
+def _miss_rate_markdown(data: dict[str, Any]) -> list[str]:
+    found = data["miss_rate"]
+    lines = ["### Miss rate", ""]
+    if not found["computed"]:
+        return [*lines, f"Not computed: {_cell(_miss_rate_reason(found))}.", ""]
+    entries, window = found["entries"], found["window"]
+    lines += [
+        "| Miss rate | Value |",
+        "| --- | --- |",
+        f"| Missed by the feeds | {_miss_rate_words(data)} |",
+    ]
+    if found["missed_by_both"] is not None:
+        low, high = found["total_range"]
+        lines += [
+            f"| Missed by the feeds and the list | about {_percent(found['missed_by_both'])} |",
+            f"| Jobs in scope, estimated | {found['total']:.0f} ({low:.0f} to {high:.0f}) |",
+        ]
+    lines += [
+        f"| Found by the feeds | {found['found_by_feeds']} |",
+        f"| Found by the public list | {found['found_by_list']} |",
+        f"| Found by both | {found['found_by_both']} |",
+        f"| On the list only | {found['missed']}, on {found['missed_boards']} boards not read |",
+        f"| Left out: their board was read without them | {found['not_on_board']} |",
+        f"| Window | {_moment(window['from'])} to {_moment(window['to'])} |",
+        f"| Entries listed now | {entries['listed']}: {entries['in_reach']} on systems this tool "
+        f"reads, {entries['outside']} elsewhere, {entries['unlinked']} with no posting in the "
+        f"link; {entries['malformed']} unreadable |",
+        f"| Outside reach | {entries['outside_in_scope']} in scope on systems not read |",
+        "",
+        "Of the jobs in scope on the three systems this tool reads. The feeds and the list are "
+        "not independent, so the real share is probably higher; the range covers chance only. "
+        "Jobs outside reach are not part of it.",
+        "",
+    ]
+    return lines
+
+
 def _prep_markdown(data: dict[str, Any]) -> list[str]:
     prep = data["prep"]
     lines = ["### Prep packets", ""]
@@ -544,9 +661,17 @@ def to_markdown(
     decisions: DecisionSummary | None = None,
     prep: PrepSummary | None = None,
     drafts: DraftSummary | None = None,
+    miss_rate: MissRateSummary | None = None,
 ) -> str:
     """Return the report as Markdown, for a GitHub Actions job summary."""
-    data = to_dict(report, show_names=show_names, decisions=decisions, prep=prep, drafts=drafts)
+    data = to_dict(
+        report,
+        show_names=show_names,
+        decisions=decisions,
+        prep=prep,
+        drafts=drafts,
+        miss_rate=miss_rate,
+    )
     lines = [
         f"## {_heading(report)}",
         "",
@@ -577,6 +702,7 @@ def to_markdown(
             "A dry run writes nothing and has no stored state, so only boards and postings seen are computed.",
             "",
         ]
+    lines += _miss_rate_markdown(data)
     lines += _prep_markdown(data)
     lines += _applying_markdown(data)
     lines += _decisions_markdown(data)
@@ -671,6 +797,17 @@ def _decisions_line(data: dict[str, Any]) -> str:
     )
 
 
+def _miss_rate_line(data: dict[str, Any]) -> str:
+    found = data["miss_rate"]
+    if not found["computed"]:
+        return f"Missed:   {NOT_COMPUTED} ({_miss_rate_reason(found)})"
+    return (
+        f"Missed:   {_miss_rate_words(data)}; found by the feeds {found['found_by_feeds']}, by the "
+        f"public list {found['found_by_list']}, by both {found['found_by_both']}; "
+        f"{found['entries']['outside_in_scope']} more on systems not read"
+    )
+
+
 def _prep_line(data: dict[str, Any]) -> str:
     prep = data["prep"]
     if not prep["computed"]:
@@ -722,9 +859,17 @@ def to_text(
     decisions: DecisionSummary | None = None,
     prep: PrepSummary | None = None,
     drafts: DraftSummary | None = None,
+    miss_rate: MissRateSummary | None = None,
 ) -> str:
     """Return the totals as plain text, for the terminal."""
-    data = to_dict(report, show_names=show_names, decisions=decisions, prep=prep, drafts=drafts)
+    data = to_dict(
+        report,
+        show_names=show_names,
+        decisions=decisions,
+        prep=prep,
+        drafts=drafts,
+        miss_rate=miss_rate,
+    )
     boards = data["boards"]
     companies = data["companies"]
     postings = data["postings"]
@@ -740,6 +885,7 @@ def to_text(
         f"{companies['not_covered']} not covered",
         "Postings: " + _postings_line(postings),
         f"Requests: {report.requests_sent} sent of at most {report.request_cap}",
+        _miss_rate_line(data),
         _prep_line(data),
         _applying_line(data),
         _decisions_line(data),

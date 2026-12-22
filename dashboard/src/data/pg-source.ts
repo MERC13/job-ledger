@@ -20,6 +20,7 @@ import type {
   Freshness,
   ListedPosting,
   MatcherVersion,
+  MissRate,
   OwnerStatusRow,
   PostingData,
   PostingDecision,
@@ -285,6 +286,21 @@ from job_ledger.matcher_versions m
 where m.matcher_version in (select d.matcher_version from job_ledger.decisions d where d.run_id = $1)
 order by m.first_used_at, m.matcher_version`;
 
+const MISS_RATE = `
+select
+    s.computed_at as "computedAt", s.list_error as "listError", s.status,
+    s.entries_listed as "entriesListed", s.entries_in_reach as "entriesInReach",
+    s.entries_outside as "entriesOutside", s.outside_in_scope as "outsideInScope",
+    s.entries_unlinked as "entriesUnlinked", s.entries_malformed as "entriesMalformed",
+    s.window_start as "windowStart", s.n1 as "foundByFeeds", s.n2 as "foundByList",
+    s.m as "foundByBoth", s.not_on_board as "notOnBoard", s.missed,
+    s.missed_boards as "missedBoards", s.total, s.total_low as "totalLow",
+    s.total_high as "totalHigh", s.missed_by_feeds as "missedByFeeds",
+    s.missed_by_feeds_low as "missedByFeedsLow", s.missed_by_feeds_high as "missedByFeedsHigh",
+    s.missed_by_both as "missedByBoth"
+from job_ledger.miss_rate_snapshots s
+where s.run_id = $1`;
+
 const NEWEST_COMPLETE_FINISH = `
 select max(finished_at) as finished
 from job_ledger.runs
@@ -353,6 +369,50 @@ async function dayRun(query: Query, run: Run | undefined): Promise<DayRun | null
     failedBoards: problems.filter((board) => board.outcome !== "skipped"),
     skippedBoards: problems.filter((board) => board.outcome === "skipped"),
     companies,
+  };
+}
+
+type Counts = NonNullable<MissRate["counts"]>;
+type Figures = NonNullable<MissRate["figures"]>;
+type SnapshotRow = Pick<MissRate, "computedAt" | "listError" | "status"> & Counts & Figures & Record<string, unknown>;
+
+/** A stored snapshot: the counts only when the list was read, the figures only with enough data. */
+function missRateOf(row: SnapshotRow): MissRate {
+  const { computedAt, listError, status } = row;
+  return {
+    computedAt,
+    listError,
+    status,
+    counts:
+      status === null
+        ? null
+        : {
+            entriesListed: row.entriesListed,
+            entriesInReach: row.entriesInReach,
+            entriesOutside: row.entriesOutside,
+            outsideInScope: row.outsideInScope,
+            entriesUnlinked: row.entriesUnlinked,
+            entriesMalformed: row.entriesMalformed,
+            windowStart: row.windowStart,
+            foundByFeeds: row.foundByFeeds,
+            foundByList: row.foundByList,
+            foundByBoth: row.foundByBoth,
+            notOnBoard: row.notOnBoard,
+            missed: row.missed,
+            missedBoards: row.missedBoards,
+          },
+    figures:
+      status !== "estimated"
+        ? null
+        : {
+            total: row.total,
+            totalLow: row.totalLow,
+            totalHigh: row.totalHigh,
+            missedByFeeds: row.missedByFeeds,
+            missedByFeedsLow: row.missedByFeedsLow,
+            missedByFeedsHigh: row.missedByFeedsHigh,
+            missedByBoth: row.missedByBoth,
+          },
   };
 }
 
@@ -516,6 +576,7 @@ export class PgSource implements DashboardSource {
         monthUsd: string;
       }>(WINDOW, [since, month]);
       const matcherVersions = await query<MatcherVersion>(MATCHER_VERSIONS, [runId]);
+      const [snapshot] = await query<SnapshotRow>(MISS_RATE, [runId]);
       return {
         totals,
         companyStates,
@@ -532,6 +593,7 @@ export class PgSource implements DashboardSource {
         },
         monthToDate: { allUsd: window?.monthUsd ?? "0", since: month },
         matcherVersions,
+        missRate: snapshot === undefined ? null : missRateOf(snapshot),
       };
     });
   }

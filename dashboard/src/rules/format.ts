@@ -15,6 +15,11 @@ export function utcDate(at: Date | null): string {
   return at === null ? "not set" : at.toISOString().slice(0, 10);
 }
 
+/** A share from 0 to 1 as a whole percentage. */
+export function percent(share: number): string {
+  return `${(share * 100).toFixed(0)}%`;
+}
+
 const COUNT = new Intl.NumberFormat("en-US");
 
 export function count(value: number): string {

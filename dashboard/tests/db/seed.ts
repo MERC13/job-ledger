@@ -389,6 +389,50 @@ export async function seed(admin: Client): Promise<Seeded> {
     await insert(admin, "owner_status", { posting_id: id, status, ...row }, "owner_status_id");
   }
 
+  // The worked example of section 6.2, a run with too little overlap, and one
+  // whose list could not be read.
+  const counts = {
+    entries_listed: 60,
+    entries_in_reach: 40,
+    entries_outside: 18,
+    outside_in_scope: 11,
+    entries_unlinked: 2,
+    entries_malformed: 1,
+    window_start: "2026-12-18T13:35:00Z",
+    not_on_board: 3,
+    missed: 5,
+    missed_boards: 4,
+    preferences_fingerprint: "example",
+    rules_hash: "example",
+  };
+  for (const [runId, row] of [
+    [
+      runs.today,
+      {
+        ...counts,
+        computed_at: "2027-01-15T13:35:00Z",
+        n1: 40,
+        n2: 25,
+        m: 20,
+        status: "estimated",
+        total: 49.76,
+        total_low: 46.02,
+        total_high: 65.31,
+        missed_by_feeds: 0.196,
+        missed_by_feeds_low: 0.131,
+        missed_by_feeds_high: 0.388,
+        missed_by_both: 0.096,
+      },
+    ],
+    [
+      runs.yesterday,
+      { ...counts, computed_at: "2027-01-14T13:35:00Z", n1: 40, n2: 9, m: 4, status: "not_enough_data" },
+    ],
+    [runs.failed, { computed_at: "2027-01-15T15:00:00Z", list_error: "timeout: no answer in time" }],
+  ] as const) {
+    await insert(admin, "miss_rate_snapshots", { run_id: runId, ...row }, "run_id");
+  }
+
   return { runs, calls: { first }, ids: { ...b } };
 }
 

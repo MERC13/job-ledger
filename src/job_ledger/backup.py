@@ -79,6 +79,9 @@ APPEND_ONLY_TABLES = frozenset(
         "application_packets",
         "application_questions",
         "application_approvals",
+        "label_sets",
+        "label_items",
+        "labels",
     }
 )
 

@@ -16,7 +16,8 @@ several apply, the first in this order wins: 2, 1, 4, 5. The backup commands
 exit 1 when a step fails or the restored copy differs, 2 on a usage error, 3
 on a database error and 4 on an unexpected error in this program. The owner's
 commands (``shortlist``, ``applied``, ``dismiss``, ``unmark``, ``marked``,
-``add-source`` and ``packet``) and ``role-password`` exit 0 on success, 2 on a
+``add-source``, ``packet``, ``draft``, ``application``, ``approve``,
+``label-sample``, ``label`` and ``accuracy``) and ``role-password`` exit 0 on success, 2 on a
 usage or configuration error, such as an unknown posting, a login as another
 role or a password that ``role-password`` refuses, 3 on a database error, such
 as a waiting migration or a login the database refuses, and 4 on an unexpected
@@ -34,14 +35,14 @@ import logging
 import os
 import sys
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import psycopg
 
-from job_ledger import __version__, backup, owner, report, retention, roles
+from job_ledger import __version__, backup, labels, owner, report, retention, roles
 from job_ledger.config import ConfigError, load_boards, parse_list_text, read_list_text
 from job_ledger.discovery import READ_FLOOR, run_discovery
 from job_ledger.http import DEFAULT_USER_AGENT, Limits, PoliteClient, request_cap_for
@@ -351,6 +352,32 @@ def _add_owner_commands(commands: Any) -> None:
     approve.add_argument("--resume", **resume)
     approve.add_argument("--out", **out)
     approve.add_argument("--verbose", **verbose)
+
+    sample = commands.add_parser(
+        owner.SAMPLE_COMMAND,
+        help="draw about 100 decided postings at random for you to label by hand "
+        f"(reads {owner.URL_NAME}; writes only the sample)",
+    )
+    sample.add_argument(
+        "--anyway",
+        action="store_true",
+        help="draw even if there are few matches yet, or if the last sample has labels",
+    )
+    sample.add_argument("--verbose", **verbose)
+
+    label = commands.add_parser(
+        owner.LABEL_COMMAND,
+        help="show the sample's postings one at a time, with the decision hidden, and save your "
+        f"yes or no (reads {owner.URL_NAME}; writes only your labels)",
+    )
+    label.add_argument("--verbose", **verbose)
+
+    accuracy = commands.add_parser(
+        owner.ACCURACY_COMMAND,
+        help="print how good the matching is by your labels, once all are in "
+        f"(reads {owner.URL_NAME}; writes nothing)",
+    )
+    accuracy.add_argument("--verbose", **verbose)
 
     password = commands.add_parser(
         "role-password",
@@ -745,17 +772,9 @@ def _owner_mark(args: argparse.Namespace) -> owner.Mark | None:
     return None
 
 
-def _owner(args: argparse.Namespace) -> int:
-    """Record or list the owner's statuses, or work on a packet or an application.
-
-    SPEC.md, A69 to A74, A92, A97 and A100 to A106.
-    """
-    mark = _owner_mark(args)
-    pasted = None
-    if args.command == owner.DRAFT_COMMAND and args.questions is not None:
-        pasted = read_pasted(read_text_file(args.questions, "questions"))
-    address = check_source_url(args.url) if args.command == owner.SOURCE_COMMAND else None
-    posting_id = None if args.posting_id is None else owner.posting_id_from(args.posting_id)
+@contextlib.contextmanager
+def _owner_connection() -> Iterator[psycopg.Connection]:
+    """A connection as the owner's role, checked before anything is read or written."""
     # Only this variable: the pipeline's DATABASE_URL can write everything.
     url = os.environ.get(owner.URL_NAME, "").strip()
     if not url:
@@ -766,6 +785,23 @@ def _owner(args: argparse.Namespace) -> int:
     with connect(url, name=owner.URL_NAME) as conn:
         owner.check_role(conn)
         _refuse_waiting_migrations(conn)
+        yield conn
+
+
+def _owner(args: argparse.Namespace) -> int:
+    """Record or list the owner's statuses, or work on a packet or an application.
+
+    SPEC.md, A69 to A74, A92, A97, A100 to A106 and A108 to A111.
+    """
+    if args.command in owner.LABEL_COMMANDS:
+        return _labels(args)
+    mark = _owner_mark(args)
+    pasted = None
+    if args.command == owner.DRAFT_COMMAND and args.questions is not None:
+        pasted = read_pasted(read_text_file(args.questions, "questions"))
+    address = check_source_url(args.url) if args.command == owner.SOURCE_COMMAND else None
+    posting_id = None if args.posting_id is None else owner.posting_id_from(args.posting_id)
+    with _owner_connection() as conn:
         if posting_id is None:
             return _list_marked(conn)
         posting = owner.find_posting(conn, posting_id)
@@ -784,6 +820,60 @@ def _owner(args: argparse.Namespace) -> int:
         if mark is None:
             return _show_history(conn, posting)
         return _record_mark(conn, posting, mark)
+
+
+def _labels(args: argparse.Namespace) -> int:
+    """Draw the sample, ask for labels, or print the figures (SPEC.md, 6.3)."""
+    # Postings hold any character, and Git Bash is UTF-8.
+    _write_utf8(sys.stdout)
+    with _owner_connection() as conn:
+        if args.command == owner.SAMPLE_COMMAND:
+            drawn = labels.draw_set(conn, anyway=args.anyway)
+            print(
+                f"sample {drawn.label_set_id}: {drawn.items} postings drawn from {drawn.matches} "
+                f"matches, {drawn.model_rejects} rejected by the model and {drawn.rule_rejects} "
+                f"rejected by rules; not decided, so in no group: {drawn.not_decided}"
+            )
+            print("Now run label. You can stop at any time and go on later.")
+            return EXIT_OK
+        current = labels.newest_set(conn)
+        if current is None:
+            raise ConfigError(f"no sample is drawn yet: run {owner.SAMPLE_COMMAND} first")
+        if args.command == owner.ACCURACY_COMMAND:
+            if not current.is_finished:
+                print(
+                    f"{current.labeled} of {current.items} postings are labeled. The figures wait "
+                    "for the rest, so that they cannot steer a label."
+                )
+                return EXIT_OK
+            found = labels.labeled_of(conn, current)
+            sys.stdout.write(labels.report(current, found, labels.newest_version(conn)))
+            return EXIT_OK
+        if current.is_finished:
+            print(f"all {current.items} postings are labeled: run {owner.ACCURACY_COMMAND}")
+            return EXIT_OK
+        items = labels.items_of(conn, current)
+
+    # The connection is closed while the owner reads, which can take an hour;
+    # each answer opens one of its own.
+    def store(item: labels.Item) -> None:
+        with _owner_connection() as conn:
+            labels.save(conn, item)
+
+    def read() -> str:
+        try:
+            return sys.stdin.readline()
+        except KeyboardInterrupt:
+            # Ctrl-C stops like q: every answer so far is saved.
+            return ""
+
+    print(labels.RUBRIC)
+    missing = labels.ask(items, store=store, read=read, write=lambda text: print(text, flush=True))
+    if missing:
+        print(f"{missing} of {current.items} still to label: run label again to go on.")
+    else:
+        print(f"All {current.items} postings are labeled: run {owner.ACCURACY_COMMAND}.")
+    return EXIT_OK
 
 
 def _record_mark(conn: psycopg.Connection, posting: owner.Posting, mark: owner.Mark) -> int:

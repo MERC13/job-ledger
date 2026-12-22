@@ -271,7 +271,10 @@ export default async function ReceiptsPage({
         <h2>Later receipts</h2>
         <ul>
           <li>Estimated miss rate (6.2): not built yet, milestone 5.</li>
-          <li>Matcher precision and recall (6.3): not built yet, milestone 6.</li>
+          <li>
+            Matcher precision and recall (6.3): worked out from the owner&apos;s hand labels and printed by the owner&apos;s
+            tool (accuracy).
+          </li>
           <li>
             Prep packet receipt (6.4): each packet ends with its own, printed by the owner&apos;s tool; the daily run&apos;s
             summary on GitHub adds them up.

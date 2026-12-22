@@ -29,6 +29,7 @@ import type {
   PurposeSpending,
   ReceiptsData,
   Run,
+  RevealedTotals,
   RunTotals,
   TodayData,
   UndecidedCount,
@@ -72,6 +73,7 @@ order by r.started_at desc, r.run_id desc
 limit $1`;
 
 // Failed and skipped boards of a run, named by the company they belonged to then.
+// Only the owner's list: revealed boards are counted apart (REVEALED).
 const PROBLEMS = `
 select
     f.board_id::text as "boardId", c.name as company, b.ats, b.token, f.outcome,
@@ -79,7 +81,7 @@ select
 from job_ledger.board_fetches f
 join job_ledger.boards b on b.board_id = f.board_id
 join job_ledger.companies c on c.company_id = f.company_id
-where f.run_id = $1 and f.outcome in ('not_found', 'error', 'skipped')
+where f.run_id = $1 and not f.revealed and f.outcome in ('not_found', 'error', 'skipped')
 order by c.name, b.ats, b.token, f.board_id`;
 
 const COVERAGE_COLUMNS = `
@@ -209,6 +211,19 @@ select
 from job_ledger.run_totals t
 where t.run_id = $1`;
 
+// Boards that only the public list named (SPEC A5). No row for a run without any.
+const REVEALED = `
+select
+    boards_revealed as boards, boards_recorded::int as "boardsRecorded",
+    boards_checked::int as "boardsChecked", boards_not_modified::int as "boardsNotModified",
+    boards_recent::int as "boardsRecent", boards_failed::int as "boardsFailed",
+    boards_skipped::int as "boardsSkipped", postings_seen::int as "postingsStored",
+    postings_not_stored::int as "postingsNotStored", postings_new::int as "postingsNew",
+    postings_backlog::int as "postingsBacklog", postings_changed::int as "postingsChanged",
+    postings_closed::int as "postingsClosed", postings_reopened::int as "postingsReopened"
+from job_ledger.revealed_totals
+where run_id = $1 and boards_revealed > 0`;
+
 const COMPANY_STATES = `
 select coverage, count(*)::int as count
 from job_ledger.company_coverage
@@ -220,7 +235,8 @@ select c.name as company, b.ats, b.token, f.warnings
 from job_ledger.board_fetches f
 join job_ledger.boards b on b.board_id = f.board_id
 join job_ledger.companies c on c.company_id = f.company_id
-where f.run_id = $1 and jsonb_typeof(f.warnings) = 'array' and jsonb_array_length(f.warnings) > 0
+where f.run_id = $1 and not f.revealed
+    and jsonb_typeof(f.warnings) = 'array' and jsonb_array_length(f.warnings) > 0
 order by c.name, b.ats, b.token`;
 
 const DECISIONS_WRITTEN = `
@@ -309,7 +325,8 @@ where status in ${OK}`;
 const POSTING = `
 select
     p.posting_id as "postingId", p.board_id::text as "boardId", b.ats, b.token,
-    b.company_name as company, b.listed as "boardListed", p.external_id as "externalId",
+    b.company_name as company, b.listed as "boardListed",
+    b.origin = 'public_list' as "boardRevealed", p.external_id as "externalId",
     p.group_key as "groupKey", p.title, p.url, p.apply_url as "applyUrl", p.location,
     p.locations, p.country, p.workplace_type as "workplaceType",
     p.employment_type as "employmentType", p.department, p.team, p.compensation,
@@ -532,6 +549,7 @@ export class PgSource implements DashboardSource {
         postingsReopened: Number(row.postingsReopened),
         requestsSent: Number(row.requestsSent),
       };
+      const [revealed] = await query<RevealedTotals>(REVEALED, [runId]);
       const companyStates = await query<{ coverage: Coverage; count: number }>(COMPANY_STATES, [
         runId,
       ]);
@@ -579,6 +597,7 @@ export class PgSource implements DashboardSource {
       const [snapshot] = await query<SnapshotRow>(MISS_RATE, [runId]);
       return {
         totals,
+        revealed: revealed ?? null,
         companyStates,
         problems,
         warnings,

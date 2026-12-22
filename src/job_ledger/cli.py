@@ -43,12 +43,13 @@ from typing import TYPE_CHECKING, Any
 import psycopg
 
 from job_ledger import __version__, backup, labels, owner, report, retention, roles
-from job_ledger.config import ConfigError, load_boards, parse_list_text, read_list_text
-from job_ledger.discovery import READ_FLOOR, run_discovery
+from job_ledger.boards import ADAPTERS
+from job_ledger.config import ConfigError, listed_keys, parse_list_text, read_list_text
+from job_ledger.discovery import READ_FLOOR, Sweep, run_discovery
 from job_ledger.http import DEFAULT_USER_AGENT, Limits, PoliteClient, request_cap_for
 from job_ledger.links import board_from_link, entry_text
 from job_ledger.migrate import MigrationError, migrate, pending_migrations
-from job_ledger.models import BoardRecord
+from job_ledger.models import BoardConfig, BoardRecord
 from job_ledger.preferences import preferences_fingerprint, read_preferences
 from job_ledger.profile import (
     build_profile,
@@ -1199,6 +1200,18 @@ def _claude_exit(*results: PrepSummary | DraftSummary | DecisionSummary | None) 
     return EXIT_OK
 
 
+def _limits(boards: Sequence[BoardConfig]) -> Limits:
+    """The run's request limits: in all, and for the host with the most boards."""
+    hosts = Counter(
+        ADAPTERS[board.ats].api_host(board) for board in boards if board.ats in ADAPTERS
+    )
+    busiest = max(hosts.values(), default=0)
+    return Limits(
+        max_requests=request_cap_for(len(boards)),
+        max_requests_per_host=max(Limits.max_requests_per_host, request_cap_for(busiest)),
+    )
+
+
 def _discover(args: argparse.Namespace) -> int:
     if not 0 <= args.max_unread_share <= 1:
         raise ConfigError("--max-unread-share must be between 0 and 1")
@@ -1210,7 +1223,8 @@ def _discover(args: argparse.Namespace) -> int:
         raise ConfigError("--draft uses the settings of --decide, so give both")
     if args.miss_rate and not args.decide:
         raise ConfigError("--miss-rate uses the settings of --decide, so give both")
-    boards = load_boards(args.companies)
+    companies = read_list_text(args.companies)
+    boards = parse_list_text(companies)
     user_agent = _user_agent()
     _check_output(args.report_json, "--report-json")
     _check_output(args.summary_file, "--summary-file")
@@ -1249,7 +1263,6 @@ def _discover(args: argparse.Namespace) -> int:
             miss_rate = MissRateSummary.skipped(decisions.skipped_because)
         elif list_url is None:
             miss_rate = MissRateSummary.skipped(f"{URL_VARIABLE} is not set")
-    request_cap = request_cap_for(len(boards))
     total = len(boards)
     position = 0
 
@@ -1333,11 +1346,25 @@ def _discover(args: argparse.Namespace) -> int:
         run_from(0)
 
     def run(store: PgStore | None) -> int:
+        nonlocal total
         hook = None
+        sweep: Sweep | None = None
         if store is not None and settings is not None:
             # Called after the last board, while the run still holds its lock.
             hook = functools.partial(after_boards, store)
-        with PoliteClient(user_agent=user_agent, limits=Limits(max_requests=request_cap)) as client:
+            if list_url is not None:
+                from job_ledger.revealed import boards_to_read
+
+                sweep = boards_to_read(
+                    store.connection,
+                    listed_keys(companies),
+                    settings.preferences,
+                    datetime.now(UTC),
+                )
+                total += len(sweep.boards)
+        request_cap = request_cap_for(total)
+        limits = _limits([*boards, *(sweep.boards if sweep is not None else ())])
+        with PoliteClient(user_agent=user_agent, limits=limits) as client:
             result = run_discovery(
                 boards,
                 client=client,
@@ -1350,6 +1377,7 @@ def _discover(args: argparse.Namespace) -> int:
                 read_floor=READ_FLOOR,
                 robots_agent=product_token(user_agent),
                 before_finish=hook,
+                sweep=sweep,
             )
         shown = {
             "show_names": args.show_names,

@@ -4,7 +4,8 @@ After the boards are read, the daily run reads one public list of openings
 kept by other people, works out which posting each entry links to, and
 compares the list with what the boards' feeds held. Entries are linked by the
 posting's ID in the address alone, never by title. The list is a checker: no
-posting is stored from it, and no page it links to is requested.
+posting is stored from it, and no page it links to is requested. A board it
+reveals is read by later runs, from the board's own feed (revealed.py).
 
 Log lines and the run's report hold counts only, never an entry.
 """
@@ -30,6 +31,7 @@ from job_ledger.http import RobotsFile
 from job_ledger.links import LinkError, board_from_link
 from job_ledger.models import ErrorKind, FetchError
 from job_ledger.preferences import Preferences, preferences_fingerprint
+from job_ledger.revealed import reveal
 from job_ledger.robots import RobotsPolicy, product_token
 from job_ledger.rules import PostingText, first_failing_rule, rules_hash
 from job_ledger.text import squash
@@ -112,7 +114,7 @@ class FeedJob:
     title: str = field(repr=False)
     location: str | None = field(repr=False)
     locations: tuple[str, ...] = field(repr=False)
-    # On a board known from the owner's own sources, or before the window.
+    # On a board the owner's list named first, or revealed before the window.
     own: bool
 
 
@@ -156,6 +158,8 @@ class MissRateSummary:
     not_on_board: int = 0
     missed: int = 0
     missed_boards: int = 0
+    # Boards not known before, which the next run reads (A5).
+    revealed: int = 0
     estimate: Estimate | None = None
 
     @classmethod
@@ -429,7 +433,7 @@ select greatest(%(since)s, coalesce(
 # window began, as after two runs within six hours.
 _FEED_JOBS = """
 select p.posting_id, p.board_id, p.group_key, p.title, p.location, p.locations,
-    b.origin = 'list' or b.created_at < %(start)s
+    b.revealed_at is null or b.revealed_at < %(start)s
 from job_ledger.postings p
 join job_ledger.boards b on b.board_id = p.board_id
 where (p.status = 'open' and b.listed) or p.last_seen_at >= %(start)s
@@ -522,6 +526,21 @@ def _load(conn: psycopg.Connection, start: datetime) -> tuple[list[FeedJob], lis
     return feed, listed
 
 
+def _reveal(
+    conn: psycopg.Connection, found: PublicList, states: Mapping[str, str], at: datetime
+) -> int:
+    """Note the boards of the misses listed now, each under the name its newest entry gives."""
+    missed = [
+        entry
+        for entry, link in found.in_reach
+        if link.token is not None and states[entry.entry_id] == MISSED
+    ]
+    missed.sort(key=lambda entry: entry.entry_id)
+    missed.sort(key=lambda entry: entry.posted_at or datetime.min.replace(tzinfo=UTC), reverse=True)
+    # The address, unlike the stored link, keeps the board's name as written.
+    return reveal(conn, [(entry.company, board_from_link(entry.url)) for entry in missed], at)
+
+
 def run_miss_rate(
     *,
     conn: psycopg.Connection,
@@ -567,6 +586,7 @@ def run_miss_rate(
                 "postings": [entry.posting_id for entry in listed],
             },
         )
+        revealed = _reveal(conn, found, result.states, at)
         figures = result.estimate.figures
         outside_in_scope = sum(entry.in_scope(prefs) for entry in found.outside)
         _insert_snapshot(
@@ -607,5 +627,6 @@ def run_miss_rate(
         not_on_board=result.not_on_board,
         missed=result.missed,
         missed_boards=result.missed_boards,
+        revealed=revealed,
         estimate=result.estimate,
     )

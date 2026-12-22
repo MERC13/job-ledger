@@ -71,7 +71,9 @@ class RemovedTextError(Exception):
 @dataclass(frozen=True)
 class BoardState:
     board_id: int
-    # True until the board has had one complete read.
+    # True until the board has had one complete read. True again when other
+    # rules choose what is stored of it than at its latest read (A118): what
+    # the next read adds was there before, so it is backlog, not new.
     first_read: bool
     # What the latest complete read left for the next one to send back.
     validator: Validator | None = None
@@ -88,7 +90,13 @@ class Store(Protocol):
     """What a discovery run needs from its storage."""
 
     def start_run(
-        self, *, started_at: datetime, triggered_by: str, code_version: str, boards_listed: int
+        self,
+        *,
+        started_at: datetime,
+        triggered_by: str,
+        code_version: str,
+        boards_listed: int,
+        boards_revealed: int = 0,
     ) -> int: ...
 
     def ensure_board(self, board: BoardConfig, api_host: str) -> BoardState: ...
@@ -254,31 +262,39 @@ _INSERT_FETCH = """
 insert into job_ledger.board_fetches (
     run_id, board_id, company_id, fetched_at, outcome, error_kind, error_detail, http_status,
     first_read, not_modified, requests_sent, postings_seen, postings_new, postings_backlog,
-    postings_changed, postings_closed, postings_reopened, warnings
+    postings_changed, postings_closed, postings_reopened, warnings, revealed, postings_not_stored
 )
 select
     %(run_id)s, b.board_id, b.company_id, %(fetched_at)s, %(outcome)s, %(error_kind)s,
     %(error_detail)s, %(http_status)s, %(first_read)s, %(not_modified)s, %(requests_sent)s,
     %(postings_seen)s, %(postings_new)s, %(postings_backlog)s, %(postings_changed)s,
-    %(postings_closed)s, %(postings_reopened)s, %(warnings)s
+    %(postings_closed)s, %(postings_reopened)s, %(warnings)s, %(revealed)s,
+    %(postings_not_stored)s
 from job_ledger.boards b
 where b.board_id = %(board_id)s
 """
 
-# The company is created on first sight, and the board is filed under it.
+# The company is created on first sight, and the board is filed under it. A
+# board of the owner's list is the owner's from then on, whoever named it
+# first; when the public list did, revealed_at still says so (A117).
 _ENSURE_BOARD = """
 with company as (
     insert into job_ledger.companies (name) values (%(company)s)
     on conflict (name) do update set name = excluded.name
     returning company_id
 )
-insert into job_ledger.boards (ats, region, token, token_key, api_host, company_name, company_id)
-select %(ats)s, %(region)s, %(token)s, %(token_key)s, %(api_host)s, %(company)s, company_id
+insert into job_ledger.boards as b
+    (ats, region, token, token_key, api_host, company_name, company_id, origin, revealed_at)
+select %(ats)s, %(region)s, %(token)s, %(token_key)s, %(api_host)s, %(company)s, company_id,
+    case when %(revealed)s then 'public_list' else 'list' end,
+    case when %(revealed)s then now() end
 from company
 on conflict (ats, region, token_key) do update
 set token = excluded.token, api_host = excluded.api_host,
-    company_name = excluded.company_name, company_id = excluded.company_id
-returning board_id, first_read_at is null, etag, etag_items, etag_version
+    company_name = excluded.company_name, company_id = excluded.company_id,
+    origin = case when %(revealed)s then b.origin else 'list' end
+returning board_id, first_read_at is null or stored_by is distinct from %(stored_by)s::text,
+    etag, etag_items, etag_version
 """
 
 _LAST_REQUEST = """
@@ -301,7 +317,8 @@ limit 1
 
 # A run that recorded every board of its list knows the list: a board it
 # did not record has left the list, and its postings are no longer read
-# (SPEC.md, A47). A run that stopped early leaves the marks as they were.
+# (SPEC.md, A47). So it is with a revealed board the run did not set out to
+# read (A117). A run that stopped early leaves the marks as they were.
 # The run's start is when the board left: its text is kept 90 days from then
 # (A32). Marked once, so a second call in the run changes nothing.
 _UNLIST_BOARDS = """
@@ -309,9 +326,9 @@ update job_ledger.boards b
 set listed = false,
     unlisted_at = (select r.started_at from job_ledger.runs r where r.run_id = %(run_id)s)
 where b.listed
-  and b.origin = 'list'
   and (select count(*) from job_ledger.board_fetches f where f.run_id = %(run_id)s)
-      = (select r.boards_listed from job_ledger.runs r where r.run_id = %(run_id)s)
+      = (select r.boards_listed + r.boards_revealed from job_ledger.runs r
+         where r.run_id = %(run_id)s)
   and not exists (
       select 1 from job_ledger.board_fetches f
       where f.run_id = %(run_id)s and f.board_id = b.board_id
@@ -364,8 +381,9 @@ on conflict (matcher_version) do nothing
 
 # The open postings that need a decision (plan 3.5), in the order they are
 # decided: an event in this run first, then the rest, then postings whose
-# last answer from the model failed under the same version and content. Newest
-# first within each; a backlog posting counts from the vendor's date when it
+# last answer from the model failed under the same version and content. Within
+# each, the boards of the owner's list come before revealed ones (A119), and
+# the newest first; a backlog posting counts from the vendor's date when it
 # is earlier. Staleness comes from events, never from comparing fingerprints.
 # The C collation makes the order the same as Python's.
 _CANDIDATES = """
@@ -408,12 +426,14 @@ candidates as (
             when ev.backlog then least(p.vendor_date, p.first_seen_at)
             else p.first_seen_at
         end as recency,
+        b.origin = 'public_list' as revealed,
         d.outcome,
         d.not_decided_cause,
         d.matcher_version,
         d.content_hash,
         d.seen_event_id
     from job_ledger.open_postings p
+    join job_ledger.boards b on b.board_id = p.board_id
     join events ev on ev.posting_id = p.posting_id
     left join job_ledger.current_decisions d on d.posting_id = p.posting_id
     where d.posting_id is null
@@ -425,7 +445,7 @@ select
     posting_id, last_event_id, priority, outcome, not_decided_cause, matcher_version,
     content_hash, seen_event_id
 from candidates
-order by priority, recency desc nulls last, posting_id collate "C"
+order by priority, revealed, recency desc nulls last, posting_id collate "C"
 """
 
 # The text of a batch of candidates, fetched as they are decided, so a long
@@ -752,7 +772,13 @@ class PgStore:
         return self._conn
 
     def start_run(
-        self, *, started_at: datetime, triggered_by: str, code_version: str, boards_listed: int
+        self,
+        *,
+        started_at: datetime,
+        triggered_by: str,
+        code_version: str,
+        boards_listed: int,
+        boards_revealed: int = 0,
     ) -> int:
         locked = self._conn.execute("select pg_try_advisory_lock(%s)", (RUN_LOCK_KEY,)).fetchone()
         if not locked or not locked[0]:
@@ -765,9 +791,9 @@ class PgStore:
         )
         row = self._conn.execute(
             "insert into job_ledger.runs"
-            " (started_at, status, triggered_by, code_version, boards_listed)"
-            " values (%s, 'running', %s, %s, %s) returning run_id",
-            (started_at, triggered_by, code_version, boards_listed),
+            " (started_at, status, triggered_by, code_version, boards_listed, boards_revealed)"
+            " values (%s, 'running', %s, %s, %s, %s) returning run_id",
+            (started_at, triggered_by, code_version, boards_listed, boards_revealed),
         ).fetchone()
         assert row is not None
         return int(row[0])
@@ -784,6 +810,8 @@ class PgStore:
                     "token": board.token,
                     "token_key": board.token_key,
                     "api_host": api_host,
+                    "revealed": board.revealed,
+                    "stored_by": board.stored_by,
                 },
             ).fetchone()
             assert row is not None
@@ -849,6 +877,8 @@ class PgStore:
                     "postings_closed": record.postings_closed,
                     "postings_reopened": record.postings_reopened,
                     "warnings": Jsonb(list(record.warnings)),
+                    "revealed": record.board.revealed,
+                    "postings_not_stored": record.postings_not_stored,
                 },
             )
             if inserted.rowcount != 1:
@@ -1338,7 +1368,7 @@ class PgStore:
             " first_read_at = coalesce(first_read_at, %s::timestamptz),"
             " last_read_at = %s::timestamptz,"
             " vendor_company_name = coalesce(%s::text, vendor_company_name),"
-            " etag = %s, etag_items = %s, etag_version = %s"
+            " etag = %s, etag_items = %s, etag_version = %s, stored_by = %s"
             " where board_id = %s",
             (
                 at,
@@ -1347,6 +1377,7 @@ class PgStore:
                 validator.etag if validator else None,
                 validator.items if validator else None,
                 validator.version if validator else None,
+                record.board.stored_by,
                 board_id,
             ),
         )

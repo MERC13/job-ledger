@@ -98,11 +98,25 @@ class BoardConfig:
     token: str
     region: str = "global"
     index: int = 0
+    # Set on a board that the public list revealed and the owner does not
+    # list: the fingerprint of the rules that choose which of its postings are
+    # stored (SPEC.md, A118). None for the owner's boards, which store all.
+    stored_by: str | None = None
 
     @property
     def token_key(self) -> str:
         """The token in lower case, as used in stable IDs."""
         return self.token.lower()
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        """What makes it one board, however its token is written."""
+        return self.ats, self.region, self.token_key
+
+    @property
+    def revealed(self) -> bool:
+        """Read because the public list revealed it, not because the owner lists it."""
+        return self.stored_by is not None
 
     @property
     def source(self) -> str:
@@ -112,7 +126,7 @@ class BoardConfig:
     @property
     def ref(self) -> str:
         """A name-free label for logs and reports, for example ``greenhouse #3``."""
-        return f"{public_system(self.ats)} #{self.index}"
+        return f"{public_system(self.ats)} {'revealed ' if self.revealed else ''}#{self.index}"
 
 
 @dataclass(frozen=True)
@@ -158,6 +172,8 @@ class BoardRecord:
     postings_changed: int | None = None
     postings_closed: int | None = None
     postings_reopened: int | None = None
+    # Of a revealed board read in full: the postings the free rules reject.
+    postings_not_stored: int | None = None
     warnings: tuple[str, ...] = ()
     vendor_company_name: str | None = None
     # True when the server said the board had not changed (HTTP 304): the

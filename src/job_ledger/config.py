@@ -57,25 +57,34 @@ def parse_list_text(text: str) -> list[BoardConfig]:
     return parse_boards(data)
 
 
+def listed_keys(text: str) -> frozenset[tuple[str, str, str]]:
+    """The keys of every board a valid company list names, those not enabled included."""
+    return frozenset(board.key for board, _ in _parse_entries(tomllib.loads(text)))
+
+
 def parse_boards(data: dict[str, Any]) -> list[BoardConfig]:
     """Validate parsed TOML and return its enabled boards."""
+    boards = [board for board, enabled in _parse_entries(data) if enabled]
+    if not boards:
+        raise ConfigError("the company list has no enabled board")
+    return boards
+
+
+def _parse_entries(data: dict[str, Any]) -> list[tuple[BoardConfig, bool]]:
+    """Validate parsed TOML and return each board, with whether it is enabled."""
     if set(data) - {"board"}:
         raise ConfigError("the company list has a top-level key other than [[board]]")
     entries = data.get("board", [])
     if not isinstance(entries, list):
         raise ConfigError("boards must be written as [[board]] entries")
-    boards: list[BoardConfig] = []
+    boards: list[tuple[BoardConfig, bool]] = []
     seen: dict[tuple[str, str, str], int] = {}
     for index, entry in enumerate(entries, start=1):
         board, enabled = _parse_entry(entry, index)
-        key = (board.ats, board.region, board.token_key)
-        if key in seen:
-            raise ConfigError(f"board entries {seen[key]} and {index} are the same board")
-        seen[key] = index
-        if enabled:
-            boards.append(board)
-    if not boards:
-        raise ConfigError("the company list has no enabled board")
+        if board.key in seen:
+            raise ConfigError(f"board entries {seen[board.key]} and {index} are the same board")
+        seen[board.key] = index
+        boards.append((board, enabled))
     return boards
 
 

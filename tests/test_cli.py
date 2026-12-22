@@ -8,7 +8,7 @@ import logging
 import os
 import sys
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -22,8 +22,10 @@ from fakes import FakeClaude, MemoryStore, model_reply
 from job_ledger import cli
 from job_ledger.claude import ApiFailure, ApiFailureKind
 from job_ledger.config import load_boards
+from job_ledger.discovery import Sweep
 from job_ledger.estimate import estimate
-from job_ledger.http import DEFAULT_USER_AGENT, PoliteClient
+from job_ledger.http import DEFAULT_USER_AGENT, Limits, PoliteClient
+from job_ledger.models import BoardConfig
 from job_ledger.questions import make_question
 from job_ledger.second_source import MissRateSummary
 from job_ledger.store import RUN_LOCK_KEY
@@ -476,6 +478,7 @@ def test_migrate_applies_once_then_has_nothing_to_do(
         "applied 0007_prep_packets\napplied 0008_applications\n"
         "applied 0009_labels\n"
         "applied 0010_miss_rate\n"
+        "applied 0011_revealed_boards\n"
     )
     assert cli.main(["migrate"]) == cli.EXIT_OK
     assert capsys.readouterr().out == "nothing to apply: the database is up to date\n"
@@ -487,7 +490,7 @@ def test_discover_before_migrate_stops_before_any_request(
 ) -> None:
     assert cli.main(["discover", "--companies", str(companies)]) == cli.EXIT_DATABASE
     assert (
-        "10 migration(s) behind the code: run the migrate command first" in capsys.readouterr().err
+        "11 migration(s) behind the code: run the migrate command first" in capsys.readouterr().err
     )
     assert wire.requests == []
 
@@ -687,7 +690,7 @@ def test_decide_judges_the_open_postings_and_reports_the_spending(
     assert memory_db.keys == [KEY]
     assert len(memory_db.claude.create_calls) == 3
     data = json.loads(report_path.read_text(encoding="utf-8"))
-    assert data["report_version"] == 6
+    assert data["report_version"] == 7
     assert data["decisions"]["computed"] is True
     assert data["decisions"]["candidates"] == 3
     assert data["decisions"]["model"] == {"match": 2, "no_match": 1}
@@ -984,6 +987,10 @@ def a_miss_rate() -> MissRateSummary:
     )
 
 
+def no_revealed_board(*given: Any) -> Sweep:
+    return Sweep((), lambda posting: True)
+
+
 def test_the_list_is_checked_after_the_boards_and_before_any_claude_call(
     companies: Path,
     memory_db: MemoryDatabase,
@@ -1001,6 +1008,7 @@ def test_the_list_is_checked_after_the_boards_and_before_any_claude_call(
 
     monkeypatch.setenv("SECOND_SOURCE_URL", scenario.LIST_URL)
     monkeypatch.setattr("job_ledger.second_source.run_miss_rate", check)
+    monkeypatch.setattr("job_ledger.revealed.boards_to_read", no_revealed_board)
     monkeypatch.setattr(MemoryStore, "connection", "the run's connection", raising=False)
     memory_db.claude.replies = [model_reply("match")] * 3
     report_path, summary_path = tmp_path / "report.json", tmp_path / "summary.md"
@@ -1016,12 +1024,74 @@ def test_the_list_is_checked_after_the_boards_and_before_any_claude_call(
     assert "Missed:   at least about 20% (range 13% to 39%)" in capsys.readouterr().out
 
 
+def test_the_revealed_boards_are_read_after_the_owners_and_judged(
+    companies: Path,
+    memory_db: MemoryDatabase,
+    wire: Wire,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    companies.write_text(
+        companies.read_text(encoding="utf-8")
+        + '\n[[board]]\ncompany = "Off Co"\nats = "lever"\ntoken = "OffCo"\nenabled = false\n',
+        encoding="utf-8",
+    )
+    found = BoardConfig("Hidden Co", "greenhouse", "hiddenco", index=1, stored_by="rules")
+    asked: list[Any] = []
+
+    def sweep(conn: Any, listed: Any, prefs: Any, at: datetime) -> Sweep:
+        asked.append((conn, listed))
+        return Sweep((found,), lambda posting: False, gone=2, over_limit=3)
+
+    monkeypatch.setenv("SECOND_SOURCE_URL", scenario.LIST_URL)
+    monkeypatch.setattr("job_ledger.second_source.run_miss_rate", lambda **given: a_miss_rate())
+    monkeypatch.setattr("job_ledger.revealed.boards_to_read", sweep)
+    monkeypatch.setattr(MemoryStore, "connection", "the run's connection", raising=False)
+    memory_db.claude.replies = [model_reply("match")] * 3
+    report_path = tmp_path / "report.json"
+    assert decide(companies, "--miss-rate", "--report-json", str(report_path)) == cli.EXIT_OK
+    ((conn, listed),) = asked
+    assert conn == "the run's connection"
+    # A board the owner switched off is still one the list names.
+    assert ("lever", "global", "offco") in listed
+    assert len(listed) == len(load_boards(companies)) + 1
+    boards = [request.url.path for request in wire.requests if "robots" not in request.url.path]
+    assert "hiddenco" in boards[-1]
+    data = json.loads(report_path.read_text(encoding="utf-8"))
+    assert data["boards"]["listed"] == len(load_boards(companies))
+    assert data["revealed"]["boards"]["checked"] == 1
+    assert data["revealed"]["postings"]["seen"] == 0
+    assert data["revealed"]["postings"]["not_stored"] > 0
+    assert (data["revealed"]["boards_gone"], data["revealed"]["boards_over_limit"]) == (2, 3)
+    assert data["requests"]["cap"] == 2 * (len(load_boards(companies)) + 1) + 20
+    shown = capsys.readouterr()
+    assert "Revealed: 1 boards, 1 checked" in shown.out
+    assert "greenhouse revealed #1: ok, 0 postings" in shown.err
+    assert "more not stored" in shown.err
+    assert "hidden" not in (shown.out + shown.err + json.dumps(data)).lower()
+
+
+def test_the_limit_for_one_host_grows_with_its_boards() -> None:
+    few = [BoardConfig("Co", "greenhouse", f"co{n}") for n in range(50)]
+    assert cli._limits(few).max_requests_per_host == Limits.max_requests_per_host == 200
+    many = [BoardConfig("Co", "greenhouse", f"co{n}") for n in range(300)]
+    more = [BoardConfig("Co", "ashby", f"co{n}") for n in range(100)]
+    unread = [BoardConfig("Co", "workday", f"co{n}") for n in range(700)]
+    limits = cli._limits([*many, *more, *unread])
+    assert limits.max_requests_per_host == 620
+    assert limits.max_requests == 2 * 1_100 + 20
+    assert cli._limits([]).max_requests_per_host == 200
+
+
 def test_without_an_address_the_list_is_skipped_and_the_postings_are_decided(
     companies: Path, memory_db: MemoryDatabase, capsys: pytest.CaptureFixture[str]
 ) -> None:
     memory_db.claude.replies = [model_reply("match")] * 3
     assert decide(companies, "--miss-rate") == cli.EXIT_OK
-    assert "Missed:   not computed (SECOND_SOURCE_URL is not set)" in capsys.readouterr().out
+    shown = capsys.readouterr().out
+    assert "Missed:   not computed (SECOND_SOURCE_URL is not set)" in shown
+    assert "Revealed: not read (this run did not use the public list)" in shown
     assert len(memory_db.store.decisions) == 3
 
 
@@ -1062,6 +1132,7 @@ def test_a_fault_while_comparing_fails_the_run_after_the_decisions(
 
     monkeypatch.setenv("SECOND_SOURCE_URL", scenario.LIST_URL)
     monkeypatch.setattr("job_ledger.second_source.run_miss_rate", fail)
+    monkeypatch.setattr("job_ledger.revealed.boards_to_read", no_revealed_board)
     monkeypatch.setattr(MemoryStore, "connection", None, raising=False)
     memory_db.claude.replies = [model_reply("match")] * 3
     assert decide(companies, "--miss-rate", "--prep", "--draft") == cli.EXIT_INTERNAL

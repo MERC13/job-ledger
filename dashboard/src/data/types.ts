@@ -180,6 +180,25 @@ export interface RunTotals {
   requestsSent: number;
 }
 
+/** What a run read of the boards that only the public list named (SPEC A5). */
+export interface RevealedTotals {
+  boards: number;
+  boardsRecorded: number;
+  boardsChecked: number;
+  boardsNotModified: number;
+  boardsRecent: number;
+  boardsFailed: number;
+  boardsSkipped: number;
+  /** The postings stored and followed; the free rules reject the others. */
+  postingsStored: number;
+  postingsNotStored: number;
+  postingsNew: number;
+  postingsBacklog: number;
+  postingsChanged: number;
+  postingsClosed: number;
+  postingsReopened: number;
+}
+
 export interface BoardWarning {
   company: string;
   ats: string;
@@ -246,6 +265,8 @@ export interface MissRate {
 
 export interface ReceiptsData {
   totals: RunTotals;
+  /** Null when the run read no such board. */
+  revealed: RevealedTotals | null;
   companyStates: { coverage: Coverage; count: number }[];
   problems: BoardProblem[];
   warnings: BoardWarning[];
@@ -275,6 +296,8 @@ export interface PostingRecord {
   token: string;
   company: string;
   boardListed: boolean;
+  /** Only the public list named the board; the owner's list does not. */
+  boardRevealed: boolean;
   externalId: string;
   groupKey: string | null;
   title: string;

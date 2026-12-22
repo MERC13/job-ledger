@@ -15,11 +15,12 @@ Console spend limit, or the key) while the monthly budget is above 0. When
 several apply, the first in this order wins: 2, 1, 4, 5. The backup commands
 exit 1 when a step fails or the restored copy differs, 2 on a usage error, 3
 on a database error and 4 on an unexpected error in this program. The owner's
-commands (``shortlist``, ``applied``, ``dismiss``, ``unmark`` and ``marked``)
-and ``role-password`` exit 0 on success, 2 on a usage or configuration error,
-such as an unknown posting, a login as another role or a password that
-``role-password`` refuses, 3 on a database error, such as a waiting migration
-or a login the database refuses, and 4 on an unexpected error.
+commands (``shortlist``, ``applied``, ``dismiss``, ``unmark``, ``marked``,
+``add-source`` and ``packet``) and ``role-password`` exit 0 on success, 2 on a
+usage or configuration error, such as an unknown posting, a login as another
+role or a password that ``role-password`` refuses, 3 on a database error, such
+as a waiting migration or a login the database refuses, and 4 on an unexpected
+error.
 """
 
 from __future__ import annotations
@@ -57,11 +58,13 @@ from job_ledger.profile import (
 )
 from job_ledger.robots import product_token
 from job_ledger.rules import rule_status
+from job_ledger.sources import PageReader, check_source_url
 from job_ledger.store import PgStore, RemovedTextError, RunLockError, connect
 
 if TYPE_CHECKING:
     from job_ledger.claude import ClaudeTransport
     from job_ledger.decide import DecisionSummary, MatchSettings
+    from job_ledger.prep import PrepSettings, PrepSummary
 
 EXIT_OK, EXIT_RUN_FAILED, EXIT_USAGE, EXIT_DATABASE, EXIT_INTERNAL = 0, 1, 2, 3, 4
 EXIT_API_REFUSED = 5
@@ -142,6 +145,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="decide the open postings after the boards are read: the free rules, then Claude "
         "within the spending limits (needs a database)",
+    )
+    discover.add_argument(
+        "--prep",
+        action="store_true",
+        help="before that, make a prep packet for each posting shortlisted since the last one, "
+        "within PREP_RUN_CAP_USD (needs --decide)",
     )
     discover.add_argument("--verbose", action="store_true", help="log details of unexpected errors")
 
@@ -267,6 +276,22 @@ def _add_owner_commands(commands: Any) -> None:
     listing.add_argument("posting_id", nargs="?", **posting)
     listing.add_argument("--verbose", **verbose)
 
+    source = commands.add_parser(
+        owner.SOURCE_COMMAND,
+        help="add a public page, such as the company's About page, for a posting's prep packet "
+        f"to read (reads {owner.URL_NAME}; writes only the owner's addresses; fetches nothing)",
+    )
+    source.add_argument("posting_id", **posting)
+    source.add_argument("url", metavar="ADDRESS", help="the page's address, https only")
+    source.add_argument("--verbose", **verbose)
+
+    packet = commands.add_parser(
+        owner.PACKET_COMMAND,
+        help=f"print a posting's prep packet (reads {owner.URL_NAME}; writes nothing)",
+    )
+    packet.add_argument("posting_id", **posting)
+    packet.add_argument("--verbose", **verbose)
+
     password = commands.add_parser(
         "role-password",
         help="read a role's new password at a hidden prompt and print the one SQL line that sets "
@@ -343,7 +368,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _build_profile(args)
         if args.command.startswith("backup-"):
             return _backup(args)
-        if args.command in (*owner.WRITE_COMMANDS, owner.READ_COMMAND):
+        if args.command in owner.COMMANDS:
             return _owner(args)
         if args.command == "role-password":
             return _role_password(args)
@@ -401,11 +426,23 @@ def make_transport(api_key: str) -> ClaudeTransport:
     return AnthropicTransport(api_key)
 
 
+def make_reader(urls: Sequence[str], *, user_agent: str) -> PageReader:
+    """The reader of the owner's addresses that prep uses. Tests replace it."""
+    return PageReader(urls, user_agent=user_agent)
+
+
 def _tolerate_unprintable(stream: Any) -> None:
     reconfigure = getattr(stream, "reconfigure", None)
     if reconfigure is not None:
         with contextlib.suppress(ValueError, OSError):
             reconfigure(errors="backslashreplace")
+
+
+def _write_utf8(stream: Any) -> None:
+    reconfigure = getattr(stream, "reconfigure", None)
+    if reconfigure is not None:
+        with contextlib.suppress(ValueError, OSError):
+            reconfigure(encoding="utf-8")
 
 
 def _database_url(hint: str = "Use --dry-run to read boards without a database.") -> str:
@@ -623,7 +660,7 @@ def _prune_text(args: argparse.Namespace) -> int:
 
 
 def _owner_mark(args: argparse.Namespace) -> owner.Mark | None:
-    """What a command asks to record, checked before any connection; None for ``marked``."""
+    """What a command asks to record, checked before any connection; None if no status."""
     if args.command == "shortlist":
         return owner.Mark("shortlisted")
     if args.command == "applied":
@@ -636,8 +673,12 @@ def _owner_mark(args: argparse.Namespace) -> owner.Mark | None:
 
 
 def _owner(args: argparse.Namespace) -> int:
-    """Record or list the owner's statuses (SPEC.md, A69 to A74)."""
+    """Record or list the owner's statuses, add an address or print a packet.
+
+    SPEC.md, A69 to A74, A92 and A97.
+    """
     mark = _owner_mark(args)
+    address = check_source_url(args.url) if args.command == owner.SOURCE_COMMAND else None
     posting_id = None if args.posting_id is None else owner.posting_id_from(args.posting_id)
     # Only this variable: the pipeline's DATABASE_URL can write everything.
     url = os.environ.get(owner.URL_NAME, "").strip()
@@ -654,6 +695,10 @@ def _owner(args: argparse.Namespace) -> int:
         posting = owner.find_posting(conn, posting_id)
         if posting is None:
             raise ConfigError(f"no stored posting has the ID {posting_id!r}; nothing was written")
+        if address is not None:
+            return _add_source(conn, posting, address)
+        if args.command == owner.PACKET_COMMAND:
+            return _show_packet(conn, posting)
         if mark is None:
             return _show_history(conn, posting)
         return _record_mark(conn, posting, mark)
@@ -708,6 +753,39 @@ def _show_history(conn: psycopg.Connection, posting: owner.Posting) -> int:
     return EXIT_OK
 
 
+def _add_source(conn: psycopg.Connection, posting: owner.Posting, address: str) -> int:
+    from job_ledger import packet_view
+
+    # Importing the SDK set its loggers from ANTHROPIC_LOG.
+    _quiet_loggers()
+    known = owner.sources_of(conn, posting.posting_id)
+    if address in known:
+        print(f"{owner.name_of(posting)}\nthis address is already added; nothing was written")
+        return EXIT_OK
+    if len(known) >= owner.MAX_SOURCES:
+        raise ConfigError(
+            f"this posting has {len(known)} addresses already, the most a packet reads; "
+            "nothing was written"
+        )
+    owner.add_source(conn, posting.posting_id, address)
+    print(owner.name_of(posting))
+    print(f"added {address} ({len(known) + 1} of at most {owner.MAX_SOURCES} addresses)")
+    if packet_view.request_for(conn, posting.posting_id) is None:
+        print("warning: no packet is queued until you shortlist this posting", file=sys.stderr)
+    return EXIT_OK
+
+
+def _show_packet(conn: psycopg.Connection, posting: owner.Posting) -> int:
+    from job_ledger import packet_view
+
+    # Importing the SDK set its loggers from ANTHROPIC_LOG.
+    _quiet_loggers()
+    # Quotes hold any character, and Git Bash and its files are UTF-8.
+    _write_utf8(sys.stdout)
+    sys.stdout.write(packet_view.render(posting, packet_view.load(conn, posting.posting_id)))
+    return EXIT_OK
+
+
 def _read_password(role: str) -> str:
     """A hidden prompt at a terminal; otherwise one line from standard input."""
     stream = sys.stdin
@@ -758,25 +836,25 @@ def _match_settings() -> tuple[MatchSettings | None, DecisionSummary | None]:
     return None, decide.DecisionSummary.skipped(reason)
 
 
-def _decision_exit(decisions: DecisionSummary | None) -> int:
-    """The exit code decisions call for, once discovery has succeeded."""
-    if decisions is None or decisions.spending is None:
-        return EXIT_OK
-    stopped = decisions.spending.stopped
-    if decisions.request_rejected:
-        print(
-            f"error: the Claude API rejected a request as faulty ({stopped}); "
-            "model calls stopped for this run",
-            file=sys.stderr,
-        )
-        return EXIT_INTERNAL
-    if decisions.api_refused:
-        print(
-            f"error: the Claude API refused calls ({stopped}); the postings left wait for a "
-            "later run",
-            file=sys.stderr,
-        )
-        return EXIT_API_REFUSED
+def _claude_exit(prep: PrepSummary | None, decisions: DecisionSummary | None) -> int:
+    """The exit code the Claude calls call for, once discovery has succeeded."""
+    summaries = [each for each in (prep, decisions) if each is not None and each.spending]
+    for summary in summaries:
+        if summary.request_rejected and summary.spending is not None:
+            print(
+                "error: the Claude API rejected a request as faulty "
+                f"({summary.spending.stopped}); model calls stopped for this run",
+                file=sys.stderr,
+            )
+            return EXIT_INTERNAL
+    for summary in summaries:
+        if summary.api_refused and summary.spending is not None:
+            print(
+                f"error: the Claude API refused calls ({summary.spending.stopped}); the "
+                "postings left wait for a later run",
+                file=sys.stderr,
+            )
+            return EXIT_API_REFUSED
     return EXIT_OK
 
 
@@ -785,14 +863,26 @@ def _discover(args: argparse.Namespace) -> int:
         raise ConfigError("--max-unread-share must be between 0 and 1")
     if args.decide and args.dry_run:
         raise ConfigError("--decide stores its decisions, so it cannot be used with --dry-run")
+    if args.prep and not args.decide:
+        raise ConfigError("--prep uses the settings of --decide, so give both")
     boards = load_boards(args.companies)
     user_agent = _user_agent()
     _check_output(args.report_json, "--report-json")
     _check_output(args.summary_file, "--summary-file")
     settings: MatchSettings | None = None
     decisions: DecisionSummary | None = None
+    prep_with: PrepSettings | None = None
+    prep: PrepSummary | None = None
     if args.decide:
         settings, decisions = _match_settings()
+    if args.prep:
+        from job_ledger.prep import PrepSummary, prep_settings
+
+        if settings is not None:
+            prep_with = prep_settings(settings, os.environ)
+        else:
+            assert decisions is not None and decisions.skipped_because is not None
+            prep = PrepSummary.skipped(decisions.skipped_because)
     request_cap = request_cap_for(len(boards))
     total = len(boards)
     position = 0
@@ -816,11 +906,32 @@ def _discover(args: argparse.Namespace) -> int:
             now=lambda: datetime.now(UTC),
         )
 
+    def prep_and_decide(store: PgStore, run_id: int) -> None:
+        nonlocal prep
+        if prep_with is not None:
+            from job_ledger.prep import run_prep
+
+            # First, so the few postings the owner chose go before the backlog (A94).
+            try:
+                prep = run_prep(
+                    store=store,
+                    run_id=run_id,
+                    settings=prep_with,
+                    transport_factory=make_transport,
+                    reader_factory=functools.partial(make_reader, user_agent=user_agent),
+                    now=lambda: datetime.now(UTC),
+                )
+            except Exception:
+                # A fault in prep still fails the run, after the decisions.
+                decide_postings(store, run_id)
+                raise
+        decide_postings(store, run_id)
+
     def run(store: PgStore | None) -> int:
         hook = None
         if store is not None and settings is not None:
             # Called after the last board, while the run still holds its lock.
-            hook = functools.partial(decide_postings, store)
+            hook = functools.partial(prep_and_decide, store)
         with PoliteClient(user_agent=user_agent, limits=Limits(max_requests=request_cap)) as client:
             result = run_discovery(
                 boards,
@@ -835,7 +946,7 @@ def _discover(args: argparse.Namespace) -> int:
                 robots_agent=product_token(user_agent),
                 before_finish=hook,
             )
-        shown = {"show_names": args.show_names, "decisions": decisions}
+        shown = {"show_names": args.show_names, "decisions": decisions, "prep": prep}
         sys.stdout.write(report.to_text(result, **shown))
         written = True
         if args.report_json:
@@ -856,7 +967,7 @@ def _discover(args: argparse.Namespace) -> int:
             return EXIT_USAGE
         if not result.succeeded(args.max_unread_share):
             return EXIT_RUN_FAILED
-        return _decision_exit(decisions)
+        return _claude_exit(prep, decisions)
 
     if args.dry_run:
         return run(None)

@@ -22,8 +22,10 @@ from job_ledger.claude import (
     AnthropicTransport,
     ApiFailure,
     ApiFailureKind,
+    Citation,
     ModelReply,
     ModelRequest,
+    TextPiece,
     Usage,
     check_api_key,
     check_sdk_environment,
@@ -238,8 +240,41 @@ def test_thinking_blocks_are_skipped_and_every_usage_field_is_read() -> None:
         ),
         request_id="req_test_ok",
         refusal_category=None,
+        pieces=(TextPiece('{"outcome": '), TextPiece('"match"}')),
     )
     assert reply.usage.cache_write == 3_500
+
+
+def test_citations_come_back_with_the_text_block_they_support() -> None:
+    place = {"document_index": 1, "document_title": "Invented", "file_id": None}
+    cited = {
+        "type": "char_location",
+        "cited_text": "It builds maps.",
+        "start_char_index": 5,
+        "end_char_index": 20,
+        **place,
+    }
+    page = {
+        "type": "page_location",
+        "cited_text": "Another kind.",
+        "start_page_number": 1,
+        "end_page_number": 2,
+        **place,
+    }
+    content = [
+        {"type": "text", "text": "- "},
+        {"type": "text", "text": "The company builds maps.", "citations": [cited, page]},
+        {"type": "text", "text": "\n", "citations": None},
+    ]
+    reply = transport_for(message(content)).create(request())
+    assert reply.text == "- The company builds maps.\n"
+    assert reply.pieces == (
+        TextPiece("- "),
+        # A kind of citation this program does not ask for is left out.
+        TextPiece("The company builds maps.", (Citation(1, "It builds maps.", 5, 20),)),
+        TextPiece("\n"),
+    )
+    assert "maps" not in repr(reply)
 
 
 @pytest.mark.parametrize(

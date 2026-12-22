@@ -2,8 +2,9 @@
 
 Run as ``python tests/backup_seed.py`` with SEED_DATABASE_URL naming an empty
 throwaway database on this machine, whose name ends in ``_test``. It applies
-the migrations and stores the tests' two invented stories and the owner's
-statuses on them, so every table has rows. Nothing here is real data.
+the migrations and stores the tests' two invented stories, the owner's
+statuses on them and a prep packet, so every table has rows. Nothing here is
+real data.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ def seed(url: str) -> None:
         migrate(conn)
         scenario.decision_story(PgStore(conn))
         scenario.mark_story(conn)
+        scenario.packet_story(conn)
         scenario.run_days(PgStore(conn))
 
 

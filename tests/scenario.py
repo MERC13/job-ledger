@@ -11,6 +11,7 @@ Day 4  Posting 3 is back, posting 4 is gone and posting 1 is as it was.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -318,3 +319,242 @@ def worked_example() -> tuple[Any, Any]:
     )
     postings = [intern(n) for n in range(1, 8)]
     return decide_once(MemoryStore(), postings, story_settings(MATCH_RUN_CAP_USD="0.20"), claude)
+
+
+# --- Prep packets (milestone 7) ------------------------------------------------
+
+ABOUT_URL = "https://www.example.com/about"
+GONE_URL = "https://www.example.org/news"
+PREP_DESCRIPTION = (
+    "Story Co builds maps for hikers. You will write Python.\nThe team has five engineers."
+)
+# Non-ASCII and uneven spacing, as a real page's text has.
+ABOUT_TEXT = (
+    "About Story Co\nStory Co was founded in 2011 in Harbor City.\n"
+    "Its caf\u00e9 maps cover\u00a0 40 countries. It is profitable."
+)
+PREP_NOW = START + timedelta(minutes=5)
+
+
+def prep_settings(**environ: str) -> Any:
+    from job_ledger.prep import prep_settings as from_match
+
+    return from_match(story_settings(**environ), environ)
+
+
+def page(url: str = ABOUT_URL, text: str = ABOUT_TEXT, title: str | None = "About us") -> Any:
+    """A page as the reader returns it."""
+    from job_ledger.packet import text_sha256
+    from job_ledger.sources import FetchedPage
+
+    return FetchedPage(
+        url=url,
+        title=title,
+        text=text,
+        truncated=False,
+        sha256=text_sha256(text),
+        fetched_at=PREP_NOW,
+        http_status=200,
+        content_type="text/html",
+    )
+
+
+def blocked_page(url: str = GONE_URL) -> Any:
+    from job_ledger.sources import SourceFailure
+
+    return SourceFailure(
+        url=url,
+        outcome="blocked",
+        error_kind="robots",
+        detail="robots.txt disallows this page",
+        http_status=None,
+        fetched_at=PREP_NOW,
+    )
+
+
+class FakeReader:
+    """Stands in for ``sources.PageReader``: gives each address its scripted answer."""
+
+    def __init__(self, *pages: Any) -> None:
+        self.pages = {answer.url: answer for answer in pages}
+        self.built: list[list[str]] = []
+        self.read_urls: list[str] = []
+        self.closed = False
+
+    def __call__(self, urls: Any) -> FakeReader:
+        """The factory prep is given: records the addresses it was built with."""
+        self.built.append(list(urls))
+        return self
+
+    def read(self, url: str) -> Any:
+        self.read_urls.append(url)
+        return self.pages[url]
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def cite(document: int, quote: str, text: str) -> Any:
+    """A citation of ``quote`` as the API places it in a document's ``text``."""
+    from job_ledger.claude import Citation
+
+    start = max(text.find(quote), 0)
+    return Citation(document, quote, start, start + len(quote))
+
+
+def cited_reply(*lines: tuple[str, Any], **changes: Any) -> Any:
+    """An extraction's answer: each line a text block after an uncited list mark."""
+    from fakes import EXAMPLE_USAGE
+    from job_ledger.claude import ModelReply, TextPiece
+
+    pieces = []
+    for text, citations in lines:
+        pieces += [TextPiece("- "), TextPiece(text, tuple(citations)), TextPiece("\n")]
+    values: dict[str, Any] = {
+        "stop_reason": "end_turn",
+        "text": "".join(piece.text for piece in pieces),
+        "usage": EXAMPLE_USAGE,
+        "request_id": "req_extract",
+        "refusal_category": None,
+        "pieces": tuple(pieces),
+    }
+    return ModelReply(**{**values, **changes})
+
+
+def check_reply(verdict: str = "supported", note: str = "The excerpt says so.") -> Any:
+    from fakes import model_reply
+
+    return model_reply(text=json.dumps({"verdict": verdict, "note": note}))
+
+
+def suggest_reply(*suggestions: str) -> Any:
+    from fakes import model_reply
+
+    return model_reply(text=json.dumps({"suggestions": list(suggestions)}))
+
+
+# One line for each way a line can end: shown, flagged, and dropped four ways.
+STORY_EXTRACTION = (
+    (
+        "Story Co builds maps for hikers.",
+        [cite(0, "Story Co builds maps for hikers.", PREP_DESCRIPTION)],
+    ),
+    (
+        "Story Co\u2019s caf\u00e9 maps cover 40 countries and grow every year.",
+        [cite(1, "Its caf\u00e9 maps cover\u00a0 40 countries.", ABOUT_TEXT)],
+    ),
+    ("Story Co is a great place to work.", []),
+    ("Story Co covers 50 countries.", [cite(1, "maps cover 50 countries", ABOUT_TEXT)]),
+    ("Story Co has five offices.", [cite(0, "The team has five engineers.", PREP_DESCRIPTION)]),
+    ("Story Co makes money.", [cite(1, "It is profitable.", ABOUT_TEXT)]),
+)
+STORY_ANSWERS = (
+    check_reply("supported"),
+    check_reply("partly_supported", "The excerpt gives the count, not the growth."),
+    check_reply("not_supported", "The excerpt counts engineers, not offices."),
+    check_reply("not_checkable", "The excerpt is too short."),
+    suggest_reply("The posting asks for Python; the profile lists a Python project."),
+)
+
+
+def prep_once(
+    store: Any,
+    claude: Any,
+    reader: Any = None,
+    *,
+    settings: Any = None,
+    day: int = 0,
+    postings: list[Any] | None = None,
+    before: Any = None,
+    sleep: Any = lambda seconds: None,
+    **options: Any,
+) -> Any:
+    """Read the story board once and make its prep packets; return the PrepSummary.
+
+    ``before`` is called once the board is stored: it can mark a posting.
+    """
+    from job_ledger.prep import run_prep
+
+    moment = PREP_NOW + timedelta(days=day)
+    summaries: list[Any] = []
+
+    def make(run_id: int) -> None:
+        if before is not None:
+            before()
+        summaries.append(
+            run_prep(
+                store=store,
+                run_id=run_id,
+                settings=prep_settings() if settings is None else settings,
+                transport_factory=lambda key: claude,
+                reader_factory=FakeReader() if reader is None else reader,
+                now=lambda: moment,
+                sleep=sleep,
+                **options,
+            )
+        )
+
+    if postings is None:
+        postings = [intern(n, description_text=PREP_DESCRIPTION) for n in (1, 2, 3)]
+    run_discovery(
+        [DECIDED],
+        client=CountingClient(),
+        store=store,
+        now=lambda: moment,
+        triggered_by="test",
+        code_version="test",
+        request_cap=22,
+        adapters={"greenhouse": FakeSource(boards={"storyco": postings}).adapter()},
+        read_floor=timedelta(0),
+        before_finish=make,
+    )
+    (summary,) = summaries
+    return summary
+
+
+def prep_story(store: Any, mark: Any, add_source: Any) -> Any:
+    """One packet with every kind of source and claim, for posting 1 (SPEC.md 6.4)."""
+    from fakes import FakeClaude
+
+    def before() -> None:
+        mark(STORY_ID[1], "shortlisted")
+        add_source(STORY_ID[1], ABOUT_URL)
+        add_source(STORY_ID[1], GONE_URL)
+
+    claude = FakeClaude([cited_reply(*STORY_EXTRACTION), *STORY_ANSWERS])
+    summary = prep_once(store, claude, FakeReader(page(), blocked_page()), before=before)
+    assert not claude.replies, "every scripted answer was used"
+    return summary
+
+
+def packet_story(conn: Any) -> int:
+    """Store one address and one packet for the posting ``mark_story`` shortlisted.
+
+    Run after ``mark_story``, so every table of the schema has rows. The packet
+    is ``prep_story``'s, moved to that posting.
+    """
+    import dataclasses
+
+    from fakes import MemoryStore
+    from job_ledger.owner import add_source
+    from job_ledger.store import PgStore
+
+    made = MemoryStore()
+    prep_story(made, made.mark, made.add_source)
+    ((_, packet),) = made.packets
+    add_source(conn, STORY_ID[2], ABOUT_URL)
+    shortlist_id, run_id = conn.execute(
+        "select (select owner_status_id from job_ledger.owner_status where posting_id = %s),"
+        " (select max(run_id) from job_ledger.runs)",
+        (STORY_ID[2],),
+    ).fetchone()
+    return PgStore(conn).record_packet(
+        run_id,
+        dataclasses.replace(
+            packet,
+            posting_id=STORY_ID[2],
+            shortlist_id=shortlist_id,
+            # Its calls were made in memory, so there is no row to name.
+            claims=tuple(dataclasses.replace(c, api_call_id=None) for c in packet.claims),
+        ),
+    )

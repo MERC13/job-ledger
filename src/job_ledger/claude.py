@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -59,6 +60,8 @@ _SPEND_LIMIT_ERRORS = (
 )
 # Answers that pass: a later request may well succeed.
 _PASSING_STATUSES = frozenset({408, 409, 429})
+# An error code is kept only when it is a plain word like the API's own.
+_ERROR_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 
 
 @dataclass(frozen=True)
@@ -105,6 +108,25 @@ class Usage:
 
 
 @dataclass(frozen=True)
+class Citation:
+    """A passage of a plain-text document that a text block cites (``char_location``)."""
+
+    document_index: int
+    cited_text: str = field(repr=False)
+    # Character positions in the document as sent, 0-indexed, end excluded.
+    start: int
+    end: int
+
+
+@dataclass(frozen=True)
+class TextPiece:
+    """One text block of an answer, with the citations that support it."""
+
+    text: str = field(repr=False)
+    citations: tuple[Citation, ...] = ()
+
+
+@dataclass(frozen=True)
 class ModelReply:
     """What came back from one call. The answer's text is left out of the repr."""
 
@@ -114,6 +136,10 @@ class ModelReply:
     request_id: str | None
     # Set only when the stop reason is "refusal", and then only if the API named one.
     refusal_category: str | None
+    # The text blocks one by one, for a request whose documents have
+    # citations on (prep, SPEC.md 2.4). A citation of any other kind than
+    # ``char_location`` is left out.
+    pieces: tuple[TextPiece, ...] = field(default=(), repr=False)
 
 
 class ApiFailureKind(StrEnum):
@@ -136,6 +162,7 @@ class ApiFailure(Exception):
         http_status: int | None = None,
         request_id: str | None = None,
         error_type: str | None = None,
+        error_code: str | None = None,
     ) -> None:
         details = [f"HTTP {http_status}"] if http_status is not None else []
         details += [error_type] if error_type else []
@@ -146,6 +173,9 @@ class ApiFailure(Exception):
         self.request_id = request_id
         # The class name of what was raised, for logs: never its message.
         self.error_type = error_type
+        # The API's code for the error, such as "document_text_limit_exceeded":
+        # a fixed word, never its message.
+        self.error_code = error_code
 
 
 class ClaudeTransport(Protocol):
@@ -247,11 +277,13 @@ def classify(error: BaseException) -> ApiFailure:
     error_type = type(error).__name__
     if isinstance(error, anthropic.APIStatusError):
         message = error.api_message if isinstance(error.api_message, str) else ""
+        code = error.error_code if isinstance(error.error_code, str) else None
         return ApiFailure(
             _status_kind(error, message),
             http_status=error.status_code,
             request_id=error.request_id,
             error_type=error_type,
+            error_code=code if code and _ERROR_CODE.fullmatch(code) else None,
         )
     # A timeout is a connection error too, and both come after the SDK's retries.
     if isinstance(error, (anthropic.APIConnectionError, httpx2.TransportError)):
@@ -278,7 +310,7 @@ def _status_kind(error: anthropic.APIStatusError, message: str) -> ApiFailureKin
 
 def reply_from(message: Any) -> ModelReply:
     """Read a Messages API response: thinking blocks are skipped, text blocks joined."""
-    texts = [block.text for block in message.content if getattr(block, "type", None) == "text"]
+    blocks = [block for block in message.content if getattr(block, "type", None) == "text"]
     stop_reason = message.stop_reason
     category = None
     if stop_reason == "refusal":
@@ -286,11 +318,34 @@ def reply_from(message: Any) -> ModelReply:
         category = getattr(details, "category", None)
     return ModelReply(
         stop_reason=stop_reason,
-        text="".join(texts) if texts else None,
+        text="".join(block.text for block in blocks) if blocks else None,
         usage=usage_from(message.usage),
         request_id=getattr(message, "_request_id", None),
         refusal_category=category,
+        pieces=tuple(
+            TextPiece(block.text, _citations(getattr(block, "citations", None))) for block in blocks
+        ),
     )
+
+
+def _citations(citations: Any) -> tuple[Citation, ...]:
+    """The plain-text citations of a text block; any other kind is left out."""
+    found = []
+    for citation in citations or ():
+        if getattr(citation, "type", None) != "char_location":
+            continue
+        index, start, end = (
+            getattr(citation, "document_index", None),
+            getattr(citation, "start_char_index", None),
+            getattr(citation, "end_char_index", None),
+        )
+        quoted = getattr(citation, "cited_text", None)
+        if not all(isinstance(value, int) for value in (index, start, end)):
+            continue
+        if not isinstance(quoted, str):
+            continue
+        found.append(Citation(index, quoted, start, end))
+    return tuple(found)
 
 
 def usage_from(usage: Any) -> Usage:

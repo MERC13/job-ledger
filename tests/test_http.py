@@ -10,12 +10,16 @@ import pytest
 
 from fakes import FakeTime
 from job_ledger.http import (
+    ALLOWED_HOSTS,
     DEFAULT_USER_AGENT,
+    DOCUMENT_ACCEPT,
     MAX_ROBOTS_BYTES,
+    Document,
     Limits,
     PolicyError,
     PoliteClient,
     RobotsFile,
+    parse_content_type,
     request_cap_for,
     usable_etag,
 )
@@ -34,6 +38,7 @@ def make_client(
     limits: Limits | None = None,
     time: FakeTime | None = None,
     jitter: float = 0.0,
+    allowed_hosts: frozenset[str] = ALLOWED_HOSTS,
 ) -> tuple[PoliteClient, FakeTime, list[httpx.Request]]:
     """A client whose transport is ``handler`` and whose clock never really waits."""
     time = time or FakeTime()
@@ -45,6 +50,7 @@ def make_client(
 
     client = PoliteClient(
         limits=limits,
+        allowed_hosts=allowed_hosts,
         transport=httpx.MockTransport(recording),
         clock=time.clock,
         sleep=time.sleep,
@@ -121,6 +127,7 @@ def test_the_client_offers_no_sending_method_other_than_get() -> None:
     public = {name for name in dir(PoliteClient) if not name.startswith("_")}
     assert public == {
         "close",
+        "get_document",
         "get_json",
         "get_page",
         "get_robots_txt",
@@ -654,3 +661,163 @@ def test_robots_rules_see_the_query_as_it_is_sent() -> None:
         client.get_json(URL, {"content": "true"})
     assert client.get_json(URL, {"content": "false"}) == []
     assert str(seen[0].url).endswith("?content=false")
+
+
+# --- Web pages ---------------------------------------------------------------------
+
+PAGE_HOST = "www.example.com"
+PAGE = "https://www.example.com/about"
+
+
+def page_client(
+    handler: Handler, *, limits: Limits | None = None
+) -> tuple[PoliteClient, FakeTime, list[httpx.Request]]:
+    return make_client(handler, limits=limits, allowed_hosts=frozenset({PAGE_HOST}))
+
+
+def document_error(client: PoliteClient, url: str = PAGE) -> FetchError:
+    with pytest.raises(FetchError) as caught:
+        client.get_document(url)
+    return caught.value
+
+
+def test_a_document_comes_back_with_its_type_charset_and_body() -> None:
+    body = b"<p>Caf\xe9</p>"
+    client, _, seen = page_client(
+        answers(
+            httpx.Response(
+                200, headers={"content-type": "text/html; charset=ISO-8859-1"}, content=body
+            )
+        )
+    )
+    assert client.get_document(PAGE) == Document(200, "text/html", "iso-8859-1", body)
+    (request,) = seen
+    assert request.method == "GET"
+    assert request.headers["accept"] == DOCUMENT_ACCEPT
+    assert request.headers["user-agent"] == DEFAULT_USER_AGENT
+
+
+def test_a_redirect_comes_back_with_its_location_and_is_not_followed() -> None:
+    moved = httpx.Response(
+        301, headers={"location": "https://www.example.com/about-us"}, text="<p>moved</p>"
+    )
+    client, _, seen = page_client(answers(moved))
+    document = client.get_document(PAGE)
+    assert (document.status, document.location, document.body) == (
+        301,
+        "https://www.example.com/about-us",
+        b"",
+    )
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize("status", [204, 400, 401, 403, 404, 410, 501])
+def test_other_answers_come_back_once_without_a_body(status: int) -> None:
+    client, _, seen = page_client(answers(httpx.Response(status, text="<p>no</p>")))
+    document = client.get_document(PAGE)
+    assert (document.status, document.body, document.location) == (status, b"", None)
+    assert len(seen) == 1
+
+
+def test_a_document_is_retried_as_json_is() -> None:
+    client, time, seen = page_client(answers(httpx.Response(503), httpx.Response(200, text="ok")))
+    assert client.get_document(PAGE).body == b"ok"
+    assert (len(seen), time.sleeps) == (2, [2.0])
+
+    client, time, _ = page_client(
+        answers(httpx.Response(429, headers={"retry-after": "7"}), httpx.Response(200, text="ok"))
+    )
+    assert client.get_document(PAGE).status == 200
+    assert time.sleeps == [7.0]
+
+    client, _, seen = page_client(answers(httpx.Response(502)))
+    error = document_error(client)
+    assert (error.kind, error.http_status, len(seen)) == (ErrorKind.HTTP_ERROR, 502, 3)
+
+
+def test_a_long_retry_after_leaves_the_page_host_alone() -> None:
+    client, _, seen = page_client(
+        answers(httpx.Response(429, headers={"retry-after": "3600"}), httpx.Response(200))
+    )
+    assert document_error(client).kind is ErrorKind.RATE_LIMITED
+    assert document_error(client).kind is ErrorKind.HOST_PAUSED
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize("status", [200, 403, 503])
+def test_a_challenge_page_is_a_block_for_a_document(status: int) -> None:
+    challenge = httpx.Response(status, headers={"cf-mitigated": "challenge"}, text="<html/>")
+    client, _, seen = page_client(answers(challenge))
+    error = document_error(client)
+    assert (error.kind, error.http_status, len(seen)) == (ErrorKind.BLOCKED, status, 1)
+
+
+def test_a_document_over_the_size_cap_is_refused() -> None:
+    declared = httpx.Response(200, headers={"content-length": "999"}, content=b"<p></p>")
+    client, _, _ = page_client(answers(declared), limits=Limits(max_response_bytes=100))
+    assert document_error(client).kind is ErrorKind.TOO_LARGE
+
+    streamed = httpx.Response(200, content=iter([b"x" * 60, b"x" * 60]))
+    client, _, _ = page_client(answers(streamed), limits=Limits(max_response_bytes=100))
+    assert document_error(client).kind is ErrorKind.TOO_LARGE
+
+
+def test_a_compressed_document_is_read() -> None:
+    body = gzip.compress(b"<p>Hello</p>")
+    compressed = httpx.Response(
+        200, headers={"content-encoding": "gzip", "content-type": "text/html"}, content=body
+    )
+    client, _, _ = page_client(answers(compressed))
+    assert client.get_document(PAGE).body == b"<p>Hello</p>"
+
+
+def test_a_document_keeps_to_the_hosts_robots_rules() -> None:
+    client, _, seen = page_client(answers(httpx.Response(200, text="ok")))
+    client.set_robots_policy(PAGE_HOST, parse_robots("User-agent: *\nDisallow: /about\n", "x"))
+    error = document_error(client)
+    assert error.kind is ErrorKind.ROBOTS
+    assert "example" not in str(error)
+    assert seen == []
+
+
+def test_a_document_is_only_read_from_the_given_hosts_and_only_with_get() -> None:
+    client, _, seen = page_client(answers(httpx.Response(200, text="ok")))
+    with pytest.raises(PolicyError):
+        client.get_document("https://www.example.org/about")
+    with pytest.raises(PolicyError):
+        client._client.request("POST", PAGE)
+    assert seen == []
+
+
+@pytest.mark.parametrize(
+    ("header", "parsed"),
+    [
+        ("text/html; charset=UTF-8", ("text/html", "utf-8")),
+        ('Text/HTML;Charset="ISO-8859-1"', ("text/html", "iso-8859-1")),
+        ("text/html; boundary=x; charset=windows-1252", ("text/html", "windows-1252")),
+        ("text/plain", ("text/plain", None)),
+        ("application/xhtml+xml", ("application/xhtml+xml", None)),
+        ("text/html; charset=<bad name>", ("text/html", None)),
+        ("nonsense", ("", None)),
+        ("", ("", None)),
+        (None, ("", None)),
+    ],
+)
+def test_a_content_type_is_split_into_type_and_charset(
+    header: str | None, parsed: tuple[str, str | None]
+) -> None:
+    assert parse_content_type(header) == parsed
+
+
+@pytest.mark.parametrize("location", ["javascript:void(0)", "https://[::1", "https://a b/"])
+def test_a_location_httpx_cannot_parse_is_still_a_redirect(location: str) -> None:
+    # httpx parses a Location to prepare the redirect even when it is not
+    # followed; a malformed one must not turn into a network failure.
+    moved = httpx.Response(302, headers={"location": location})
+    client, _, seen = make_client(answers(moved))
+    assert error_of(client).kind is ErrorKind.REDIRECT
+    assert len(seen) == 1
+
+    client, _, seen = page_client(answers(moved))
+    document = client.get_document(PAGE)
+    assert (document.status, document.location, len(seen)) == (302, location, 1)

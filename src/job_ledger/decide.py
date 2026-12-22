@@ -117,7 +117,7 @@ RETRIED_LAST = frozenset({MODEL_REFUSED, OUTPUT_CUT_OFF, OUTPUT_INVALID})
 RESERVE_EXCEEDED = "reserve_exceeded"
 
 # The not-decided cause a failed request gives its posting (SPEC.md 6.5).
-_FAILURE_CAUSES = {
+FAILURE_CAUSES = {
     ApiFailureKind.NO_API_CREDIT: NO_API_CREDIT,
     ApiFailureKind.CONSOLE_LIMIT_REACHED: CONSOLE_LIMIT_REACHED,
     ApiFailureKind.KEY_REFUSED: API_UNAVAILABLE,
@@ -125,7 +125,7 @@ _FAILURE_CAUSES = {
     ApiFailureKind.UNAVAILABLE: API_UNAVAILABLE,
 }
 # Refusals that only the owner can lift: calls stop and the run exits 5.
-_REFUSALS = frozenset(
+REFUSALS = frozenset(
     {ApiFailureKind.NO_API_CREDIT, ApiFailureKind.CONSOLE_LIMIT_REACHED, ApiFailureKind.KEY_REFUSED}
 )
 
@@ -634,11 +634,11 @@ class _Run:
             if self.unavailable_in_a_row >= UNAVAILABLE_LIMIT:
                 self._stop(API_UNAVAILABLE, API_UNAVAILABLE)
             return API_UNAVAILABLE
-        if failure.kind in _REFUSALS:
+        if failure.kind in REFUSALS:
             self.api_refused = True
         if failure.kind is ApiFailureKind.REQUEST_REJECTED:
             self.request_rejected = True
-        cause = _FAILURE_CAUSES[failure.kind]
+        cause = FAILURE_CAUSES[failure.kind]
         self._stop(failure.kind.value, cause)
         return cause
 

@@ -8,6 +8,9 @@ proxy and certificate settings in the environment, so its connections go
 straight to those hosts. It can ask whether a response has changed since an
 earlier one (``If-None-Match``), and it reads each host's robots.txt.
 
+With hosts of its caller's choosing, it also reads web pages (``get_document``)
+under the same rules: the prep sources of milestone 7 use this.
+
 There is no way to send a POST with it: an application can only be submitted
 by the owner, by hand.
 """
@@ -21,7 +24,7 @@ import re
 import time
 from collections import Counter
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any, NoReturn
@@ -58,6 +61,14 @@ MAX_ROBOTS_BYTES = 512 * 1024
 # else in an ETag header is ignored rather than sent back.
 _ETAG = re.compile(r'^(?:W/)?"[\x21\x23-\x7e]{0,200}"$')
 
+# What a web page is asked for: HTML first, plain text as a fallback.
+DOCUMENT_ACCEPT = "text/html, application/xhtml+xml;q=0.9, text/plain;q=0.8"
+
+# A media type such as text/html, and a charset name such as iso-8859-1, in
+# lower case. Anything else in a Content-Type header is ignored.
+_MEDIA_TYPE = re.compile(r"[a-z0-9!#$&^_.+-]{1,64}/[a-z0-9!#$&^_.+-]{1,64}")
+_CHARSET = re.compile(r"[a-z0-9_.:()+-]{1,40}")
+
 
 class PolicyError(Exception):
     """The client was asked to send a request it never sends."""
@@ -84,9 +95,47 @@ class RobotsFile:
     text: str | None
 
 
+@dataclass(frozen=True)
+class Document:
+    """A web page's answer.
+
+    ``content_type`` is the media type in lower case, such as ``text/html``,
+    or "" when the server sent none that can be read. ``body`` is empty unless
+    the status is 200. ``location`` is a redirect's ``Location`` header as
+    sent, and None for any other answer.
+    """
+
+    status: int
+    content_type: str
+    charset: str | None
+    body: bytes = field(repr=False)
+    location: str | None = field(default=None, repr=False)
+
+
+def parse_content_type(value: str | None) -> tuple[str, str | None]:
+    """Return a Content-Type header's media type and charset, both in lower case.
+
+    A part that is missing or not a plain name comes back as "" or None.
+    """
+    if not value:
+        return "", None
+    media, *params = value.split(";")
+    media = media.strip().lower()
+    charset = None
+    for param in params:
+        key, _, raw = param.partition("=")
+        if key.strip().lower() == "charset":
+            name = raw.strip().strip("\"'").lower()
+            charset = name if _CHARSET.fullmatch(name) else None
+            break
+    return (media if _MEDIA_TYPE.fullmatch(media) else ""), charset
+
+
 def _target(url: str, params: Mapping[str, str] | None) -> str:
     """The path and query of a request, as robots.txt rules are matched against them."""
-    return httpx.URL(url, params=params).raw_path.decode("ascii")
+    # Built as the request itself is: httpx.URL(url, params=None) would drop
+    # a query that is part of the address.
+    return httpx.Request("GET", url, params=params).url.raw_path.decode("ascii")
 
 
 def usable_etag(value: str | None) -> str | None:
@@ -137,6 +186,21 @@ def check_request(method: str, url: httpx.URL, allowed_hosts: frozenset[str]) ->
     return host
 
 
+# Where a redirect's Location waits while httpx handles the response.
+_HELD_LOCATION = "job_ledger.location"
+
+
+def _hold_location(response: httpx.Response) -> None:
+    """Keep a redirect's Location away from httpx, which parses it to prepare the redirect.
+
+    The client never follows one, and a Location that httpx cannot parse
+    would fail the whole request. ``_attempt`` puts the value back.
+    """
+    if response.has_redirect_location:
+        location = response.headers.pop("location")
+        response.extensions = {**response.extensions, _HELD_LOCATION: location}
+
+
 class _Retry(Exception):
     """An attempt failed in a way that may be tried again after ``wait`` seconds."""
 
@@ -147,7 +211,7 @@ class _Retry(Exception):
 
 
 class PoliteClient:
-    """Reads JSON from the allowed job-board API hosts, politely."""
+    """Reads JSON from the allowed job-board API hosts, or web pages from a caller's hosts, politely."""
 
     def __init__(
         self,
@@ -188,7 +252,7 @@ class PoliteClient:
                 self.limits.read_timeout_s, connect=self.limits.connect_timeout_s
             ),
             headers={"User-Agent": user_agent, "Accept": "application/json"},
-            event_hooks={"request": [self._guard]},
+            event_hooks={"request": [self._guard], "response": [_hold_location]},
         )
 
     def __enter__(self) -> PoliteClient:
@@ -263,7 +327,12 @@ class PoliteClient:
                 return RobotsFile(status, body.decode("utf-8", errors="replace"))
             if 400 <= status < 500 and status not in RETRY_STATUSES:
                 return RobotsFile(status, None)
-            self._raise_for_status(host, status, response_headers)
+            try:
+                self._raise_for_status(host, status, response_headers)
+            except FetchError as error:
+                if error.kind is ErrorKind.REDIRECT:
+                    error.location = response_headers.get("location")
+                raise
 
         return self._send(
             f"https://{host}/robots.txt",
@@ -273,6 +342,34 @@ class PoliteClient:
             body_wanted=lambda status: 200 <= status < 300,
             body_cap=MAX_ROBOTS_BYTES,
             truncate=True,
+        )
+
+    def get_document(self, url: str) -> Document:
+        """GET a web page and return its answer, or raise ``FetchError``.
+
+        Redirects are not followed: a 3xx answer comes back with its
+        ``Location`` for the caller to report. So does every other status
+        except 429, 500, 502, 503 and 504, which are retried as for JSON. A
+        challenge page raises ``BLOCKED``. Only a 200 answer's body is read,
+        up to the size cap.
+        """
+
+        def interpret(
+            host: str, status: int, response_headers: httpx.Headers, body: bytes
+        ) -> Document:
+            self._check_challenge(status, response_headers)
+            if status in RETRY_STATUSES:
+                self._raise_for_status(host, status, response_headers)
+            content_type, charset = parse_content_type(response_headers.get("content-type"))
+            location = response_headers.get("location") if 300 <= status < 400 else None
+            return Document(status, content_type, charset, body, location)
+
+        return self._send(
+            url,
+            None,
+            {"Accept": DOCUMENT_ACCEPT},
+            interpret,
+            body_wanted=lambda status: status == 200,
         )
 
     # --- internals ---------------------------------------------------------
@@ -373,6 +470,8 @@ class PoliteClient:
             with self._client.stream("GET", url, params=params, headers=headers) as response:
                 status = response.status_code
                 response_headers = response.headers
+                if _HELD_LOCATION in response.extensions:
+                    response_headers["location"] = response.extensions[_HELD_LOCATION]
                 body = (
                     self._read_body(response, started, cap, truncate)
                     if body_wanted(status)

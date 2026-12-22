@@ -33,6 +33,7 @@ from job_ledger.models import (
     Posting,
     make_posting,
 )
+from job_ledger.prep import PacketRow, PrepRequest
 from job_ledger.retention import RemovedTexts, StorageSizes, TextCounts
 from job_ledger.rules import RuleName
 from job_ledger.store import BoardState, RemovedTextError, RunInProgress, RunLockError
@@ -217,6 +218,11 @@ class MemoryStore:
         self.matcher_versions: dict[str, dict[str, Any]] = {}
         self.api_calls: dict[int, dict[str, Any]] = {}
         self.decisions: list[dict[str, Any]] = []
+        # Prep: the owner's statuses and addresses as (ID, posting, value) rows,
+        # and the packets with the run that stored each.
+        self.owner_statuses: list[tuple[int, str, str]] = []
+        self.owner_sources: list[tuple[int, str, str]] = []
+        self.packets: list[tuple[int, PacketRow]] = []
         # Text retention: the text_holds view, the run lock, the database's
         # clock and the sizes it reports, and the VACUUMs run.
         self.text_holds: set[str] = set()
@@ -606,6 +612,52 @@ class MemoryStore:
             open_with_outcome=sum(posting_id in current for posting_id in open_ids),
             waiting=waiting,
         )
+
+    # --- prep packets, with the same rules as the PostgreSQL store ----------------
+
+    def mark(self, posting_id: str, status: str) -> int:
+        """What the owner's tool does: add a status row."""
+        self.owner_statuses.append((len(self.owner_statuses) + 1, posting_id, status))
+        return len(self.owner_statuses)
+
+    def add_source(self, posting_id: str, url: str) -> None:
+        self.owner_sources.append((len(self.owner_sources) + 1, posting_id, url))
+
+    def prep_requests(self) -> list[PrepRequest]:
+        shortlists: dict[str, int] = {}
+        for status_id, posting_id, status in self.owner_statuses:
+            if status == "shortlisted":
+                shortlists[posting_id] = status_id
+            elif status in ("dismissed", "cleared"):
+                shortlists.pop(posting_id, None)
+        companies = {row["board_id"]: row["company_name"] for row in self.boards.values()}
+        found = []
+        for posting_id, shortlist_id in sorted(shortlists.items(), key=lambda item: item[1]):
+            row = self.postings[posting_id]
+            posting: Posting = row["posting"]
+            found.append(
+                PrepRequest(
+                    posting_id=posting_id,
+                    shortlist_id=shortlist_id,
+                    content_hash=row["content_hash"],
+                    company=companies[row["board_id"]],
+                    url=posting.url,
+                    text=posting_text(posting),
+                    seen_at=row["last_seen_at"],
+                    text_removed=row["text_cleared_at"] is not None,
+                    owner_urls=tuple(url for _, of, url in self.owner_sources if of == posting_id),
+                    finished=frozenset(
+                        (packet.shortlist_id, packet.content_hash, packet.sources_key)
+                        for _, packet in self.packets
+                        if packet.posting_id == posting_id
+                    ),
+                )
+            )
+        return found
+
+    def record_packet(self, run_id: int, packet: PacketRow) -> int:
+        self.packets.append((run_id, packet))
+        return len(self.packets)
 
     # --- text retention, with the same rules as the PostgreSQL store -------------
 

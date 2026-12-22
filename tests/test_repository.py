@@ -21,7 +21,12 @@ import yaml
 
 import scenario
 from job_ledger import backup
-from job_ledger.budget import BUDGET_VARIABLE, RUN_CAP_VARIABLE, SHARE_VARIABLE
+from job_ledger.budget import (
+    BUDGET_VARIABLE,
+    PREP_RUN_CAP_VARIABLE,
+    RUN_CAP_VARIABLE,
+    SHARE_VARIABLE,
+)
 from job_ledger.claude import API_KEY_NAME
 from job_ledger.cli import build_parser
 from job_ledger.decide import (
@@ -34,6 +39,7 @@ from job_ledger.decide import (
     settings_from_env,
 )
 from job_ledger.http import ALLOWED_HOSTS
+from job_ledger.prep import prep_settings
 from job_ledger.pricing import PRICES
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -344,7 +350,7 @@ def test_the_company_list_secret_is_written_privately_and_removed() -> None:
 
 # What decisions read in the daily run, by the code's own names (SPEC.md 6.5).
 _DECISION_SECRETS = (*SECRET_NAMES, API_KEY_NAME)
-_DECISION_VARIABLES = VARIABLE_NAMES
+_DECISION_VARIABLES = (*VARIABLE_NAMES, PREP_RUN_CAP_VARIABLE)
 _DISCOVER = re.compile(r"\bjob_ledger\s+discover\b")
 # "secrets.NAME", "vars.NAME", or the same written as secrets['NAME']. GitHub
 # reads context and secret names in any case, so the pattern does too.
@@ -416,6 +422,7 @@ def test_the_daily_run_decides_without_verbose_output_or_names() -> None:
     assert unknown == []
     assert args.command == "discover"
     assert args.decide, "the daily run does not pass --decide"
+    assert args.prep, "the daily run does not pass --prep"
     assert not args.dry_run
     assert not args.show_names, "--show-names puts company names in the log"
     assert not args.verbose, "--verbose prints error details that can name the database"
@@ -524,6 +531,7 @@ def test_the_names_handed_over_are_the_ones_the_code_reads() -> None:
         RUN_CAP_VARIABLE: "0.50",
         BUDGET_VARIABLE: "10",
         SHARE_VARIABLE: "5",
+        PREP_RUN_CAP_VARIABLE: "0.75",
     }
     assert set(environ) == {*_DECISION_SECRETS, *_DECISION_VARIABLES}
     settings = settings_from_env(environ)
@@ -536,6 +544,9 @@ def test_the_names_handed_over_are_the_ones_the_code_reads() -> None:
         Decimal("10"),
         Decimal("5"),
     )
+    prep = prep_settings(settings, environ)
+    assert (prep.limits.run_cap, prep.limits.budget) == (Decimal("0.75"), Decimal("10"))
+    assert (prep.model, prep.api_key) == (model, "test-key")
 
 
 # --- The weekly backup (SPEC.md, A33 and A55 to A59) ----------------------------

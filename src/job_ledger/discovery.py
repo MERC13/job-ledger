@@ -17,7 +17,7 @@ import logging
 import math
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Protocol
 
@@ -78,18 +78,22 @@ class CountingClient(JsonClient, Protocol):
 
 
 @dataclass(frozen=True)
-class RunReport:
-    """The result of one run. Totals are computed from the per-board records."""
+class Sweep:
+    """Boards that the public list revealed, to be read after the owner's (SPEC.md, A5)."""
 
-    started_at: datetime
-    finished_at: datetime
-    dry_run: bool
-    triggered_by: str
-    code_version: str
-    request_cap: int
-    requests_sent: int
+    boards: tuple[BoardConfig, ...] = field(repr=False)
+    # Whether a posting is stored. The rest are only counted (A118).
+    wanted: Callable[[Posting], bool]
+    # Revealed boards left alone: gone at their latest request, or past the
+    # most that one run reads (A120).
+    gone: int = 0
+    over_limit: int = 0
+
+
+class _BoardTotals:
+    """Totals over the records of a set of boards."""
+
     records: tuple[BoardRecord, ...]
-    run_id: int | None = None
 
     def _count(self, *outcomes: Outcome) -> int:
         return sum(record.outcome in outcomes for record in self.records)
@@ -128,6 +132,36 @@ class RunReport:
         known = [value for record in self.records if (value := getattr(record, field)) is not None]
         return sum(known) if known else None
 
+
+@dataclass(frozen=True)
+class RevealedReport(_BoardTotals):
+    """What a run read of the boards that the public list revealed."""
+
+    records: tuple[BoardRecord, ...]
+    gone: int = 0
+    over_limit: int = 0
+
+
+@dataclass(frozen=True)
+class RunReport(_BoardTotals):
+    """The result of one run. Totals are computed from the per-board records.
+
+    ``records`` are the boards of the owner's list, and every total is about
+    them alone, so a board nobody listed never makes the list look better
+    covered. ``revealed`` holds the others; None when the run read none.
+    """
+
+    started_at: datetime
+    finished_at: datetime
+    dry_run: bool
+    triggered_by: str
+    code_version: str
+    request_cap: int
+    requests_sent: int
+    records: tuple[BoardRecord, ...]
+    run_id: int | None = None
+    revealed: RevealedReport | None = None
+
     @property
     def unread_share(self) -> float:
         """The share of boards on supported systems that were not read.
@@ -141,12 +175,21 @@ class RunReport:
     def status(self) -> str:
         if self.boards_checked + self.boards_recent == 0:
             return "failed"
-        if self.boards_failed or self.boards_skipped:
+        revealed = self.revealed
+        if (
+            self.boards_failed
+            or self.boards_skipped
+            or (revealed is not None and (revealed.boards_failed or revealed.boards_skipped))
+        ):
             return "complete_with_errors"
         return "complete"
 
     def succeeded(self, max_unread_share: float) -> bool:
-        """False when no board was read or too many boards could not be read."""
+        """False when no board was read or too many boards could not be read.
+
+        Only the owner's list counts: revealed boards are extra, and hundreds
+        of them read well must not hide that the list's own were not.
+        """
         read = self.boards_checked + self.boards_recent
         return read > 0 and self.unread_share <= max_unread_share
 
@@ -195,8 +238,12 @@ def run_discovery(
     read_floor: timedelta = READ_FLOOR,
     robots_agent: str = ROBOTS_AGENT,
     before_finish: Callable[[int], None] | None = None,
+    sweep: Sweep | None = None,
 ) -> RunReport:
     """Read every board once. ``store=None`` is a dry run: nothing is written.
+
+    The boards of ``sweep`` are read after the listed ones, under the same
+    rules, and only their wanted postings are stored.
 
     ``before_finish`` is called with the run's ID after the last board, while
     the run still holds its lock (``discover --decide``). If it fails, the
@@ -210,14 +257,16 @@ def run_discovery(
             triggered_by=triggered_by,
             code_version=code_version,
             boards_listed=len(boards),
+            boards_revealed=len(sweep.boards) if sweep is not None else 0,
         )
     records: list[BoardRecord] = []
+    revealed: list[BoardRecord] = []
     failures_in_a_row: Counter[str] = Counter()
     paused: set[str] = set()
     hosts: dict[str, HostRules] = {}
 
     try:
-        for board in boards:
+        for board in [*boards, *(sweep.boards if sweep is not None else ())]:
             adapter = adapters.get(board.ats)
             host = adapter.api_host(board) if adapter else ""
             state = store.ensure_board(board, host) if store is not None else None
@@ -252,7 +301,8 @@ def run_discovery(
                 record = refused
                 _save(store, run_id, state, record)
             else:
-                record = _read_board(board, adapter, client, store, run_id, state, now)
+                wanted = sweep.wanted if sweep is not None and board.revealed else None
+                record = _read_board(board, adapter, client, store, run_id, state, now, wanted)
                 if record.error_kind in _SKIP_KINDS:
                     pass
                 elif _is_host_failure(record):
@@ -265,7 +315,7 @@ def run_discovery(
                         )
                 else:
                     failures_in_a_row[host] = 0
-            records.append(record)
+            (revealed if board.revealed else records).append(record)
             if on_record is not None:
                 try:
                     on_record(record)
@@ -291,6 +341,9 @@ def run_discovery(
         requests_sent=client.requests_sent,
         records=tuple(records),
         run_id=run_id,
+        revealed=RevealedReport(tuple(revealed), sweep.gone, sweep.over_limit)
+        if sweep is not None
+        else None,
     )
     if store is not None and run_id is not None:
         store.finish_run(
@@ -460,8 +513,14 @@ def _read_board(
     run_id: int | None,
     state: BoardState | None,
     now: Callable[[], datetime],
+    wanted: Callable[[Posting], bool] | None = None,
 ) -> BoardRecord:
-    """Read one board and, unless this is a dry run, sync and record it."""
+    """Read one board and, unless this is a dry run, sync and record it.
+
+    With ``wanted``, a posting that is neither wanted nor stored already is
+    counted and not stored. One that is stored is followed to its end, so its
+    changes and its closing are never missed.
+    """
     sent_before = client.requests_sent
     # Only a stored complete read can be confirmed unchanged.
     validator = state.validator if state is not None and not state.first_read else None
@@ -517,7 +576,8 @@ def _read_board(
         plan = plan_unchanged(store.load_postings(state.board_id))
         record = BoardRecord(
             board,
-            Outcome.OK if plan.unchanged else Outcome.OK_EMPTY,
+            # An unchanged board with nothing stored may hold what is not wanted.
+            Outcome.OK if plan.unchanged or wanted is not None else Outcome.OK_EMPTY,
             fetched_at,
             requests_sent=requests_sent,
             first_read=False,
@@ -546,7 +606,13 @@ def _read_board(
             vendor_company_name=result.company_name,
         )
 
-    plan = plan_sync(store.load_postings(state.board_id), postings, first_read=state.first_read)
+    stored = store.load_postings(state.board_id)
+    not_stored = None
+    if wanted is not None:
+        kept = [item for item in postings if item.posting_id in stored or wanted(item)]
+        not_stored = len(postings) - len(kept)
+        postings = kept
+    plan = plan_sync(stored, postings, first_read=state.first_read)
     if (
         not adapter.proves_complete
         and (plan.empties_board or plan.mass_closure)
@@ -590,6 +656,7 @@ def _read_board(
         postings_changed=len(plan.changed),
         postings_closed=len(plan.closed),
         postings_reopened=len(plan.reopened),
+        postings_not_stored=not_stored,
         warnings=tuple(warnings),
         vendor_company_name=result.company_name,
     )

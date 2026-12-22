@@ -7,7 +7,8 @@ spending receipt (SPEC.md 6.5) are counts and amounts too: never a decision's
 reason, a posting ID, the profile or the preferences. So are the prep packets
 (6.4): never a claim, a quote, a source's address or a suggestion. So are the
 applications (6.6): never a question, an answer or a resume line. So is the
-miss rate (6.2): never an entry of the public list.
+miss rate (6.2): never an entry of the public list, nor the name of a board
+that the list revealed.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ if TYPE_CHECKING:
     from job_ledger.prep import PrepSummary
     from job_ledger.second_source import MissRateSummary
 
-REPORT_VERSION = 6
+REPORT_VERSION = 7
 NOT_COMPUTED = "not computed"
 # How much of a fingerprint the report shows.
 FINGERPRINT_CHARS = 12
@@ -95,6 +96,8 @@ def to_dict(
     )
     data: dict[str, Any] = {
         "report_version": REPORT_VERSION,
+        # "boards", "companies" and "postings" are those of the owner's list;
+        # "revealed" holds the boards that only the public list named.
         "dry_run": report.dry_run,
         "run_id": report.run_id,
         "status": report.status,
@@ -132,6 +135,7 @@ def to_dict(
             for warning in record.warnings
         ],
         "board_results": rows,
+        "revealed": _revealed(report, show_names),
         "miss_rate": _miss_rate(report, miss_rate),
         "prep": _prep(report, prep),
         "applying": _applying(report, drafts),
@@ -172,6 +176,46 @@ def _decisions(report: RunReport, decisions: DecisionSummary | None) -> dict[str
     }
 
 
+def _revealed(report: RunReport, show_names: bool) -> dict[str, Any]:
+    """What was read of the boards the public list revealed (SPEC.md, A5), as counts."""
+    found = report.revealed
+    if found is None:
+        reason = (
+            "a dry run stores nothing" if report.dry_run else "this run did not use the public list"
+        )
+        return {"computed": False, "skipped_because": reason}
+    return {
+        "computed": True,
+        "skipped_because": None,
+        "boards": {
+            "listed": found.boards_listed,
+            "checked": found.boards_checked,
+            "recent": found.boards_recent,
+            "failed": found.boards_failed,
+            "skipped": found.boards_skipped,
+        },
+        "boards_not_modified": found.boards_not_modified,
+        # Revealed boards this run left alone.
+        "boards_gone": found.gone,
+        "boards_over_limit": found.over_limit,
+        # "seen" are the postings stored; the free rules reject the others.
+        "postings": {
+            **{name: found.total(field) or 0 for name, field in _POSTING_FIELDS},
+            "not_stored": found.total("postings_not_stored") or 0,
+        },
+        "errors": [
+            {"board": board_label(record, show_names), "reason": _reason(record)}
+            for record in found.records
+            if record.outcome in _UNREAD
+        ],
+        "warnings": [
+            {"board": board_label(record, show_names), "warning": warning}
+            for record in found.records
+            for warning in record.warnings
+        ],
+    }
+
+
 def _miss_rate(report: RunReport, found: MissRateSummary | None) -> dict[str, Any]:
     """The comparison with the public list and the estimate (SPEC.md 6.2), as counts."""
     if found is None:
@@ -207,6 +251,8 @@ def _miss_rate(report: RunReport, found: MissRateSummary | None) -> dict[str, An
         "not_on_board": found.not_on_board,
         "missed": found.missed,
         "missed_boards": found.missed_boards,
+        # Boards not known before, which the next run reads.
+        "boards_revealed": found.revealed,
         "status": found.estimate.status,
         "total": round(figures.total, 1) if figures else None,
         "total_range": [round(figures.total_low, 1), round(figures.total_high, 1)]
@@ -473,6 +519,43 @@ def _percent(share: float) -> str:
     return f"{share * 100:.0f}%"
 
 
+def _revealed_markdown(data: dict[str, Any]) -> list[str]:
+    found = data["revealed"]
+    lines = ["### Boards the public list revealed", ""]
+    if not found["computed"]:
+        return [*lines, f"Not read: {_cell(found['skipped_because'])}.", ""]
+    postings = found["postings"]
+    lines += [
+        "| Revealed boards | Count |",
+        "| --- | ---: |",
+        *(
+            f"| {_label(name, _BOARD_LABELS) if name != 'listed' else 'To read'} | {count} |"
+            for name, count in found["boards"].items()
+        ),
+        f"| Left alone: gone in the last 7 days | {found['boards_gone']} |",
+        f"| Left alone: over the limit of one run | {found['boards_over_limit']} |",
+        f"| Postings stored and followed | {postings['seen']} |",
+        f"| Not stored: the free rules reject them | {postings['not_stored']} |",
+        *(
+            f"| {name.capitalize()} | {postings[name]} |"
+            for name, _ in _POSTING_FIELDS
+            if name != "seen"
+        ),
+        "",
+        f"Of the boards checked, {found['boards_not_modified']} had not changed since their last "
+        "read (HTTP 304), so their other postings are not counted again. None of these boards is "
+        "part of the tables above.",
+        "",
+    ]
+    for title, items in (
+        ("Errors", [f"{item['board']}: {item['reason']}" for item in found["errors"]]),
+        ("Warnings", [f"{item['board']}: {item['warning']}" for item in found["warnings"]]),
+    ):
+        if items:
+            lines += [f"{title}:", "", *(f"- {_cell(item)}" for item in items), ""]
+    return lines
+
+
 def _miss_rate_words(data: dict[str, Any]) -> str:
     """The estimate in one sentence, or why there is none (A19)."""
     found = data["miss_rate"]
@@ -515,6 +598,7 @@ def _miss_rate_markdown(data: dict[str, Any]) -> list[str]:
         f"| Found by the public list | {found['found_by_list']} |",
         f"| Found by both | {found['found_by_both']} |",
         f"| On the list only | {found['missed']}, on {found['missed_boards']} boards not read |",
+        f"| Boards the list revealed, read from the next run on | {found['boards_revealed']} |",
         f"| Left out: their board was read without them | {found['not_on_board']} |",
         f"| Window | {_moment(window['from'])} to {_moment(window['to'])} |",
         f"| Entries listed now | {entries['listed']}: {entries['in_reach']} on systems this tool "
@@ -702,6 +786,7 @@ def to_markdown(
             "A dry run writes nothing and has no stored state, so only boards and postings seen are computed.",
             "",
         ]
+    lines += _revealed_markdown(data)
     lines += _miss_rate_markdown(data)
     lines += _prep_markdown(data)
     lines += _applying_markdown(data)
@@ -757,6 +842,8 @@ def board_line(record: BoardRecord, position: int, total: int, *, show_names: bo
                 f"{record.postings_changed} changed, {record.postings_closed} closed, "
                 f"{record.postings_reopened} reopened)"
             )
+        if record.postings_not_stored is not None:
+            detail += f", {record.postings_not_stored} more not stored"
         if show_names and record.vendor_company_name:
             detail += f", named {record.vendor_company_name!r} by the vendor"
     elif record.outcome is Outcome.UNSUPPORTED:
@@ -795,6 +882,21 @@ def _decisions_line(data: dict[str, Any]) -> str:
         + f"; {decisions['open_with_outcome']} of {decisions['open_total']} open postings "
         "have an outcome"
     )
+
+
+def _revealed_line(data: dict[str, Any]) -> str:
+    found = data["revealed"]
+    if not found["computed"]:
+        return f"Revealed: not read ({found['skipped_because']})"
+    boards, postings = found["boards"], found["postings"]
+    unchanged = found["boards_not_modified"]
+    return (
+        f"Revealed: {boards['listed']} boards, {boards['checked']} checked"
+        + (f" ({unchanged} unchanged)" if unchanged else "")
+        + f", {boards['recent']} recently read, {boards['failed']} failed, "
+        f"{boards['skipped']} skipped, {found['boards_gone']} gone, "
+        f"{found['boards_over_limit']} over the limit; postings: {_postings_line(postings)}"
+    ).replace("not_stored", "not stored")
 
 
 def _miss_rate_line(data: dict[str, Any]) -> str:
@@ -885,6 +987,7 @@ def to_text(
         f"{companies['not_covered']} not covered",
         "Postings: " + _postings_line(postings),
         f"Requests: {report.requests_sent} sent of at most {report.request_cap}",
+        _revealed_line(data),
         _miss_rate_line(data),
         _prep_line(data),
         _applying_line(data),
@@ -893,8 +996,8 @@ def to_text(
     spending = _spending_line(data)
     if spending is not None:
         lines.append(spending)
-    for item in data["errors"]:
+    for item in [*data["errors"], *data["revealed"].get("errors", ())]:
         lines.append(f"Error:    {item['board']}: {item['reason']}")
-    for item in data["warnings"]:
+    for item in [*data["warnings"], *data["revealed"].get("warnings", ())]:
         lines.append(f"Warning:  {item['board']}: {item['warning']}")
     return "\n".join(lines) + "\n"

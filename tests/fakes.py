@@ -237,7 +237,13 @@ class MemoryStore:
         self.vacuums = 0
 
     def start_run(
-        self, *, started_at: datetime, triggered_by: str, code_version: str, boards_listed: int
+        self,
+        *,
+        started_at: datetime,
+        triggered_by: str,
+        code_version: str,
+        boards_listed: int,
+        boards_revealed: int = 0,
     ) -> int:
         for run in self.runs.values():
             if run["status"] == "running":
@@ -250,6 +256,7 @@ class MemoryStore:
             "triggered_by": triggered_by,
             "code_version": code_version,
             "boards_listed": boards_listed,
+            "boards_revealed": boards_revealed,
             "requests_sent": 0,
         }
         return run_id
@@ -265,9 +272,14 @@ class MemoryStore:
                 "validator": None,
                 "listed": True,
                 "unlisted_at": None,
+                "origin": "public_list",
+                "stored_by": None,
             },
         )
         row.update(token=board.token, api_host=api_host, company_name=board.company)
+        if not board.revealed:
+            row["origin"] = "list"
+        first_read = row["first_read_at"] is None or row["stored_by"] != board.stored_by
         requested = [
             fetch["record"]
             for fetch in self.fetches
@@ -295,7 +307,7 @@ class MemoryStore:
         )
         return BoardState(
             board_id=row["board_id"],
-            first_read=row["first_read_at"] is None,
+            first_read=first_read,
             validator=None if removed else row["validator"],
             last_request_at=last.fetched_at if last else None,
             last_request_read=last is not None and last.outcome in READ_OUTCOMES,
@@ -368,6 +380,7 @@ class MemoryStore:
                     row["first_read_at"] = row["first_read_at"] or at
                     row["last_read_at"] = at
                     row["validator"] = validator
+                    row["stored_by"] = record.board.stored_by
         # As in SQL: its postings are up to date again, or it has none open.
         none_open = not any(
             row["board_id"] == board_id and row["status"] == "open"
@@ -389,7 +402,8 @@ class MemoryStore:
 
     def mark_unlisted(self, run_id: int) -> None:
         recorded = {fetch["board_id"] for fetch in self.fetches if fetch["run_id"] == run_id}
-        if len(recorded) == self.runs[run_id]["boards_listed"]:
+        run = self.runs[run_id]
+        if len(recorded) == run["boards_listed"] + run["boards_revealed"]:
             # As in SQL: a run that recorded its whole list marks what left it,
             # once, with the run's start.
             for row in self.boards.values():
@@ -444,7 +458,8 @@ class MemoryStore:
     def decision_candidates(self, run_id: int, matcher_version: str) -> list[Candidate]:
         edits = ("changed", "reopened")
         current = self.current_decisions()
-        found: list[tuple[int, float, str, Candidate]] = []
+        found: list[tuple[int, bool, float, str, Candidate]] = []
+        origins = {row["board_id"]: row["origin"] for row in self.boards.values()}
         for posting_id in self.listed_open_ids():
             row = self.postings[posting_id]
             events = [event for event in self.events if event["posting_id"] == posting_id]
@@ -511,9 +526,10 @@ class MemoryStore:
                     else None
                 ),
             )
-            found.append((priority, -recency.timestamp(), posting_id, candidate))
-        found.sort(key=lambda item: item[:3])
-        return [item[3] for item in found]
+            revealed = origins[row["board_id"]] == "public_list"
+            found.append((priority, revealed, -recency.timestamp(), posting_id, candidate))
+        found.sort(key=lambda item: item[:4])
+        return [item[4] for item in found]
 
     def spending(self, *, since: datetime, month_start: datetime) -> SpendTotals:
         def counted(call: dict[str, Any]) -> Decimal:

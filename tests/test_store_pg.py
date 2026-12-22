@@ -93,6 +93,7 @@ MIGRATIONS = [
     "0008_applications",
     "0009_labels",
     "0010_miss_rate",
+    "0011_revealed_boards",
 ]
 # Every function the migrations make; none may be run by an API role.
 FUNCTIONS = ("reject_change()", "check_text_removal()", "grant_app_roles()")
@@ -962,17 +963,19 @@ def test_a_board_back_in_the_list_is_listed_once_a_read_is_applied(pg_conn: Any)
     assert listed(pg_conn) == [("co1", True), ("co2", True)]
 
 
-def test_only_boards_of_the_owners_list_are_unlisted(pg_conn: Any) -> None:
+def test_a_revealed_board_that_a_run_leaves_out_is_unlisted_too(pg_conn: Any) -> None:
     migrate(pg_conn)
     store = PgStore(pg_conn)
     first = board("greenhouse", "co1", company="First Co", index=1)
     second = board("greenhouse", "co2", company="Second Co", index=2)
     source = FakeSource(boards={"co1": [posting(first, "1")], "co2": [posting(second, "1")]})
     run_boards(store, [first, second], source)
-    # A board found another way, as the sweep of milestone 5 will add them.
-    pg_conn.execute("update job_ledger.boards set origin = 'sweep' where token = 'co2'")
+    pg_conn.execute(
+        "update job_ledger.boards set origin = 'public_list', revealed_at = created_at"
+        " where token = 'co2'"
+    )
     run_boards(store, [first], source, day=1)
-    assert listed(pg_conn) == [("co1", True), ("co2", True)]
+    assert listed(pg_conn) == [("co1", True), ("co2", False)]
 
 
 # --- Decisions (milestone 3) ----------------------------------------------------

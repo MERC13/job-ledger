@@ -14,7 +14,8 @@
 #              lever       jobs.lever.co/<token>      (capital letters matter)
 #              ashby       jobs.ashbyhq.com/<token>
 #   region   optional, lever only: "eu" for boards on jobs.eu.lever.co
-#   enabled  optional: false keeps the entry but skips it
+#   enabled  optional: false keeps the entry but skips it. It also stops a
+#            board that the public list revealed from being read (SPEC.md A117).
 
 [[board]]
 company = "Greenhouse"

@@ -52,7 +52,7 @@ export const FILLERS = 55;
 
 export async function seed(admin: Client): Promise<Seeded> {
   const company: Record<string, string> = {};
-  for (const name of ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta"]) {
+  for (const name of ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Kappa", "Lambda"]) {
     company[name] = await insert(admin, "companies", { name: `Example ${name}` }, "company_id");
   }
   const board = async (
@@ -76,6 +76,8 @@ export async function seed(admin: Client): Promise<Seeded> {
       },
       "board_id",
     );
+  // Boards only the public list named.
+  const revealed = { origin: "public_list", revealed_at: "2027-01-14T13:40:00Z" };
   const b = {
     alpha: await board("Alpha", "greenhouse", "examplealpha"),
     beta: await board("Beta", "lever", "examplebeta"),
@@ -87,6 +89,8 @@ export async function seed(admin: Client): Promise<Seeded> {
       listed: false,
       unlisted_at: "2027-01-14T00:00:00Z",
     }),
+    kappa: await board("Kappa", "greenhouse", "examplekappa", revealed),
+    lambda: await board("Lambda", "ashby", "examplelambda", revealed),
   };
 
   const run = (started: string, finished: string | null, status: string, listed: number, extra: Row = {}) =>
@@ -108,7 +112,8 @@ export async function seed(admin: Client): Promise<Seeded> {
     old: await run("2026-12-15T13:17:00Z", "2026-12-15T13:40:00Z", "complete", 1),
     yesterday: await run("2027-01-14T13:20:00Z", "2027-01-14T13:45:00Z", "complete", 6),
     today: await run("2027-01-15T13:21:00Z", "2027-01-15T13:50:00Z", "complete_with_errors", 6, {
-      requests_sent: 5,
+      requests_sent: 7,
+      boards_revealed: 2,
     }),
     failed: await run("2027-01-15T19:00:00Z", "2027-01-15T19:01:00Z", "failed", 6),
   };
@@ -118,8 +123,9 @@ export async function seed(admin: Client): Promise<Seeded> {
       `insert into job_ledger.board_fetches
          (run_id, board_id, company_id, fetched_at, outcome, error_kind, error_detail, http_status,
           not_modified, requests_sent, postings_seen, postings_new, postings_backlog,
-          postings_changed, postings_closed, postings_reopened, warnings)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
+          postings_changed, postings_closed, postings_reopened, warnings, revealed,
+          postings_not_stored)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
       [
         runId,
         boardId,
@@ -138,6 +144,8 @@ export async function seed(admin: Client): Promise<Seeded> {
         row.closed ?? null,
         row.reopened ?? null,
         JSON.stringify(row.warnings ?? []),
+        row.revealed ?? false,
+        row.notStored ?? null,
       ],
     );
   await fetch(runs.old, b.alpha, "Alpha", { outcome: "ok", seen: 1, at: "2026-12-15T13:30:00Z" });
@@ -164,6 +172,27 @@ export async function seed(admin: Client): Promise<Seeded> {
     changed: 1,
     closed: 1,
     reopened: 0,
+  });
+  await fetch(runs.today, b.kappa, "Kappa", {
+    outcome: "ok",
+    requests: 1,
+    seen: 2,
+    new: 1,
+    backlog: 0,
+    changed: 1,
+    closed: 0,
+    reopened: 0,
+    revealed: true,
+    notStored: 40,
+    warnings: ["a warning on a board nobody listed"],
+  });
+  await fetch(runs.today, b.lambda, "Lambda", {
+    outcome: "not_found",
+    errorKind: "not_found",
+    errorDetail: "no board has this name",
+    httpStatus: 404,
+    requests: 1,
+    revealed: true,
   });
   await fetch(runs.today, b.beta, "Beta", {
     outcome: "error",

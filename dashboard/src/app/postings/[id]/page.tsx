@@ -32,7 +32,12 @@ export default async function PostingPage({ params }: { params: Promise<{ id: st
 
   const fields: [string, string][] = [
     ["Posting ID", posting.postingId],
-    ["Board", `${posting.ats} ${posting.token}${posting.boardListed ? "" : " (no longer in the list)"}`],
+    [
+      "Board",
+      `${posting.ats} ${posting.token}` +
+        (posting.boardRevealed ? " (found through the public list)" : "") +
+        (posting.boardListed ? "" : " (no longer read)"),
+    ],
     ["External ID", posting.externalId],
     ["Group", posting.groupKey ?? ""],
     ["Location", posting.location ?? ""],

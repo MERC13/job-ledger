@@ -69,7 +69,7 @@ async function resettableProxy(host: string, port: number) {
 describe("the migration files", () => {
   it("are read with migrate.py's bootstrap", () => {
     expect(bootstrapSql()).toContain("create schema if not exists job_ledger;");
-    expect(migrations().map((item) => item.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(migrations().map((item) => item.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
   });
 });
 
@@ -430,7 +430,7 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
       postingsChanged: 1,
       postingsClosed: 1,
       postingsReopened: 0,
-      requestsSent: 5,
+      requestsSent: 7,
     });
     expect(totals?.run.status).toBe("complete_with_errors");
     expect([...(receipts?.companyStates ?? [])].sort((a, b) => a.coverage.localeCompare(b.coverage))).toEqual([
@@ -500,6 +500,33 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
       since: new Date("2026-12-15T20:00:00Z"),
     });
     expect(receipts?.monthToDate).toEqual({ allUsd: "0.382000", since: new Date("2027-01-01T00:00:00Z") });
+  });
+
+  it("counts the boards the public list revealed apart from the owner's", async () => {
+    const receipts = await source.receipts(seeded.runs.today, NOW);
+    expect(receipts?.revealed).toEqual({
+      boards: 2,
+      boardsRecorded: 2,
+      boardsChecked: 1,
+      boardsNotModified: 0,
+      boardsRecent: 0,
+      boardsFailed: 1,
+      boardsSkipped: 0,
+      postingsStored: 2,
+      postingsNotStored: 40,
+      postingsNew: 1,
+      postingsBacklog: 0,
+      postingsChanged: 1,
+      postingsClosed: 0,
+      postingsReopened: 0,
+    });
+    expect(receipts?.totals.boardsListed).toBe(6);
+    expect(receipts?.totals.boardsRecorded).toBe(6);
+    const named = JSON.stringify([receipts?.problems, receipts?.warnings]);
+    expect(named).not.toMatch(/Example (Kappa|Lambda)/);
+    const { companies } = await source.companies("2027-01-15");
+    expect(companies.map((item) => item.name)).not.toContain("Example Kappa");
+    expect((await source.receipts(seeded.runs.yesterday, NOW))?.revealed).toBeNull();
   });
 
   it("reads a run's miss rate, with figures only where there is enough data", async () => {
@@ -583,6 +610,7 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
       ats: "greenhouse",
       token: "examplealpha",
       boardListed: true,
+      boardRevealed: false,
       title: "Robotics Intern",
       locations: ["Example City", "Remote"],
       descriptionText: "Invented description of posting 1001.",

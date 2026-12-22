@@ -3,6 +3,7 @@ name: Daily run
 # Milestones 2, 3, 5, 7 and 8. Reads every board in the owner's private company
 # list, stores what it finds in the database (SPEC.md, section 7), compares it
 # with a public list of openings to estimate what was missed (SPEC.md 6.2),
+# reads the boards that the list revealed in earlier runs (SPEC.md A5),
 # makes a prep packet for each posting the owner shortlisted, reading the addresses
 # the owner added for it (SPEC.md 2.4), drafts each application the owner
 # asked for, submitting nothing (SPEC.md 2.5), then decides the open postings:
@@ -19,7 +20,7 @@ name: Daily run
 # CLAUDE_MONTHLY_BUDGET_USD, MATCH_RUN_CAP_USD, MATCH_MONTHLY_CAP_USD,
 # PREP_RUN_CAP_USD and APPLY_RUN_CAP_USD; an unset one takes its default.
 # SECOND_SOURCE_URL is the public list's address; while it is unset, nothing is
-# compared. While PROFILE_TEXT or PREFERENCES_TOML is empty, the comparison,
+# compared and no revealed board is read. While PROFILE_TEXT or PREFERENCES_TOML is empty, the comparison,
 # prep, applications and decisions are skipped with a warning and the boards
 # are still read and stored. While CLAUDE_MONTHLY_BUDGET_USD is unset or 0, no
 # Claude call is made and the key is not needed: the free rules still decide, and the other postings, the
@@ -52,7 +53,9 @@ jobs:
       github.ref == 'refs/heads/main'
       && (github.event_name == 'workflow_dispatch' || vars.DAILY_RUN_ENABLED == 'true')
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # The owner's boards take about 4 minutes, the revealed ones at most about
+    # 13, and the steps that call Claude at most about 35.
+    timeout-minutes: 90
     # One job at a time writes to the database: this run or a migration. Set
     # on the job, so a scheduled run that is switched off never waits here.
     concurrency:

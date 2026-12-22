@@ -131,12 +131,12 @@ def test_jobs_are_pooled_over_28_days_and_counted_once(conn: Any) -> None:
     assert row == (LIST_START + timedelta(minutes=5), LIST_START + timedelta(days=39, minutes=5))
 
 
-def test_a_board_known_since_before_the_window_joins_the_feeds(conn: Any) -> None:
+def test_a_board_revealed_before_the_window_joins_the_feeds(conn: Any) -> None:
     feed = [listed_intern(n) for n in range(1, 11)]
     entries = [list_entry(on_board(n)) for n in range(1, 11)]
     compare_once(conn, feed, entries)
     conn.execute(
-        "update job_ledger.boards set origin = 'public_list', created_at = %s",
+        "update job_ledger.boards set origin = 'public_list', revealed_at = %s",
         (LIST_START + timedelta(days=1),),
     )
     second = compare_once(conn, feed, entries, days=2)

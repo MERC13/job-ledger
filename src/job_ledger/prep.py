@@ -31,38 +31,23 @@ from typing import Any, Protocol
 from job_ledger import packet as asks
 from job_ledger.budget import (
     CAP_REACHED,
-    MONTHLY_BUDGET_REACHED,
     WINDOW,
     Ledger,
     Limits,
     prep_run_cap_from_env,
 )
 from job_ledger.claude import (
-    ApiFailure,
-    ApiFailureKind,
     Citation,
     ClaudeTransport,
-    ModelReply,
-    ModelRequest,
-    Usage,
-    check_api_key,
 )
 from job_ledger.decide import (
-    API_UNAVAILABLE,
-    CONSOLE_LIMIT_REACHED,
-    FAILURE_CAUSES,
-    NO_API_CREDIT,
-    REFUSALS,
-    RESERVE_EXCEEDED,
-    TIME_LIMIT_REACHED,
-    UNAVAILABLE_LIMIT,
-    DecisionRow,
     MatchSettings,
     SpendTotals,
     month_start,
 )
+from job_ledger.metered import WAITING_CAUSES, CallSpending, CallStore, MeteredRun, TooLong, Waits
 from job_ledger.owner import MAX_SOURCES
-from job_ledger.pricing import PRICES_CHECKED, cost_usd, lower_bound_usd, reserve_usd
+from job_ledger.pricing import lower_bound_usd, reserve_usd
 from job_ledger.rules import PostingText
 from job_ledger.sources import MAX_SOURCE_URL_CHARS, FetchedPage, SourceFailure
 from job_ledger.text import squash
@@ -70,12 +55,9 @@ from job_ledger.text import squash
 log = logging.getLogger(__name__)
 
 PURPOSE = "prep"
-# No packet is started after this long. The job has 45 minutes, and decisions
+# No packet is started after this long. The job has 60 minutes, and decisions
 # after prep may take 20.
 TIME_LIMIT = timedelta(minutes=8)
-# The pause before a call the API did not answer is made again, times the
-# failures in a row. The third in a row ends the run's calls.
-RETRY_SECONDS = 5.0
 
 # Why a finished packet has no claims at all. Each is final for its request.
 NO_SOURCES = "no_sources"
@@ -87,15 +69,6 @@ NOT_MADE_CAUSES = (
     asks.MODEL_REFUSED,
     asks.OUTPUT_CUT_OFF,
     asks.OUTPUT_INVALID,
-)
-# Why a packet waits for a later run. None of them is stored.
-WAITING_CAUSES = (
-    CAP_REACHED,
-    MONTHLY_BUDGET_REACHED,
-    CONSOLE_LIMIT_REACHED,
-    NO_API_CREDIT,
-    API_UNAVAILABLE,
-    TIME_LIMIT_REACHED,
 )
 # Why a line of the extraction's answer is not shown.
 NO_CITATION = "no_citation"
@@ -112,8 +85,6 @@ DROP_REASONS = (
     NOT_CHECKED,
     OVER_LIMIT,
 )
-# The API's code for documents it cannot split into sentences.
-_TOO_LONG_CODE = "document_text_limit_exceeded"
 
 # A request a packet answers: the shortlist's row, the content and the addresses.
 type RequestKey = tuple[int, str, str]
@@ -221,31 +192,6 @@ class PrepSettings:
 
 
 @dataclass(frozen=True)
-class PrepSpending:
-    """The run's spending on prep (SPEC.md 6.5). Counts and amounts only."""
-
-    model: str
-    prices_checked: str
-    run_cap: Decimal
-    budget: Decimal
-    token_counts: int = 0
-    calls: int = 0
-    input_tokens: int = 0
-    output_tokens: int = 0
-    cache_write_tokens: int = 0
-    cache_read_tokens: int = 0
-    cost: Decimal = Decimal(0)
-    refusals: int = 0
-    cut_off: int = 0
-    invalid: int = 0
-    unavailable: int = 0
-    reserve_exceeded: int = 0
-    stopped: str | None = None
-    window_total: Decimal = Decimal(0)
-    month_total: Decimal = Decimal(0)
-
-
-@dataclass(frozen=True)
 class PrepSummary:
     """The prep packets of one run, as counts."""
 
@@ -264,7 +210,7 @@ class PrepSummary:
     verdicts: Mapping[str, int] = field(default_factory=dict)
     claims: Mapping[str, int] = field(default_factory=dict)
     dropped: Mapping[str, int] = field(default_factory=dict)
-    spending: PrepSpending | None = None
+    spending: CallSpending | None = None
     api_refused: bool = False
     request_rejected: bool = False
 
@@ -277,41 +223,12 @@ class PrepSummary:
         return self.skipped_because is None
 
 
-class PrepStore(Protocol):
+class PrepStore(CallStore, Protocol):
     """What prep needs from storage."""
 
     def prep_requests(self) -> Sequence[PrepRequest]:
         """Postings shortlisted and not dismissed or unmarked since, the oldest shortlist first."""
         ...
-
-    def spending(self, *, since: datetime, month_start: datetime) -> SpendTotals: ...
-
-    def start_api_call(
-        self,
-        run_id: int,
-        *,
-        purpose: str,
-        model: str,
-        started_at: datetime,
-        reserved_usd: Decimal,
-    ) -> int: ...
-
-    def finish_api_call(
-        self,
-        api_call_id: int,
-        *,
-        finished_at: datetime,
-        cost_usd: Decimal,
-        usage: Usage | None,
-        stop_reason: str | None,
-        refusal_category: str | None,
-        error_kind: str | None,
-        http_status: int | None,
-        request_id: str | None,
-        decision: DecisionRow | None,
-        matcher_version: str,
-        run_id: int,
-    ) -> None: ...
 
     def record_packet(self, run_id: int, packet: PacketRow) -> int:
         """Store a finished packet with its sources and claims, in one transaction."""
@@ -353,6 +270,7 @@ def run_prep(
     before = store.spending(since=started - WINDOW, month_start=month_start(started))
     requests = store.prep_requests()
     run = _Run(
+        purpose=PURPOSE,
         store=store,
         run_id=run_id,
         settings=settings,
@@ -383,75 +301,33 @@ def run_prep(
     return summary
 
 
-class _Waits(Exception):
-    """The packet being made must wait for a later run."""
-
-    def __init__(self, cause: str) -> None:
-        super().__init__(cause)
-        self.cause = cause
-
-
-class _Unanswered(_Waits):
-    """The API did not answer this time; the same request may well succeed."""
-
-
-class _TooLong(Exception):
-    """The API could not split the documents into sentences: they are too long."""
-
-
-class _Run:
+class _Run(MeteredRun):
     """The state of one run's packets."""
+
+    store: PrepStore
+    settings: PrepSettings
 
     def __init__(
         self,
         *,
-        store: PrepStore,
-        run_id: int,
-        settings: PrepSettings,
-        ledger: Ledger,
-        transport_factory: Callable[[str], ClaudeTransport],
         reader_factory: Callable[[Sequence[str]], PageSource],
         urls: Sequence[str],
-        now: Callable[[], datetime],
-        clock: Callable[[], float],
-        sleep: Callable[[float], None],
+        **calls: Any,
     ) -> None:
-        self.store = store
-        self.run_id = run_id
-        self.settings = settings
-        self.ledger = ledger
-        self.transport_factory = transport_factory
-        self.transport: ClaudeTransport | None = None
+        super().__init__(**calls)
         self.reader_factory = reader_factory
         self.reader: PageSource | None = None
         self.urls = urls
-        self.now = now
-        self.clock = clock
-        self.sleep = sleep
-        self.started_clock = clock()
-        self.version = asks.prep_version(settings.model)
-        # No packet can cost less than this, so a cap or budget below it
-        # fetches nothing and makes no request.
-        self.lower = lower_bound_usd(settings.model, asks.EXTRACT_MAX_TOKENS)
+        self.version = asks.prep_version(self.settings.model)
+        # No packet can cost less than this.
+        self.lower = lower_bound_usd(self.settings.model, asks.EXTRACT_MAX_TOKENS)
         self.check_bound = reserve_usd(
-            settings.model, asks.CHECK_INPUT_BOUND, asks.CHECK_MAX_TOKENS
+            self.settings.model, asks.CHECK_INPUT_BOUND, asks.CHECK_MAX_TOKENS
         )
         self.requests = 0
         self.already_made = 0
         self.stored: list[PacketRow] = []
         self.waiting: Counter[str] = Counter()
-        self.answers: Counter[str] = Counter()
-        self.token_counts = 0
-        self.calls = 0
-        self.usage = Counter[str]()
-        self.unavailable = 0
-        self.unavailable_in_a_row = 0
-        self.reserve_exceeded = 0
-        # Once set, every packet left waits with ``stop_cause``.
-        self.stopped: str | None = None
-        self.stop_cause: str | None = None
-        self.api_refused = False
-        self.request_rejected = False
 
     # --- one packet ------------------------------------------------------------
 
@@ -462,21 +338,14 @@ class _Run:
             return
         try:
             packet = self._packet(request)
-        except _Waits as waits:
+        except Waits as waits:
             self.waiting[waits.cause] += 1
             return
         self.store.record_packet(self.run_id, packet)
         self.stored.append(packet)
 
     def _packet(self, request: PrepRequest) -> PacketRow:
-        self._check_stopped()
-        if self.clock() - self.started_clock >= TIME_LIMIT.total_seconds():
-            self._stop(TIME_LIMIT_REACHED, TIME_LIMIT_REACHED)
-        else:
-            refusal = self.ledger.refusal(self.lower)
-            if refusal is not None:
-                self._stop(refusal, refusal)
-        self._check_stopped()
+        self._check_can_start(self.lower, TIME_LIMIT.total_seconds())
 
         calls, spent = self.calls, self.ledger.run_spent
         shortlist_id, content_hash, sources_key = request.key
@@ -520,7 +389,7 @@ class _Run:
         )
         try:
             extract_reserve = self._reserve(extraction, cites=True)
-        except _TooLong:
+        except TooLong:
             return finished(not_made_cause=SOURCES_TOO_LONG)
         suggest_reserve = Decimal(0) if suggesting is None else self._reserve(suggesting)
         # The most the whole packet can cost, so one that starts can finish.
@@ -532,7 +401,7 @@ class _Run:
 
         try:
             reply, _ = self._call(extraction, extract_reserve, cites=True)
-        except _TooLong:
+        except TooLong:
             return finished(not_made_cause=SOURCES_TOO_LONG)
         cause = asks.answer_cause(reply)
         if cause is not None:
@@ -629,159 +498,8 @@ class _Run:
             api_call_id=api_call_id,
         )
 
-    # --- requests ----------------------------------------------------------------
-
-    def _reserve(self, request: ModelRequest, *, cites: bool = False) -> Decimal:
-        """Count a request's input tokens, which is free, and return the most it can cost.
-
-        ``cites`` marks the extraction, whose documents the API may find too long.
-        """
-        counted = self._until_answered(lambda: self._count(request, cites))
-        return reserve_usd(self.settings.model, counted, request.max_tokens)
-
-    def _count(self, request: ModelRequest, cites: bool) -> int:
-        self._check_stopped()
-        self.token_counts += 1
-        try:
-            counted = self._transport().count_tokens(request)
-        except ApiFailure as failure:
-            raise self._failed(failure, cites) from None
-        self.unavailable_in_a_row = 0
-        return counted
-
-    def _call(
-        self, request: ModelRequest, reserve: Decimal, *, cites: bool = False
-    ) -> tuple[ModelReply, int]:
-        """Make one model call, again if the API does not answer."""
-        return self._until_answered(lambda: self._attempt(request, reserve, cites))
-
-    def _until_answered[T](self, send: Callable[[], T]) -> T:
-        """Send a request, again after a pause if the API does not answer.
-
-        A packet's earlier calls are paid for, so one failure does not give
-        the packet up. The third failure in a row stops prep.
-        """
-        while True:
-            try:
-                return send()
-            except _Unanswered:
-                self._check_stopped()
-                self.sleep(RETRY_SECONDS * self.unavailable_in_a_row)
-
-    def _attempt(
-        self, request: ModelRequest, reserve: Decimal, cites: bool
-    ) -> tuple[ModelReply, int]:
-        """One request. Its row is stored before the request and completed after.
-
-        Each attempt is checked against the limits, because one that got no
-        answer counts at its whole reserve and uses up the packet's room.
-        """
-        self._check_stopped()
-        self._check_limits(reserve)
-        transport = self._transport()
-        api_call_id = self.store.start_api_call(
-            self.run_id,
-            purpose=PURPOSE,
-            model=self.settings.model,
-            started_at=self.now(),
-            reserved_usd=reserve,
-        )
-        self.calls += 1
-        try:
-            reply = transport.create(request)
-        except ApiFailure as failure:
-            # As in matching: an answer with a status was not billed; a
-            # request that got no answer may have been.
-            cost = Decimal(0) if failure.http_status is not None else reserve
-            self._finish(api_call_id, cost, failure=failure)
-            raise self._failed(failure, cites) from None
-        self.unavailable_in_a_row = 0
-        cost = cost_usd(self.settings.model, reply.usage)
-        self._finish(api_call_id, cost, reply=reply)
-        usage = reply.usage
-        self.usage.update(
-            input=usage.input_tokens,
-            output=usage.output_tokens,
-            cache_write=usage.cache_write,
-            cache_read=usage.cache_read,
-        )
-        if cost > reserve:
-            # The caps cannot be trusted while a reserve is too small.
-            self.reserve_exceeded += 1
-            log.warning("a Claude call cost more than its reserve; no further call is made")
-            self._stop(RESERVE_EXCEEDED, CAP_REACHED)
-        return reply, api_call_id
-
-    def _finish(
-        self,
-        api_call_id: int,
-        cost: Decimal,
-        *,
-        reply: ModelReply | None = None,
-        failure: ApiFailure | None = None,
-    ) -> None:
-        answer = reply or failure
-        self.store.finish_api_call(
-            api_call_id,
-            finished_at=self.now(),
-            cost_usd=cost,
-            usage=reply.usage if reply else None,
-            stop_reason=reply.stop_reason if reply else None,
-            refusal_category=reply.refusal_category if reply else None,
-            error_kind=failure.kind.value if failure else None,
-            http_status=failure.http_status if failure else None,
-            request_id=answer.request_id if answer else None,
-            decision=None,
-            matcher_version="",
-            run_id=self.run_id,
-        )
-        self.ledger.add(cost)
-
-    def _failed(self, failure: ApiFailure, cites: bool) -> Exception:
-        """Count a request the API did not answer, and say what becomes of its packet."""
-        if cites and failure.error_code == _TOO_LONG_CODE:
-            return _TooLong()
-        status = f" (HTTP {failure.http_status})" if failure.http_status is not None else ""
-        log.warning("a Claude API request failed: %s%s", failure.kind.value, status)
-        if failure.kind is ApiFailureKind.UNAVAILABLE:
-            self.unavailable += 1
-            self.unavailable_in_a_row += 1
-            if self.unavailable_in_a_row >= UNAVAILABLE_LIMIT:
-                self._stop(API_UNAVAILABLE, API_UNAVAILABLE)
-            return _Unanswered(API_UNAVAILABLE)
-        if failure.kind in REFUSALS:
-            self.api_refused = True
-        if failure.kind is ApiFailureKind.REQUEST_REJECTED:
-            self.request_rejected = True
-        cause = FAILURE_CAUSES[failure.kind]
-        self._stop(failure.kind.value, cause)
-        return _Waits(cause)
-
-    def _check_limits(self, reserve: Decimal) -> None:
-        refusal = self.ledger.refusal(reserve)
-        if refusal is not None:
-            self._stop(refusal, refusal)
-            raise _Waits(refusal)
-
-    def _check_stopped(self) -> None:
-        if self.stop_cause is not None:
-            raise _Waits(self.stop_cause)
-
-    def _stop(self, why: str, cause: str) -> None:
-        if self.stop_cause is None:
-            self.stopped, self.stop_cause = why, cause
-            log.info("Claude calls for prep stopped for the rest of the run: %s", why)
-
-    def _transport(self) -> ClaudeTransport:
-        if self.transport is None:
-            self.transport = self.transport_factory(check_api_key(self.settings.api_key))
-        return self.transport
-
     def close(self) -> None:
-        for resource in (self.reader, self.transport):
-            close = getattr(resource, "close", None)
-            if callable(close):
-                close()
+        self._close(self.reader)
 
     # --- the summary -------------------------------------------------------------
 
@@ -793,8 +511,6 @@ class _Run:
         reasons = Counter(claim.drop_reason for claim in claims)
         verdicts = Counter(claim.verdict for claim in claims)
         not_made = Counter(packet.not_made_cause for packet in self.stored)
-        limits = self.settings.limits
-        spent = self.ledger.run_spent
         # Claims over the limit are cited but never compared or checked.
         compared = [claim for claim in claims if claim.drop_reason not in (NO_CITATION, OVER_LIMIT)]
         return PrepSummary(
@@ -813,28 +529,8 @@ class _Run:
             verdicts={verdict: verdicts[verdict] for verdict in asks.VERDICTS},
             claims={status: statuses[status] for status in ("shown", "flagged", "dropped")},
             dropped={reason: reasons[reason] for reason in DROP_REASONS},
-            spending=PrepSpending(
-                model=self.settings.model,
-                prices_checked=PRICES_CHECKED,
-                run_cap=limits.run_cap,
-                budget=limits.budget,
-                token_counts=self.token_counts,
-                calls=self.calls,
-                input_tokens=self.usage["input"],
-                output_tokens=self.usage["output"],
-                cache_write_tokens=self.usage["cache_write"],
-                cache_read_tokens=self.usage["cache_read"],
-                cost=spent,
-                refusals=self.answers[asks.MODEL_REFUSED],
-                cut_off=self.answers[asks.OUTPUT_CUT_OFF],
-                invalid=self.answers[asks.OUTPUT_INVALID],
-                unavailable=self.unavailable,
-                reserve_exceeded=self.reserve_exceeded,
-                stopped=self.stopped,
-                window_total=before.window_all + spent,
-                month_total=before.month_all + spent,
-            ),
-            api_refused=self.api_refused and limits.budget > 0,
+            spending=self.spending_receipt(before),
+            api_refused=self.api_refused and self.settings.limits.budget > 0,
             request_rejected=self.request_rejected,
         )
 

@@ -173,7 +173,7 @@ def _coverage(outcomes: Sequence[Outcome]) -> str:
 
 
 @dataclass(frozen=True)
-class _HostRules:
+class HostRules:
     """What a host's robots.txt decided for this run."""
 
     policy: RobotsPolicy | None
@@ -214,7 +214,7 @@ def run_discovery(
     records: list[BoardRecord] = []
     failures_in_a_row: Counter[str] = Counter()
     paused: set[str] = set()
-    hosts: dict[str, _HostRules] = {}
+    hosts: dict[str, HostRules] = {}
 
     try:
         for board in boards:
@@ -381,14 +381,14 @@ def _refused(
     adapter: Adapter,
     host: str,
     client: CountingClient,
-    hosts: dict[str, _HostRules],
+    hosts: dict[str, HostRules],
     robots_agent: str,
     now: Callable[[], datetime],
 ) -> BoardRecord | None:
     """A ``skipped`` record when the host's robots.txt keeps this board from being read."""
     rules = hosts.get(host)
     if rules is None:
-        rules = _host_rules(host, client, robots_agent)
+        rules = host_rules(host, client, robots_agent)
         if rules.refusal is None or rules.refusal.kind is ErrorKind.ROBOTS:
             # A cap that stopped the robots.txt request is not the host's
             # answer, so it is asked again for the next board.
@@ -414,15 +414,15 @@ def _refused(
     )
 
 
-def _host_rules(host: str, client: CountingClient, robots_agent: str) -> _HostRules:
+def host_rules(host: str, client: CountingClient, robots_agent: str) -> HostRules:
     """Read a host's robots.txt and decide what it allows this run."""
     try:
         robots = client.get_robots_txt(host)
     except FetchError as error:
         if error.kind in (ErrorKind.REQUEST_CAP, ErrorKind.HOST_PAUSED):
-            return _HostRules(None, error)
+            return HostRules(None, error)
         log.warning("a host's robots.txt could not be read; its boards are skipped this run")
-        return _HostRules(
+        return HostRules(
             None,
             FetchError(
                 ErrorKind.ROBOTS,
@@ -432,11 +432,11 @@ def _host_rules(host: str, client: CountingClient, robots_agent: str) -> _HostRu
         )
     if robots.text is None:
         # RFC 9309: a robots.txt the server does not have (HTTP 4xx) restricts nothing.
-        return _HostRules(ALLOW_ALL)
+        return HostRules(ALLOW_ALL)
     policy = parse_robots(robots.text, robots_agent)
     delay = policy.crawl_delay
     if delay is not None and delay > MAX_CRAWL_DELAY_S:
-        return _HostRules(
+        return HostRules(
             None,
             FetchError(
                 ErrorKind.ROBOTS,
@@ -449,7 +449,7 @@ def _host_rules(host: str, client: CountingClient, robots_agent: str) -> _HostRu
     # The board's own address is checked before it is read (_refused); the
     # client checks every further request, such as Lever's follow-ups.
     client.set_robots_policy(host, policy)
-    return _HostRules(policy)
+    return HostRules(policy)
 
 
 def _read_board(

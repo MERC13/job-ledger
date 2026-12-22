@@ -558,3 +558,235 @@ def packet_story(conn: Any) -> int:
             claims=tuple(dataclasses.replace(c, api_call_id=None) for c in packet.claims),
         ),
     )
+
+
+# --- Applications (milestone 8) --------------------------------------------------
+
+# An invented resume, in RenderCV's format.
+APPLY_RESUME: dict[str, Any] = {
+    "cv": {
+        "name": "Alex Example",
+        "email": "alex@example.com",
+        "phone": "+1 415 555 0134",
+        "sections": {
+            "Education": [
+                {
+                    "institution": "Example State University",
+                    "area": "Statistics",
+                    "degree": "BA",
+                    "date": "Expected May 2029",
+                    "highlights": ["Dean's list"],
+                }
+            ],
+            "Experience": [
+                {
+                    "company": "Sample Labs",
+                    "position": "Data Intern",
+                    "start_date": "2026-05",
+                    "end_date": "2026-08",
+                    "summary": "Internal tools",
+                    "highlights": [
+                        "Built a *nightly* job in Python that read 12 tables",
+                        "Cut report time by 40%",
+                        "Wrote a guide for new interns",
+                    ],
+                },
+                {
+                    "company": "Placeholder Cafe",
+                    "position": "Barista",
+                    "start_date": "2025-06",
+                    "end_date": "2025-09",
+                    "highlights": ["Trained two new staff"],
+                },
+            ],
+            "Projects": [
+                {
+                    "name": "Trail Finder (w/ Robin)",
+                    "date": "2025-11",
+                    "highlights": ["Mapped 30 trails with PostgreSQL", "Wrote the tests"],
+                }
+            ],
+            "Skills": [{"label": "Languages", "details": "Python, SQL"}],
+        },
+    }
+}
+# The numbers of that resume's lines, as profile_facts gives them.
+EDUCATION, LABS, NIGHTLY, CUT, GUIDE = 1, 3, 5, 6, 7
+CAFE, TRAINED, TRAIL, MAPPED, TESTS, SKILLS = 8, 9, 10, 11, 12, 13
+PASTED = (
+    "Describe a project you are proud of.",
+    "What is your expected salary?",
+    "Will you now or in the future require sponsorship?",
+    "Why do you want to work here?",
+)
+
+
+def apply_settings(**environ: str) -> Any:
+    """Drafting's settings, with the profile that ``APPLY_RESUME`` gives."""
+    import base64
+
+    from job_ledger.drafts import draft_settings
+    from job_ledger.profile import build_profile
+
+    text = build_profile(APPLY_RESUME).text
+    environ = {"PROFILE_TEXT": base64.b64encode(text.encode()).decode(), **environ}
+    return draft_settings(story_settings(**environ), environ)
+
+
+class FakeForms:
+    """Stands in for ``forms.FormReader``: gives each posting its scripted form."""
+
+    def __init__(self, forms: dict[str, Any] | None = None) -> None:
+        self.forms = forms or {}
+        self.built = 0
+        self.reads: list[tuple[str, str]] = []
+        self.closed = False
+
+    def __call__(self) -> FakeForms:
+        self.built += 1
+        return self
+
+    def read(self, token: str, job_id: str) -> Any:
+        self.reads.append((token, job_id))
+        answer = self.forms.get(job_id, ())
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def draft_reply(bullets: Any = (NIGHTLY, CUT), answers: Any = (), **changes: Any) -> Any:
+    """The draft's answer. Each of ``answers`` is (question, outcome, [(text, facts), ...])."""
+    from fakes import model_reply
+
+    body = {
+        "bullets": list(bullets),
+        "answers": [
+            {
+                "question": number,
+                "outcome": outcome,
+                "sentences": [{"text": text, "facts": list(facts)} for text, facts in sentences],
+            }
+            for number, outcome, sentences in answers
+        ],
+    }
+    return model_reply(text=json.dumps(body), **changes)
+
+
+def verdicts_reply(*verdicts: str, **changes: Any) -> Any:
+    from fakes import model_reply
+
+    body = [
+        {"sentence": number, "verdict": verdict, "note": f"Invented note {number}."}
+        for number, verdict in enumerate(verdicts, start=1)
+    ]
+    return model_reply(text=json.dumps({"verdicts": body}), **changes)
+
+
+# One sentence for each way a sentence can end, for the first pasted question.
+STORY_SENTENCES = (
+    ("At Sample Labs, I built a nightly job in Python that read 12 tables.", (LABS, NIGHTLY)),
+    ("I cut report time by 60%.", (CUT,)),
+    ("I ran it all on Kubernetes.", (NIGHTLY,)),
+    ("I enjoy building tools.", ()),
+    ("I led the reporting work.", (CUT,)),
+)
+
+
+def draft_once(
+    store: Any,
+    claude: Any,
+    forms: Any = None,
+    *,
+    settings: Any = None,
+    day: int = 0,
+    postings: list[Any] | None = None,
+    before: Any = None,
+    sleep: Any = lambda seconds: None,
+    **options: Any,
+) -> Any:
+    """Read the story board once and draft its applications; return the DraftSummary."""
+    from job_ledger.drafts import run_drafts
+
+    moment = PREP_NOW + timedelta(days=day)
+    summaries: list[Any] = []
+
+    def make(run_id: int) -> None:
+        if before is not None:
+            before()
+        summaries.append(
+            run_drafts(
+                store=store,
+                run_id=run_id,
+                settings=apply_settings() if settings is None else settings,
+                transport_factory=lambda key: claude,
+                form_factory=FakeForms() if forms is None else forms,
+                now=lambda: moment,
+                sleep=sleep,
+                **options,
+            )
+        )
+
+    if postings is None:
+        postings = [intern(n, description_text=PREP_DESCRIPTION) for n in (1, 2, 3)]
+    run_discovery(
+        [DECIDED],
+        client=CountingClient(),
+        store=store,
+        now=lambda: moment,
+        triggered_by="test",
+        code_version="test",
+        request_cap=22,
+        adapters={"greenhouse": FakeSource(boards={"storyco": postings}).adapter()},
+        read_floor=timedelta(0),
+        before_finish=make,
+    )
+    (summary,) = summaries
+    return summary
+
+
+def application_story(store: Any, mark: Any, ask: Any) -> Any:
+    """One application with every kind of question and sentence, for posting 1."""
+    from fakes import FakeClaude
+
+    def before() -> None:
+        mark(STORY_ID[1], "shortlisted")
+        ask(STORY_ID[1], PASTED)
+
+    claude = FakeClaude(
+        [
+            draft_reply(
+                (CUT, NIGHTLY, MAPPED), [(1, "drafted", STORY_SENTENCES), (4, "no_fact", [])]
+            ),
+            verdicts_reply("supported", "not_supported"),
+        ]
+    )
+    summary = draft_once(store, claude, before=before)
+    assert not claude.replies, "every scripted answer was used"
+    return summary
+
+
+def stored_application(conn: Any) -> int:
+    """Store a request, an application and an approval for the posting ``mark_story``
+    shortlisted. Run after ``mark_story``, so every table of the schema has rows."""
+    import dataclasses
+
+    from fakes import MemoryStore
+    from job_ledger import application_view
+    from job_ledger.store import PgStore
+
+    made = MemoryStore()
+    application_story(made, made.mark, made.ask)
+    ((_, application),) = made.applications
+    application_view.ask(conn, STORY_ID[2], PASTED)
+    request_id, run_id = conn.execute(
+        "select (select max(request_id) from job_ledger.application_requests),"
+        " (select max(run_id) from job_ledger.runs)"
+    ).fetchone()
+    number = PgStore(conn).record_application(
+        run_id, dataclasses.replace(application, posting_id=STORY_ID[2], request_id=request_id)
+    )
+    application_view.record_approval(conn, number, "ab" * 32)
+    return number

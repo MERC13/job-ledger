@@ -1,10 +1,11 @@
 name: Daily run
 
-# Milestones 2, 3 and 7. Reads every board in the owner's private company
+# Milestones 2, 3, 7 and 8. Reads every board in the owner's private company
 # list, stores what it finds in the database (SPEC.md, section 7), makes a
 # prep packet for each posting the owner shortlisted, reading the addresses
-# the owner added for it (SPEC.md 2.4), then decides the open postings: the
-# free rules first, then Claude within the spending limits (SPEC.md 6.5).
+# the owner added for it (SPEC.md 2.4), drafts each application the owner
+# asked for, submitting nothing (SPEC.md 2.5), then decides the open postings:
+# the free rules first, then Claude within the spending limits (SPEC.md 6.5).
 # Then, even when that step failed, removes the description of every posting
 # no longer listed for 90 days (SPEC.md A32) and reports the database's size,
 # warning above 400 MB and failing above 450 MB of the Free plan's 500 MB.
@@ -14,12 +15,13 @@ name: Daily run
 # COMPANIES_TOML (the company list itself), PROFILE_TEXT and PREFERENCES_TOML
 # (each uploaded as one line of base64: build-profile prints the commands),
 # and ANTHROPIC_API_KEY. Repository variables: CLAUDE_MODEL,
-# CLAUDE_MONTHLY_BUDGET_USD, MATCH_RUN_CAP_USD, MATCH_MONTHLY_CAP_USD and
-# PREP_RUN_CAP_USD; an unset one takes its default. While PROFILE_TEXT or
-# PREFERENCES_TOML is empty, prep and decisions are skipped with a warning and
-# the boards are still read and stored. While CLAUDE_MONTHLY_BUDGET_USD is
-# unset or 0, no Claude call is made and the key is not needed: the free rules
-# still decide, and the other postings and the packets wait. Every run checks the model and the limits;
+# CLAUDE_MONTHLY_BUDGET_USD, MATCH_RUN_CAP_USD, MATCH_MONTHLY_CAP_USD,
+# PREP_RUN_CAP_USD and APPLY_RUN_CAP_USD; an unset one takes its default. While
+# PROFILE_TEXT or PREFERENCES_TOML is empty, prep, applications and decisions
+# are skipped with a warning and the boards are still read and stored. While
+# CLAUDE_MONTHLY_BUDGET_USD is unset or 0, no Claude call is made and the key
+# is not needed: the free rules still decide, and the other postings, the
+# packets and the applications wait. Every run checks the model and the limits;
 # once both profile secrets are set it also decodes them, and while the budget
 # is above 0 it checks the key. A failed check stops the run before any board
 # is read. Only the step that reads the boards gets these secrets and
@@ -96,8 +98,8 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: python -m job_ledger migrate
       - name: Read the boards
-        # Then makes the prep packets and decides the open postings, while the
-        # run still holds its lock.
+        # Then makes the prep packets, drafts the applications and decides the
+        # open postings, while the run still holds its lock.
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           PROFILE_TEXT: ${{ secrets.PROFILE_TEXT }}
@@ -108,11 +110,13 @@ jobs:
           MATCH_RUN_CAP_USD: ${{ vars.MATCH_RUN_CAP_USD }}
           MATCH_MONTHLY_CAP_USD: ${{ vars.MATCH_MONTHLY_CAP_USD }}
           PREP_RUN_CAP_USD: ${{ vars.PREP_RUN_CAP_USD }}
+          APPLY_RUN_CAP_USD: ${{ vars.APPLY_RUN_CAP_USD }}
         run: >-
           python -m job_ledger discover
           --companies "$RUNNER_TEMP/companies.toml"
           --decide
           --prep
+          --draft
           --triggered-by "$GITHUB_EVENT_NAME"
           --report-json discovery-report.json
           --summary-file "$GITHUB_STEP_SUMMARY"

@@ -6,7 +6,7 @@ A job-search agent for one person. Its point is trust: it shows what it checked 
 
 ## Status
 
-Milestones 1 and 2 of 9 are built. Milestone 3 (matching) is built and waits for its first runs (SPEC.md, section 9): the profile builder and free rules, the Claude matcher with its spending limits, and `--decide` in the daily run. The storage milestone is built: a weekly encrypted backup that is restored and compared as soon as it is made, and removal of posting text 90 days after a posting stops being listed. The code reads public job boards on Greenhouse, Lever and Ashby, gives every posting a stable ID, and reports for each run which boards were checked and which postings were seen, new, changed, closed and reopened, and whether each company was covered. A daily run in GitHub Actions stores the results in PostgreSQL and, once the profile and the preferences are uploaded, gives every open posting a decision: a no-match by a free rule, a match or no-match by Claude, or "not decided" with its cause. Claude is called only while the monthly budget is above 0. Milestone 4's first part is built: a command-line tool with which the owner shortlists, marks applied and dismisses postings, and two database roles of the project's own, one that may only read (for the dashboard) and one that may only add the owner's statuses. Its second part, the dashboard, is built and waits for its Vercel project (NEXT_STEPS.md, item 6): a view-only Next.js site in `dashboard/` that reads the database on the server as the read-only role and shows today's verdict and matches, every decision, the coverage and spending receipts of each run, each company's coverage by day, and each posting with the commands that mark it. The other receipts, prep packets and application drafts are later milestones (SPEC.md, section 7).
+Milestones 1 and 2 of 9 are built. Milestone 3 (matching) is built and waits for its first runs (SPEC.md, section 9): the profile builder and free rules, the Claude matcher with its spending limits, and `--decide` in the daily run. The storage milestone is built: a weekly encrypted backup that is restored and compared as soon as it is made, and removal of posting text 90 days after a posting stops being listed. The code reads public job boards on Greenhouse, Lever and Ashby, gives every posting a stable ID, and reports for each run which boards were checked and which postings were seen, new, changed, closed and reopened, and whether each company was covered. A daily run in GitHub Actions stores the results in PostgreSQL and, once the profile and the preferences are uploaded, gives every open posting a decision: a no-match by a free rule, a match or no-match by Claude, or "not decided" with its cause. Claude is called only while the monthly budget is above 0. Milestone 4's first part is built: a command-line tool with which the owner shortlists, marks applied and dismisses postings, and two database roles of the project's own, one that may only read (for the dashboard) and one that may only add the owner's statuses. Its second part, the dashboard, is built and waits for its Vercel project (NEXT_STEPS.md, item 6): a view-only Next.js site in `dashboard/` that reads the database on the server as the read-only role and shows today's verdict and matches, every decision, the coverage and spending receipts of each run, each company's coverage by day, and each posting with the commands that mark it. Milestones 7 and 8 are built and wait for their first real use. For a posting the owner shortlists, the daily run makes a prep packet whose every claim is quoted and linked. For one the owner asks about, it chooses lines of the resume and drafts answers, and rejects every sentence that the profile does not support; the owner edits, approves and submits. The miss rate, the matcher's precision and recall, and the demo are later milestones (SPEC.md, section 7).
 
 ## Set up
 
@@ -82,6 +82,22 @@ read -rs PW && printf '%s\n' "$PW" | .venv/Scripts/python.exe -m job_ledger role
 
 The bare command asks at a hidden prompt only in a terminal where Python can hide what is typed, such as Windows Terminal; Git Bash's own window gives Python no terminal, so there it would show what is pasted.
 
+For a shortlisted posting, `add-source` adds a public page for its prep packet to read, and `packet` prints the packet once a daily run has made it (SPEC.md, sections 2.4 and 6.4):
+
+```bash
+.venv/Scripts/python.exe -m job_ledger add-source ID ADDRESS
+.venv/Scripts/python.exe -m job_ledger packet ID
+```
+
+`draft` asks the next daily run for a tailored resume and drafted answers. `application` then writes them to `profile/applications/` as `resume.yaml`, `resume.pdf` and `answers.md`, and prints the lines of the profile each sentence rests on and the sentences that were rejected. The resume's text is copied word for word from `profile/resume.yaml`. `approve` records the SHA-256 of the files as they are. Nothing is ever submitted (SPEC.md, sections 2.5 and 6.6):
+
+```bash
+.venv/Scripts/python.exe -m job_ledger draft ID
+.venv/Scripts/python.exe -m job_ledger draft ID --questions profile/questions.txt
+.venv/Scripts/python.exe -m job_ledger application ID
+.venv/Scripts/python.exe -m job_ledger approve ID
+```
+
 Every Sunday "Back up the database" dumps the database's `job_ledger` schema with pg_dump 17, encrypts it with gpg and the passphrase in the repository secret `BACKUP_PASSPHRASE`, and keeps it for 90 days as the run's artifact. A second job of the same run restores that backup into a throwaway database and compares every table's rows and digest with the counts taken at the dump; it never sees the database address. "Backup round trip" runs the same commands on invented data for pull requests that change them. The backup commands exit 1 when a step fails or the restore differs, 2 on a usage or configuration error, 3 on a database error and 4 on an unexpected error in the program. SPEC.md, A33 and A55 to A59, gives the details, and NEXT_STEPS.md, item 3, how to make the passphrase.
 
 Exit codes: 0 the run succeeded; 1 no board was read or recently read, or more than a fifth of the boards on supported systems failed or were skipped (set with `--max-unread-share`), even if the run itself is stored as complete with errors; 2 a usage or configuration error; 3 a database error; 4 an unexpected error in the program (run again with `--verbose` for details), including a Claude API request the API rejected as faulty; 5 with `--decide`, the Claude API refused calls (no API credit, the Console spend limit, or the key) while `CLAUDE_MONTHLY_BUDGET_USD` is above 0. When several apply, the first in this order wins: 2, 1, 4, 5.
@@ -137,6 +153,9 @@ The resume, the preferences and the real company list live in `profile/`, which 
 | `src/job_ledger/links.py` | turning a job-board link into a list entry |
 | `src/job_ledger/profile.py`, `preferences.py`, `rules.py` | the profile builder, the preferences and the free rules |
 | `src/job_ledger/decide.py`, `matcher.py`, `claude.py`, `budget.py`, `pricing.py` | decisions: the queue, the prompt and the answer, the only module that calls Claude, the spending limits, and the prices with the reserve |
+| `src/job_ledger/prep.py`, `packet.py`, `sources.py`, `packet_view.py`, `metered.py` | prep packets: the run, the requests and checks, the page reader, how a packet is printed, and the metered Claude calls that prep and applying share |
+| `src/job_ledger/drafts.py`, `application.py`, `grounding.py`, `questions.py`, `forms.py` | applications: the run, the requests, the check of each sentence against the lines it names, who may answer a question, and Greenhouse's public form |
+| `src/job_ledger/tailor.py`, `application_view.py` | on the laptop: the tailored resume and its PDF, and an application's files and approval |
 | `src/job_ledger/backup.py` | the weekly backup: the dump, the counts, encryption and the restore check |
 | `src/job_ledger/retention.py` | removing old posting text, and the storage report |
 | `src/job_ledger/owner.py`, `roles.py` | the owner's statuses, and the SCRAM password lines of the two database roles |

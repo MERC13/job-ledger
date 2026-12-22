@@ -29,6 +29,7 @@ def seed(url: str) -> None:
         scenario.decision_story(PgStore(conn))
         scenario.mark_story(conn)
         scenario.packet_story(conn)
+        scenario.stored_application(conn)
         scenario.run_days(PgStore(conn))
 
 

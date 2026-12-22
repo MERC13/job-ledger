@@ -21,6 +21,7 @@ from job_ledger.decide import (
     OpenOutcomes,
     SpendTotals,
 )
+from job_ledger.drafts import ApplicationRequest, ApplicationRow
 from job_ledger.http import Page, RobotsFile
 from job_ledger.matcher import REASON_CATEGORIES, MatcherVersion, posting_text
 from job_ledger.models import (
@@ -223,6 +224,10 @@ class MemoryStore:
         self.owner_statuses: list[tuple[int, str, str]] = []
         self.owner_sources: list[tuple[int, str, str]] = []
         self.packets: list[tuple[int, PacketRow]] = []
+        # Applications: the owner's requests as (ID, posting, questions) rows,
+        # and the applications with the run that stored each.
+        self.asked: list[tuple[int, str, tuple[str, ...] | None]] = []
+        self.applications: list[tuple[int, ApplicationRow]] = []
         # Text retention: the text_holds view, the run lock, the database's
         # clock and the sizes it reports, and the VACUUMs run.
         self.text_holds: set[str] = set()
@@ -658,6 +663,46 @@ class MemoryStore:
     def record_packet(self, run_id: int, packet: PacketRow) -> int:
         self.packets.append((run_id, packet))
         return len(self.packets)
+
+    # --- applications, with the same rules as the PostgreSQL store ----------------
+
+    def ask(self, posting_id: str, questions: Sequence[str] | None = None) -> int:
+        """What the owner's draft command does: add a request."""
+        row = (len(self.asked) + 1, posting_id, None if questions is None else tuple(questions))
+        self.asked.append(row)
+        return row[0]
+
+    def application_requests(self) -> list[ApplicationRequest]:
+        status = {posting_id: status for _, posting_id, status in self.owner_statuses}
+        latest = {posting_id: row for row in self.asked for posting_id in [row[1]]}
+        boards = {row["board_id"]: key for key, row in self.boards.items()}
+        finished = {row.request_id for _, row in self.applications}
+        found = []
+        for request_id, posting_id, questions in sorted(latest.values()):
+            if status.get(posting_id) not in ("shortlisted", "applied"):
+                continue
+            row = self.postings[posting_id]
+            posting: Posting = row["posting"]
+            ats, _, token = boards[row["board_id"]]
+            found.append(
+                ApplicationRequest(
+                    request_id=request_id,
+                    posting_id=posting_id,
+                    content_hash=row["content_hash"],
+                    ats=ats,
+                    token=token,
+                    external_id=posting.external_id,
+                    is_open=row["status"] == "open",
+                    text=posting_text(posting),
+                    pasted=questions,
+                    is_finished=request_id in finished,
+                )
+            )
+        return found
+
+    def record_application(self, run_id: int, application: ApplicationRow) -> int:
+        self.applications.append((run_id, application))
+        return len(self.applications)
 
     # --- text retention, with the same rules as the PostgreSQL store -------------
 

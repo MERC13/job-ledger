@@ -1,12 +1,13 @@
 """The owner's command-line tool: shortlist, applied, dismiss, unmark, marked,
-add-source and packet.
+add-source, packet, draft, application and approve.
 
-It runs on the laptop (SPEC.md, A28, A69 to A74 and A92). It reads the
+It runs on the laptop (SPEC.md, A28, A69 to A74, A92 and A100). It reads the
 database address from OWNER_DATABASE_URL only, logs in as the role
-``job_ledger_owner`` and writes only ``job_ledger.owner_status`` and
-``job_ledger.owner_sources``, whose rows are never changed or removed:
-"unmark" adds a ``cleared`` row. It reaches no job board and no company page,
-never calls Claude and takes no run lock.
+``job_ledger_owner`` and writes only the owner's own tables: ``owner_status``,
+``owner_sources``, ``application_requests`` and ``application_approvals``,
+whose rows are never changed or removed: "unmark" adds a ``cleared`` row. It
+reaches no job board and no company page, never calls Claude, never submits
+an application and takes no run lock.
 
 What it prints names postings, titles and companies, for the owner's own
 terminal; it never prints the database address.
@@ -31,7 +32,20 @@ READ_COMMAND = "marked"
 # The commands about prep packets: one adds an address, one prints a packet.
 SOURCE_COMMAND = "add-source"
 PACKET_COMMAND = "packet"
-COMMANDS = (*WRITE_COMMANDS, READ_COMMAND, SOURCE_COMMAND, PACKET_COMMAND)
+# The commands about applications: one asks for drafts, one writes and prints
+# them, one records the owner's approval.
+DRAFT_COMMAND = "draft"
+APPLICATION_COMMAND = "application"
+APPROVE_COMMAND = "approve"
+COMMANDS = (
+    *WRITE_COMMANDS,
+    READ_COMMAND,
+    SOURCE_COMMAND,
+    PACKET_COMMAND,
+    DRAFT_COMMAND,
+    APPLICATION_COMMAND,
+    APPROVE_COMMAND,
+)
 # The owner's addresses that one packet reads (A92).
 MAX_SOURCES = 5
 MAX_REASON = 199

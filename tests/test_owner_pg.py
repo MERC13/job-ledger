@@ -39,7 +39,7 @@ pytestmark = pytest.mark.postgres
 PASSWORD = "Invented0Password1For2Tests3Only4"
 DASHBOARD, OWNER = roles.ROLES
 # What the owner's tool reads; it writes four columns of owner_status and two
-# of owner_sources.
+# each of the other three tables of the owner's own.
 OWNER_READS = {
     "schema_migrations",
     "boards",
@@ -53,10 +53,16 @@ OWNER_READS = {
     "prep_packets",
     "sources",
     "claims",
+    "application_requests",
+    "application_packets",
+    "application_questions",
+    "application_approvals",
 }
 OWNER_WRITES = {
     "owner_status": {"posting_id", "status", "applied_on", "reason"},
     "owner_sources": {"posting_id", "url"},
+    "application_requests": {"posting_id", "questions"},
+    "application_approvals": {"application_id", "sha256"},
 }
 PRIVILEGES = ("select", "insert", "update", "delete", "truncate", "references", "trigger")
 S = scenario.STORY_ID
@@ -106,6 +112,7 @@ def story(pg_conn: Any) -> Any:
     scenario.decision_story(PgStore(pg_conn))
     scenario.mark_story(pg_conn)
     scenario.packet_story(pg_conn)
+    scenario.stored_application(pg_conn)
     return pg_conn
 
 
@@ -321,7 +328,7 @@ def test_the_dashboard_may_read_every_table_and_view_and_nothing_else(pg_conn: A
             ), (table, column, privilege)
 
 
-def test_the_owner_tool_may_read_what_it_shows_and_write_six_columns(pg_conn: Any) -> None:
+def test_the_owner_tool_may_read_what_it_shows_and_write_ten_columns(pg_conn: Any) -> None:
     migrate(pg_conn)
     assert _privileges(pg_conn, OWNER) == {(name, "select") for name in OWNER_READS}
     for table, columns in OWNER_WRITES.items():

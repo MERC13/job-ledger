@@ -167,7 +167,7 @@ def test_markdown_is_a_valid_table_even_with_odd_names() -> None:
 
 def test_json_report_can_be_written_and_read_back() -> None:
     data = json.loads(json.dumps(report.to_dict(stored_report())))
-    assert data["report_version"] == 4
+    assert data["report_version"] == 5
     assert data["requests"] == {"sent": 2, "cap": 26}
     assert data["started_at"].startswith("2026-01-06T13:17:00")
 
@@ -365,7 +365,7 @@ def test_skipped_decisions_say_why() -> None:
 def test_the_worked_example_of_spec_6_5_in_every_format() -> None:
     result, summary = scenario.worked_example()
     data = report.to_dict(result, decisions=summary)
-    assert data["report_version"] == 4
+    assert data["report_version"] == 5
     decisions = data["decisions"]
     assert decisions["computed"] is True
     assert decisions["candidates"] == 7
@@ -540,6 +540,70 @@ def test_a_refused_prep_call_is_explained() -> None:
     assert "| Waiting for a later run | no API credit 1 |" in markdown
     assert "| Calls stopped | no API credit |" in markdown
     assert "\nThe Claude API refused calls, so the run exits 5.\n" in markdown
+
+
+# --- Applications (SPEC.md 6.6) ------------------------------------------------------
+
+
+def test_without_drafting_the_applications_are_not_computed() -> None:
+    from job_ledger.drafts import DraftSummary
+
+    for result, drafts, reason in (
+        (stored_report(), None, "--draft was not given"),
+        (dry_report(), None, "a dry run stores nothing"),
+        (stored_report(), DraftSummary.skipped("PROFILE_TEXT is empty"), "PROFILE_TEXT is empty"),
+    ):
+        data = report.to_dict(result, drafts=drafts)
+        assert data["applying"] == {"computed": False, "skipped_because": reason}
+        markdown = report.to_markdown(result, drafts=drafts)
+        assert f"### Applications\n\nNot computed: {reason}.\n" in markdown
+        assert f"Applying: not computed ({reason})" in report.to_text(result, drafts=drafts)
+
+
+def test_the_application_story_in_every_format() -> None:
+    store = MemoryStore()
+    summary = scenario.application_story(store, store.mark, store.ask)
+    ((_, application),) = store.applications
+    cost = report.usd(application.cost)
+    result = stored_report()
+    data = report.to_dict(result, drafts=summary)
+    applying = data["applying"]
+    assert (applying["requests"], applying["already_made"], applying["made"]) == (1, 0, 1)
+    assert {k: v for k, v in applying["questions"].items() if v} == {
+        "draft": 2,
+        "work_authorization": 1,
+        "sensitive": 1,
+    }
+    assert {k: v for k, v in applying["outcomes"].items() if v} == {
+        "drafted": 1,
+        "no_fact": 1,
+        "left": 2,
+    }
+    # Every sentence is kept or rejected, and every rejected one has one reason.
+    assert applying["sentences"] == {"written": 5, "kept": 1}
+    assert sum(applying["rejected"].values()) == 4
+    assert (applying["spending"]["purpose"], applying["spending"]["cost_usd"]) == ("applying", cost)
+    assert applying["submitted"] == 0
+    assert json.loads(json.dumps(data)) == data
+    markdown = report.to_markdown(result, drafts=summary)
+    for line in (
+        "| Asked for by the owner | 1 |",
+        "| Applications made | 1 |",
+        "| Not made | none |",
+        "| Resume lines chosen | 3 |",
+        "| Sentences | written 5, kept 1 |",
+        "| Submitted | 0: the owner submits every application |",
+        f"| Cost | ${cost} of a $1.00 cap |",
+    ):
+        assert f"\n{line}\n" in markdown
+    text = report.to_text(result, drafts=summary)
+    assert (
+        "Applying: 1 asked for, 0 answered already, 1 made, not made: none, waiting: none; "
+        f"2 calls, ${cost} of a $1.00 cap; none submitted\n"
+    ) in text
+    for output in (json.dumps(data), markdown, text):
+        for private in ("Story Co", "storyco", "Sample Labs", "nightly", "salary", "project"):
+            assert private not in output
 
 
 def test_the_decisions_report_holds_no_reason_title_or_posting_id() -> None:

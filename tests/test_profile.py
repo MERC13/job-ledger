@@ -12,12 +12,14 @@ from typing import Any
 import pytest
 
 from job_ledger import cli
+from job_ledger.application import profile_facts
 from job_ledger.config import ConfigError
 from job_ledger.profile import (
     TEAM_NOTE,
     build_profile,
     contact_details_in,
     decode_secret,
+    entry_kind,
     load_resume,
     normalize_text,
     profile_fingerprint,
@@ -366,3 +368,77 @@ def test_build_profile_command_writes_nothing_when_an_input_is_wrong(
     assert "a key this program does not know: extra" in printed.err
     assert "Summer 2027" not in printed.err
     assert not out.exists()
+
+
+def test_build_profile_command_refuses_lines_that_cannot_be_numbered(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Found on the laptop: the daily run would find it only after paying for a draft."""
+    import yaml
+
+    resume_path, prefs_path, out = write_inputs(tmp_path)
+    data = yaml.safe_load(resume_path.read_text(encoding="utf-8"))
+    data["cv"]["sections"]["Notes"] = ["## SENTINEL"]
+    resume_path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    code = cli.main(
+        ["build-profile", "--resume", str(resume_path), "--preferences", str(prefs_path),
+         "--out", str(out)]
+    )  # fmt: skip
+    printed = capsys.readouterr()
+    assert code == cli.EXIT_USAGE
+    assert "the resume's lines cannot be numbered" in printed.err
+    assert "SENTINEL" not in printed.err and not out.exists()
+
+
+# --- where each line comes from (SPEC.md A101) ------------------------------------------
+
+
+def test_each_line_of_the_profile_names_its_place_in_the_resume() -> None:
+    from job_ledger.profile import ENTRY, HIGHLIGHT, SUMMARY, ResumeLine
+
+    built = build_profile(
+        resume(
+            Work=[
+                {
+                    "company": "Sample Labs",
+                    "position": "Intern",
+                    "date": "2026",
+                    "summary": "Tools",
+                    "highlights": ["One", "https://example.org", "Three"],
+                },
+                {"company": "Cafe", "position": "Barista", "date": "2025", "highlights": ["Four"]},
+                {"company": "Shop", "position": "Clerk", "date": "2024"},
+            ],
+            Skills=[{"label": "Languages", "details": "Python"}],
+            Notes=["Chess"],
+        )
+    )
+    assert built.lines == (
+        ResumeLine(0, 0, ENTRY),
+        ResumeLine(0, 0, SUMMARY),
+        ResumeLine(0, 0, HIGHLIGHT, 0),
+        # A highlight that is only a link leaves an empty line, which still counts.
+        ResumeLine(0, 0, HIGHLIGHT, 1),
+        ResumeLine(0, 0, HIGHLIGHT, 2),
+        ResumeLine(0, 1, ENTRY),
+        ResumeLine(0, 1, HIGHLIGHT, 0),
+        ResumeLine(0, 2, ENTRY),
+        ResumeLine(1, 0, ENTRY),
+        ResumeLine(2, 0, ENTRY),
+    )
+    facts = profile_facts(built.text)
+    assert len(facts) == len(built.lines)
+    assert [fact.text for fact in facts][:5] == [
+        "Intern, Sample Labs, 2026",
+        "Tools",
+        "One",
+        "",
+        "Three",
+    ]
+    assert not facts[3].is_bullet, "an empty line cannot be chosen"
+
+
+def test_the_kind_of_each_entry_is_named() -> None:
+    assert entry_kind("Chess") == "text"
+    assert entry_kind({"label": "Languages", "details": "Python"}) == "one_line"
+    assert entry_kind({"company": "Cafe", "position": "Barista"}) == "experience"

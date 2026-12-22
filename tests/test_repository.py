@@ -22,6 +22,7 @@ import yaml
 import scenario
 from job_ledger import backup
 from job_ledger.budget import (
+    APPLY_RUN_CAP_VARIABLE,
     BUDGET_VARIABLE,
     PREP_RUN_CAP_VARIABLE,
     RUN_CAP_VARIABLE,
@@ -38,6 +39,7 @@ from job_ledger.decide import (
     VARIABLE_NAMES,
     settings_from_env,
 )
+from job_ledger.drafts import draft_settings
 from job_ledger.http import ALLOWED_HOSTS
 from job_ledger.prep import prep_settings
 from job_ledger.pricing import PRICES
@@ -350,7 +352,7 @@ def test_the_company_list_secret_is_written_privately_and_removed() -> None:
 
 # What decisions read in the daily run, by the code's own names (SPEC.md 6.5).
 _DECISION_SECRETS = (*SECRET_NAMES, API_KEY_NAME)
-_DECISION_VARIABLES = (*VARIABLE_NAMES, PREP_RUN_CAP_VARIABLE)
+_DECISION_VARIABLES = (*VARIABLE_NAMES, PREP_RUN_CAP_VARIABLE, APPLY_RUN_CAP_VARIABLE)
 _DISCOVER = re.compile(r"\bjob_ledger\s+discover\b")
 # "secrets.NAME", "vars.NAME", or the same written as secrets['NAME']. GitHub
 # reads context and secret names in any case, so the pattern does too.
@@ -532,6 +534,7 @@ def test_the_names_handed_over_are_the_ones_the_code_reads() -> None:
         BUDGET_VARIABLE: "10",
         SHARE_VARIABLE: "5",
         PREP_RUN_CAP_VARIABLE: "0.75",
+        APPLY_RUN_CAP_VARIABLE: "0.60",
     }
     assert set(environ) == {*_DECISION_SECRETS, *_DECISION_VARIABLES}
     settings = settings_from_env(environ)
@@ -547,6 +550,9 @@ def test_the_names_handed_over_are_the_ones_the_code_reads() -> None:
     prep = prep_settings(settings, environ)
     assert (prep.limits.run_cap, prep.limits.budget) == (Decimal("0.75"), Decimal("10"))
     assert (prep.model, prep.api_key) == (model, "test-key")
+    drafts = draft_settings(settings, environ)
+    assert (drafts.limits.run_cap, drafts.limits.budget) == (Decimal("0.60"), Decimal("10"))
+    assert (drafts.model, drafts.api_key) == (model, "test-key")
 
 
 # --- The weekly backup (SPEC.md, A33 and A55 to A59) ----------------------------

@@ -23,6 +23,7 @@ from job_ledger import cli
 from job_ledger.claude import ApiFailure, ApiFailureKind
 from job_ledger.config import load_boards
 from job_ledger.http import DEFAULT_USER_AGENT, PoliteClient
+from job_ledger.questions import make_question
 from job_ledger.store import RUN_LOCK_KEY
 
 LIST = """
@@ -470,7 +471,7 @@ def test_migrate_applies_once_then_has_nothing_to_do(
     assert capsys.readouterr().out == (
         "applied 0001_discovery\napplied 0002_daily_run\napplied 0003_listed_boards\n"
         "applied 0004_decisions\napplied 0005_text_retention\napplied 0006_owner_status\n"
-        "applied 0007_prep_packets\n"
+        "applied 0007_prep_packets\napplied 0008_applications\n"
     )
     assert cli.main(["migrate"]) == cli.EXIT_OK
     assert capsys.readouterr().out == "nothing to apply: the database is up to date\n"
@@ -482,7 +483,7 @@ def test_discover_before_migrate_stops_before_any_request(
 ) -> None:
     assert cli.main(["discover", "--companies", str(companies)]) == cli.EXIT_DATABASE
     assert (
-        "7 migration(s) behind the code: run the migrate command first" in capsys.readouterr().err
+        "8 migration(s) behind the code: run the migrate command first" in capsys.readouterr().err
     )
     assert wire.requests == []
 
@@ -681,7 +682,7 @@ def test_decide_judges_the_open_postings_and_reports_the_spending(
     assert memory_db.keys == [KEY]
     assert len(memory_db.claude.create_calls) == 3
     data = json.loads(report_path.read_text(encoding="utf-8"))
-    assert data["report_version"] == 4
+    assert data["report_version"] == 5
     assert data["decisions"]["computed"] is True
     assert data["decisions"]["candidates"] == 3
     assert data["decisions"]["model"] == {"match": 2, "no_match": 1}
@@ -832,6 +833,131 @@ def test_a_refusal_during_prep_sets_the_exit_code(
     monkeypatch.setattr(cli, "READ_FLOOR", timedelta(0))
     memory_db.claude.replies = [ApiFailure(ApiFailureKind(kind), http_status=400)]
     assert decide(companies, "--prep") == code
+
+
+def test_drafts_come_after_prep_and_before_the_decisions_and_are_reported_as_counts(
+    companies: Path,
+    memory_db: MemoryDatabase,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import base64
+
+    from job_ledger.profile import build_profile
+
+    text = build_profile(scenario.APPLY_RESUME).text
+    monkeypatch.setenv("PROFILE_TEXT", base64.b64encode(text.encode()).decode())
+    memory_db.claude.replies = [model_reply("match")] * 3
+    assert decide(companies) == cli.EXIT_OK
+    wanted = next(name for name in memory_db.store.postings if name.startswith("greenhouse:"))
+    memory_db.store.mark(wanted, "shortlisted")
+    memory_db.store.ask(wanted)
+    monkeypatch.setattr(cli, "READ_FLOOR", timedelta(0))
+    question = make_question("SENTINEL-QUESTION: what did you build?", "textarea", required=True)
+    forms = scenario.FakeForms({wanted.rsplit(":", 1)[1]: (question,)})
+    agents: list[str] = []
+
+    def make_forms(*, user_agent: str) -> Any:
+        agents.append(user_agent)
+        return forms()
+
+    monkeypatch.setattr(cli, "make_forms", make_forms)
+    order: list[str] = []
+    for name in ("prep_requests", "application_requests", "decision_candidates"):
+        real = getattr(memory_db.store, name, None)
+        if real is not None:
+
+            def noted(*args: Any, name: str = name, real: Any = real, **more: Any) -> Any:
+                order.append(name)
+                return real(*args, **more)
+
+            monkeypatch.setattr(memory_db.store, name, noted)
+    sentence = ("I built a nightly job in Python.", (scenario.NIGHTLY,))
+    memory_db.claude.replies = [
+        scenario.draft_reply(answers=[(1, "drafted", [sentence])]),
+        scenario.verdicts_reply("supported"),
+    ]
+    memory_db.store.owner_statuses[-1] = (1, wanted, "applied")
+    report_path, summary_path = tmp_path / "report.json", tmp_path / "summary.md"
+    capsys.readouterr()
+    arguments = ["--report-json", str(report_path), "--summary-file", str(summary_path)]
+    assert decide(companies, "--prep", "--draft", *arguments) == cli.EXIT_OK
+    assert order[:2] == ["prep_requests", "application_requests"]
+    assert (agents, forms.closed) == ([cli.DEFAULT_USER_AGENT], True)
+    written = capsys.readouterr()
+    report_text = report_path.read_text(encoding="utf-8")
+    data = json.loads(report_text)["applying"]
+    assert (data["computed"], data["requests"], data["made"], data["submitted"]) == (True, 1, 1, 0)
+    assert data["sentences"] == {"written": 1, "kept": 1}
+    assert data["spending"]["run_cap_usd"] == "1.00"
+    assert "Applying: 1 asked for, 0 answered already, 1 made" in written.out
+    everything = report_text + summary_path.read_text(encoding="utf-8") + written.out + written.err
+    for private in ("SENTINEL", "nightly", "Sample Labs", wanted):
+        assert private not in everything
+
+
+def test_draft_needs_decide_and_a_cap_that_can_be_read(
+    companies: Path,
+    wire: Wire,
+    memory_db: MemoryDatabase,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main(["discover", "--companies", str(companies), "--draft"]) == cli.EXIT_USAGE
+    assert "--draft uses the settings of --decide" in capsys.readouterr().err
+    monkeypatch.setenv("APPLY_RUN_CAP_USD", "lots")
+    assert decide(companies, "--draft") == cli.EXIT_USAGE
+    assert "APPLY_RUN_CAP_USD" in capsys.readouterr().err
+    assert wire.requests == []
+
+
+@pytest.mark.parametrize("broken", ["prep_requests", "application_requests"])
+def test_a_fault_before_the_decisions_fails_the_run_after_every_other_step(
+    broken: str, companies: Path, memory_db: MemoryDatabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reached: list[str] = []
+
+    def fail() -> Any:
+        raise RuntimeError("invented")
+
+    def reach() -> Any:
+        reached.append("the other step")
+        return []
+
+    other = {"prep_requests": "application_requests", "application_requests": "prep_requests"}
+    monkeypatch.setattr(memory_db.store, broken, fail)
+    monkeypatch.setattr(memory_db.store, other[broken], reach)
+    memory_db.claude.replies = [model_reply("match")] * 3
+    assert decide(companies, "--prep", "--draft") == cli.EXIT_INTERNAL
+    assert reached == ["the other step"]
+    assert len(memory_db.store.decisions) == 3
+
+
+@pytest.mark.parametrize("broken", ["prep_requests", "application_requests"])
+def test_stopping_the_run_makes_no_further_call(
+    broken: str, companies: Path, memory_db: MemoryDatabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def stop() -> Any:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(memory_db.store, broken, stop)
+    with contextlib.suppress(KeyboardInterrupt):
+        decide(companies, "--prep", "--draft")
+    assert (memory_db.claude.calls, memory_db.store.decisions) == ([], [])
+
+
+def test_a_refusal_while_drafting_sets_the_exit_code(
+    companies: Path, memory_db: MemoryDatabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    memory_db.claude.replies = [model_reply("match")] * 3
+    assert decide(companies) == cli.EXIT_OK
+    wanted = min(memory_db.store.postings)
+    memory_db.store.mark(wanted, "applied")
+    memory_db.store.ask(wanted, ("What did you build?",))
+    monkeypatch.setattr(cli, "READ_FLOOR", timedelta(0))
+    memory_db.claude.replies = [ApiFailure(ApiFailureKind.NO_API_CREDIT, http_status=402)]
+    assert decide(companies, "--draft") == cli.EXIT_API_REFUSED
 
 
 def test_decide_cannot_be_a_dry_run(

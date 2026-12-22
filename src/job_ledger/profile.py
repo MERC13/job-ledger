@@ -97,16 +97,35 @@ _BLANK_RUNS = re.compile(r"\n{3,}")
 TEAM_NOTE = "(team project)"
 
 
+# What part of a resume entry a line of the profile text shows.
+ENTRY, SUMMARY, HIGHLIGHT = "entry", "summary", "highlight"
+
+
+@dataclass(frozen=True)
+class ResumeLine:
+    """Where a line of the profile text comes from in the resume."""
+
+    section: int
+    entry: int
+    part: str
+    # The highlight's place in its entry, for a highlight.
+    highlight: int | None = None
+
+
 @dataclass(frozen=True)
 class ProfileBuild:
     """The profile text, and how many of each kind of detail were left out.
 
     ``left_out`` counts kinds of detail; a key ``header:NAME`` is a field at
-    the top of the resume (name, email, phone and the like).
+    the top of the resume (name, email, phone and the like). ``lines`` says
+    where each line under a section's heading comes from, in the text's order
+    and without its blank lines: the numbers that a tailored resume's
+    selection uses (``application.profile_facts``).
     """
 
     text: str
     left_out: Counter[str]
+    lines: tuple[ResumeLine, ...] = ()
 
 
 def read_text_file(path: str | Path, what: str) -> str:
@@ -164,16 +183,32 @@ def build_profile(resume: Mapping[str, Any]) -> ProfileBuild:
         raise ConfigError("the resume has no sections under cv.sections")
     clean = _Cleaner(left_out)
     parts = [HEADER]
+    places: list[ResumeLine] = []
     for section_number, (title, entries) in enumerate(sections.items(), start=1):
         where = f"section {section_number}"
         if not isinstance(entries, list) or not entries:
             raise ConfigError(f"the resume's {where} is not a list of entries")
         lines = [f"## {clean(title, where)}", ""]
         for entry_number, entry in enumerate(entries, start=1):
-            lines.extend(_entry_lines(entry, f"{where}, entry {entry_number}", clean))
+            shown = _entry_lines(entry, f"{where}, entry {entry_number}", clean)
+            lines.extend(shown)
+            places.extend(_places(section_number - 1, entry_number - 1, entry, shown))
         parts.append("\n".join(lines))
     text = _BLANK_RUNS.sub("\n\n", "\n\n".join(parts))
-    return ProfileBuild(text=normalize_text(text), left_out=left_out)
+    return ProfileBuild(text=normalize_text(text), left_out=left_out, lines=tuple(places))
+
+
+def _places(section: int, number: int, entry: object, shown: list[str]) -> list[ResumeLine]:
+    """Where each line that ``_entry_lines`` gave for an entry comes from."""
+    highlights = (entry.get("highlights") or []) if isinstance(entry, Mapping) else []
+    count = sum(1 for line in shown if line)
+    first = count - len(highlights) if count > 1 else count
+    return [
+        ResumeLine(section, number, HIGHLIGHT, place - first)
+        if place >= first
+        else ResumeLine(section, number, SUMMARY if place else ENTRY)
+        for place in range(count)
+    ]
 
 
 class _Cleaner:
@@ -233,6 +268,11 @@ def _as_text(value: object, where: str) -> str:
     if isinstance(value, date):
         return value.isoformat()
     return str(value)
+
+
+def entry_kind(entry: object) -> str:
+    """The RenderCV type of a resume entry that ``build_profile`` accepted."""
+    return "text" if isinstance(entry, str) else _entry_type(entry, "entry")[0]  # type: ignore[arg-type]
 
 
 def _entry_type(entry: Mapping[str, Any], where: str) -> tuple[str, frozenset[str]]:

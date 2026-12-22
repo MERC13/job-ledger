@@ -54,8 +54,10 @@ from job_ledger.profile import (
     contact_details_in,
     load_resume,
     profile_fingerprint,
+    read_text_file,
     upload_command,
 )
+from job_ledger.questions import read_pasted
 from job_ledger.robots import product_token
 from job_ledger.rules import rule_status
 from job_ledger.sources import PageReader, check_source_url
@@ -64,6 +66,8 @@ from job_ledger.store import PgStore, RemovedTextError, RunLockError, connect
 if TYPE_CHECKING:
     from job_ledger.claude import ClaudeTransport
     from job_ledger.decide import DecisionSummary, MatchSettings
+    from job_ledger.drafts import DraftSettings, DraftSummary
+    from job_ledger.forms import FormSource
     from job_ledger.prep import PrepSettings, PrepSummary
 
 EXIT_OK, EXIT_RUN_FAILED, EXIT_USAGE, EXIT_DATABASE, EXIT_INTERNAL = 0, 1, 2, 3, 4
@@ -151,6 +155,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="before that, make a prep packet for each posting shortlisted since the last one, "
         "within PREP_RUN_CAP_USD (needs --decide)",
+    )
+    discover.add_argument(
+        "--draft",
+        action="store_true",
+        help="also draft each application the owner asked for since the last run, within "
+        "APPLY_RUN_CAP_USD (needs --decide); nothing is ever submitted",
     )
     discover.add_argument("--verbose", action="store_true", help="log details of unexpected errors")
 
@@ -292,6 +302,56 @@ def _add_owner_commands(commands: Any) -> None:
     packet.add_argument("posting_id", **posting)
     packet.add_argument("--verbose", **verbose)
 
+    resume = {
+        "default": "profile/resume.yaml",
+        "metavar": "PATH",
+        "help": "the resume in RenderCV's format (default: profile/resume.yaml)",
+    }
+    out = {
+        "default": "profile/applications",
+        "metavar": "FOLDER",
+        "help": "where applications' files are kept (default: profile/applications)",
+    }
+    draft = commands.add_parser(
+        owner.DRAFT_COMMAND,
+        help="ask the next daily run for a tailored resume and drafted answers "
+        f"(reads {owner.URL_NAME}; writes only the owner's request; submits nothing)",
+    )
+    draft.add_argument("posting_id", **posting)
+    draft.add_argument(
+        "--questions",
+        metavar="FILE",
+        help="a text file with the form's questions, one a line, for a job board that does not "
+        "publish them (Lever, Ashby)",
+    )
+    draft.add_argument("--verbose", **verbose)
+
+    application = commands.add_parser(
+        owner.APPLICATION_COMMAND,
+        help="write a posting's tailored resume and drafted answers to files on this computer "
+        f"and print what they rest on (reads {owner.URL_NAME}; submits nothing)",
+    )
+    application.add_argument("posting_id", **posting)
+    application.add_argument("--resume", **resume)
+    application.add_argument(
+        "--preferences",
+        default="profile/preferences.toml",
+        metavar="PATH",
+        help="where work-authorization answers are copied from (default: profile/preferences.toml)",
+    )
+    application.add_argument("--out", **out)
+    application.add_argument("--verbose", **verbose)
+
+    approve = commands.add_parser(
+        owner.APPROVE_COMMAND,
+        help="record that you approve an application's files exactly as they are, by their "
+        f"SHA-256 (reads {owner.URL_NAME}; writes only the approval; submits nothing)",
+    )
+    approve.add_argument("posting_id", **posting)
+    approve.add_argument("--resume", **resume)
+    approve.add_argument("--out", **out)
+    approve.add_argument("--verbose", **verbose)
+
     password = commands.add_parser(
         "role-password",
         help="read a role's new password at a hidden prompt and print the one SQL line that sets "
@@ -431,6 +491,13 @@ def make_reader(urls: Sequence[str], *, user_agent: str) -> PageReader:
     return PageReader(urls, user_agent=user_agent)
 
 
+def make_forms(*, user_agent: str) -> FormSource:
+    """The reader of public application forms that drafting uses. Tests replace it."""
+    from job_ledger.forms import FormReader
+
+    return FormReader(user_agent=user_agent)
+
+
 def _tolerate_unprintable(stream: Any) -> None:
     reconfigure = getattr(stream, "reconfigure", None)
     if reconfigure is not None:
@@ -539,7 +606,13 @@ def _build_profile(args: argparse.Namespace) -> int:
     Nothing from the resume or the preferences is printed: the owner reads
     the written file itself.
     """
+    from job_ledger import tailor
+
+    # Importing the SDK set its loggers from ANTHROPIC_LOG.
+    _quiet_loggers()
     built = build_profile(load_resume(args.resume))
+    # Found now, since the daily run would only find it after paying for a draft.
+    tailor.numbered_lines(built)
     left = contact_details_in(built.text)
     if left:
         raise ConfigError(
@@ -673,11 +746,14 @@ def _owner_mark(args: argparse.Namespace) -> owner.Mark | None:
 
 
 def _owner(args: argparse.Namespace) -> int:
-    """Record or list the owner's statuses, add an address or print a packet.
+    """Record or list the owner's statuses, or work on a packet or an application.
 
-    SPEC.md, A69 to A74, A92 and A97.
+    SPEC.md, A69 to A74, A92, A97 and A100 to A106.
     """
     mark = _owner_mark(args)
+    pasted = None
+    if args.command == owner.DRAFT_COMMAND and args.questions is not None:
+        pasted = read_pasted(read_text_file(args.questions, "questions"))
     address = check_source_url(args.url) if args.command == owner.SOURCE_COMMAND else None
     posting_id = None if args.posting_id is None else owner.posting_id_from(args.posting_id)
     # Only this variable: the pipeline's DATABASE_URL can write everything.
@@ -699,6 +775,12 @@ def _owner(args: argparse.Namespace) -> int:
             return _add_source(conn, posting, address)
         if args.command == owner.PACKET_COMMAND:
             return _show_packet(conn, posting)
+        if args.command == owner.DRAFT_COMMAND:
+            return _ask_for_draft(conn, posting, pasted)
+        if args.command == owner.APPLICATION_COMMAND:
+            return _show_application(conn, posting, args)
+        if args.command == owner.APPROVE_COMMAND:
+            return _approve(conn, posting, args)
         if mark is None:
             return _show_history(conn, posting)
         return _record_mark(conn, posting, mark)
@@ -786,6 +868,161 @@ def _show_packet(conn: psycopg.Connection, posting: owner.Posting) -> int:
     return EXIT_OK
 
 
+def _ask_for_draft(
+    conn: psycopg.Connection, posting: owner.Posting, pasted: tuple[str, ...] | None
+) -> int:
+    from job_ledger import application_view
+
+    # Importing the SDK set its loggers from ANTHROPIC_LOG.
+    _quiet_loggers()
+    status = owner.current_status(conn, posting.posting_id)
+    if status is None or status.status not in ("shortlisted", "applied"):
+        raise ConfigError(
+            "shortlist this posting first: only a shortlisted posting gets an application; "
+            "nothing was written"
+        )
+    waiting = application_view.queued_request(conn, posting.posting_id)
+    if waiting is not None:
+        asked = None if waiting[2] is None else tuple(waiting[2])
+        if asked == pasted:
+            print(
+                f"{owner.name_of(posting)}\nalready asked for, at {owner.when(waiting[1])}; "
+                "nothing was written"
+            )
+            return EXIT_OK
+    application_view.ask(conn, posting.posting_id, pasted)
+    print(owner.name_of(posting))
+    print(
+        "asked for: the next daily run chooses your resume lines and drafts the answers, if it "
+        "fits the limits"
+    )
+    if pasted is not None:
+        print(f"with the {len(pasted)} question(s) of your file")
+    elif not posting.posting_id.startswith("greenhouse:"):
+        print(
+            "warning: this job board does not publish its questions, so only the resume is "
+            "tailored. For answers, run draft again with --questions FILE, one question a line",
+            file=sys.stderr,
+        )
+    if not posting.is_open:
+        print("warning: this posting is no longer open", file=sys.stderr)
+    return EXIT_OK
+
+
+def _show_application(
+    conn: psycopg.Connection, posting: owner.Posting, args: argparse.Namespace
+) -> int:
+    """Write an application's files where they are missing, and print what they rest on."""
+    from job_ledger import application_view as view
+    from job_ledger import tailor
+
+    _quiet_loggers()
+    _write_utf8(sys.stdout)
+    state = view.load(conn, posting.posting_id)
+    if state.shown is None:
+        sys.stdout.write(view.render(posting, state))
+        return EXIT_OK
+    resume = load_resume(args.resume)
+    preferences = read_preferences(args.preferences)
+    folder = view.folder_for(Path(args.out), posting.posting_id, state.shown.application_id)
+    source, pdf = folder / view.RESUME_FILE, folder / view.PDF_FILE
+    texts = {folder / view.ANSWERS_FILE: view.answers_text(posting, state.shown, preferences)}
+    facts = tailored = None
+    try:
+        built, facts = tailor.resume_facts(resume, state.shown.row["profile_fp"])
+    except tailor.OtherResume:
+        # The owner may have corrected resume.yaml since, as approve asks. The
+        # tailored file that is there still counts; without it, a new draft must.
+        if not source.exists():
+            raise
+    else:
+        tailored = tailor.tailor(resume, built, state.shown.row["bullets"])
+        texts[source] = tailor.dump_resume(tailored.data)
+    notes = []
+
+    def write_files() -> None:
+        folder.mkdir(parents=True, exist_ok=True)
+        for path, text in texts.items():
+            # A file that is there may hold the owner's edits.
+            if path.exists():
+                if path.read_bytes() != text.encode("utf-8"):
+                    notes.append(f"kept your edited {path.name}")
+            else:
+                path.write_text(text, encoding="utf-8", newline="\n")
+
+    if not _write_output(write_files, "application's files"):
+        return EXIT_USAGE
+    sys.stdout.write(view.render(posting, state))
+    sys.stdout.write(view.details(state.shown, facts, tailored, folder))
+    for note in notes:
+        print(note)
+    made = view.pdf_state(folder)
+    if made.exists and not made.is_ours:
+        print(
+            f"kept your own {pdf.name}: approve takes only the one made from {source.name}, so "
+            "delete it and run this again"
+        )
+    elif not made.is_current:
+        # Last, so that a resume RenderCV cannot read still leaves the rest.
+        view.record_rendered(folder, tailor.render_pdf(source, pdf, Path(args.resume).parent))
+        print(f"rendered {pdf.as_posix()}")
+    return EXIT_OK
+
+
+def _approve(conn: psycopg.Connection, posting: owner.Posting, args: argparse.Namespace) -> int:
+    """Record the hash of the files as they are, once they hold nothing invented (A106)."""
+    from job_ledger import application_view as view
+    from job_ledger import tailor
+
+    _quiet_loggers()
+    _write_utf8(sys.stdout)
+    shown = view.load(conn, posting.posting_id).shown
+    if shown is None:
+        raise ConfigError("this posting has no application yet; nothing was written")
+    folder = view.folder_for(Path(args.out), posting.posting_id, shown.application_id)
+    digest, hashes = view.files_digest(folder)
+    source, pdf = folder / view.RESUME_FILE, folder / view.PDF_FILE
+    answers = read_text_file(folder / view.ANSWERS_FILE, "answers")
+    # Everything that is in the way, at once, so that one fix does not lead to the next.
+    steps = []
+    foreign = tailor.not_from_resume(load_resume(source), load_resume(args.resume))
+    if foreign:
+        steps.append(
+            f"{source.as_posix()} holds text that is not word for word in {args.resume} "
+            f"({'; '.join(foreign)}): make the change in {args.resume} too"
+        )
+    made = view.pdf_state(folder)
+    if not made.is_ours:
+        steps.append(
+            f"{pdf.as_posix()} is not the one made from {view.RESUME_FILE}: delete it and run the "
+            "application command"
+        )
+    elif not made.is_current:
+        steps.append(
+            f"{pdf.as_posix()} was made before {view.RESUME_FILE} was changed: run the application "
+            "command to make it again, and look at it"
+        )
+    if steps:
+        raise ConfigError(f"{'. Then, '.join(steps)}. Nothing was written")
+    print(owner.name_of(posting))
+    known = {sha256: moment for sha256, moment in shown.approvals}
+    if digest in known:
+        print(f"already approved, at {owner.when(known[digest])}; nothing was written")
+        return EXIT_OK
+    at = view.record_approval(conn, shown.application_id, digest)
+    print(f"approved application {shown.application_id} at {owner.when(at)}: {digest}")
+    for name, sha256 in hashes.items():
+        print(f"  {sha256}  {name}")
+    left = view.marks_left(answers)
+    if left:
+        print(
+            f"warning: {view.ANSWERS_FILE} still has {left} place(s) marked {view.YOURS}",
+            file=sys.stderr,
+        )
+    print("Nothing was submitted. Apply on the employer's page yourself, then run applied.")
+    return EXIT_OK
+
+
 def _read_password(role: str) -> str:
     """A hidden prompt at a terminal; otherwise one line from standard input."""
     stream = sys.stdin
@@ -836,9 +1073,9 @@ def _match_settings() -> tuple[MatchSettings | None, DecisionSummary | None]:
     return None, decide.DecisionSummary.skipped(reason)
 
 
-def _claude_exit(prep: PrepSummary | None, decisions: DecisionSummary | None) -> int:
+def _claude_exit(*results: PrepSummary | DraftSummary | DecisionSummary | None) -> int:
     """The exit code the Claude calls call for, once discovery has succeeded."""
-    summaries = [each for each in (prep, decisions) if each is not None and each.spending]
+    summaries = [each for each in results if each is not None and each.spending]
     for summary in summaries:
         if summary.request_rejected and summary.spending is not None:
             print(
@@ -865,6 +1102,8 @@ def _discover(args: argparse.Namespace) -> int:
         raise ConfigError("--decide stores its decisions, so it cannot be used with --dry-run")
     if args.prep and not args.decide:
         raise ConfigError("--prep uses the settings of --decide, so give both")
+    if args.draft and not args.decide:
+        raise ConfigError("--draft uses the settings of --decide, so give both")
     boards = load_boards(args.companies)
     user_agent = _user_agent()
     _check_output(args.report_json, "--report-json")
@@ -873,6 +1112,8 @@ def _discover(args: argparse.Namespace) -> int:
     decisions: DecisionSummary | None = None
     prep_with: PrepSettings | None = None
     prep: PrepSummary | None = None
+    draft_with: DraftSettings | None = None
+    drafts: DraftSummary | None = None
     if args.decide:
         settings, decisions = _match_settings()
     if args.prep:
@@ -883,6 +1124,14 @@ def _discover(args: argparse.Namespace) -> int:
         else:
             assert decisions is not None and decisions.skipped_because is not None
             prep = PrepSummary.skipped(decisions.skipped_because)
+    if args.draft:
+        from job_ledger.drafts import DraftSummary, draft_settings
+
+        if settings is not None:
+            draft_with = draft_settings(settings, os.environ)
+        else:
+            assert decisions is not None and decisions.skipped_because is not None
+            drafts = DraftSummary.skipped(decisions.skipped_because)
     request_cap = request_cap_for(len(boards))
     total = len(boards)
     position = 0
@@ -906,26 +1155,51 @@ def _discover(args: argparse.Namespace) -> int:
             now=lambda: datetime.now(UTC),
         )
 
-    def prep_and_decide(store: PgStore, run_id: int) -> None:
+    def make_packets(store: PgStore, run_id: int) -> None:
         nonlocal prep
         if prep_with is not None:
             from job_ledger.prep import run_prep
 
-            # First, so the few postings the owner chose go before the backlog (A94).
-            try:
-                prep = run_prep(
-                    store=store,
-                    run_id=run_id,
-                    settings=prep_with,
-                    transport_factory=make_transport,
-                    reader_factory=functools.partial(make_reader, user_agent=user_agent),
-                    now=lambda: datetime.now(UTC),
-                )
-            except Exception:
-                # A fault in prep still fails the run, after the decisions.
-                decide_postings(store, run_id)
-                raise
+            prep = run_prep(
+                store=store,
+                run_id=run_id,
+                settings=prep_with,
+                transport_factory=make_transport,
+                reader_factory=functools.partial(make_reader, user_agent=user_agent),
+                now=lambda: datetime.now(UTC),
+            )
+
+    def draft_applications(store: PgStore, run_id: int) -> None:
+        nonlocal drafts
+        if draft_with is not None:
+            from job_ledger.drafts import run_drafts
+
+            drafts = run_drafts(
+                store=store,
+                run_id=run_id,
+                settings=draft_with,
+                transport_factory=make_transport,
+                form_factory=functools.partial(make_forms, user_agent=user_agent),
+                now=lambda: datetime.now(UTC),
+            )
+
+    def draft_and_decide(store: PgStore, run_id: int) -> None:
+        try:
+            draft_applications(store, run_id)
+        except Exception:
+            decide_postings(store, run_id)
+            raise
         decide_postings(store, run_id)
+
+    def prep_and_decide(store: PgStore, run_id: int) -> None:
+        # The few postings the owner chose go before the backlog (A94, A107).
+        # A fault in one step still fails the run, after the steps that follow.
+        try:
+            make_packets(store, run_id)
+        except Exception:
+            draft_and_decide(store, run_id)
+            raise
+        draft_and_decide(store, run_id)
 
     def run(store: PgStore | None) -> int:
         hook = None
@@ -946,7 +1220,12 @@ def _discover(args: argparse.Namespace) -> int:
                 robots_agent=product_token(user_agent),
                 before_finish=hook,
             )
-        shown = {"show_names": args.show_names, "decisions": decisions, "prep": prep}
+        shown = {
+            "show_names": args.show_names,
+            "decisions": decisions,
+            "prep": prep,
+            "drafts": drafts,
+        }
         sys.stdout.write(report.to_text(result, **shown))
         written = True
         if args.report_json:
@@ -967,7 +1246,7 @@ def _discover(args: argparse.Namespace) -> int:
             return EXIT_USAGE
         if not result.succeeded(args.max_unread_share):
             return EXIT_RUN_FAILED
-        return _claude_exit(prep, decisions)
+        return _claude_exit(prep, drafts, decisions)
 
     if args.dry_run:
         return run(None)

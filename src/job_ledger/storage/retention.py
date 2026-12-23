@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from job_ledger.retention import RemovedTexts, StorageSizes, TextCounts
+from job_ledger.maintenance.retention import RemovedTexts, StorageSizes, TextCounts
 from job_ledger.storage.connection import PgConnection
 
 # When a posting stopped being listed: the moment it closed, or, open on a

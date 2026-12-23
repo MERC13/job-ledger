@@ -16,8 +16,10 @@ from typing import Any
 
 import pytest
 
-from job_ledger import cli, owner, roles, stages
+from job_ledger import cli, stages
 from job_ledger.errors import ConfigError
+from job_ledger.maintenance import roles
+from job_ledger.owner import owner
 
 # Invented, and used only against throwaway local databases.
 PASSWORD = "Invented0Password1For2Tests3Only4"

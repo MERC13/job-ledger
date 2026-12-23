@@ -11,13 +11,13 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
-      - "src/job_ledger/backup.py"
+      - "src/job_ledger/maintenance/backup.py"
       - "src/job_ledger/cli.py"
       - "src/job_ledger/database.py"
       - "src/job_ledger/storage/**"
       - "src/job_ledger/migrate.py"
       - "src/job_ledger/migrations/**"
-      - "src/job_ledger/owner.py"
+      - "src/job_ledger/owner/owner.py"
       - "tests/backup_seed.py"
       - "tests/scenario.py"
       - "tests/fakes.py"

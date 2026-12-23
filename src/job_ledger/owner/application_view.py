@@ -24,12 +24,8 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from job_ledger.application import Fact
-from job_ledger.errors import ConfigError
-from job_ledger.owner import Posting, name_of, when
-from job_ledger.packet_view import _line
-from job_ledger.preferences import Preferences
-from job_ledger.questions import (
+from job_ledger.applying.application import Fact
+from job_ledger.applying.questions import (
     CHOICE,
     CONTACT,
     DRAFT,
@@ -37,8 +33,12 @@ from job_ledger.questions import (
     UPLOAD,
     WORK_AUTHORIZATION,
 )
+from job_ledger.errors import ConfigError
+from job_ledger.matching.preferences import Preferences
+from job_ledger.owner.owner import Posting, name_of, when
+from job_ledger.owner.packet_view import _line
+from job_ledger.owner.tailor import Tailored
 from job_ledger.report import usd
-from job_ledger.tailor import Tailored
 
 RESUME_FILE, PDF_FILE, ANSWERS_FILE = "resume.yaml", "resume.pdf", "answers.md"
 FILES = (RESUME_FILE, PDF_FILE, ANSWERS_FILE)

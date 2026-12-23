@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from psycopg.types.json import Jsonb
 
-from job_ledger.prep import PacketRow, PrepRequest
-from job_ledger.rules import PostingText
+from job_ledger.matching.rules import PostingText
+from job_ledger.prep.prep import PacketRow, PrepRequest
 from job_ledger.stages import ENDS_PREP
 from job_ledger.storage.connection import PgConnection, row_fields
 

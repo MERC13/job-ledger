@@ -12,10 +12,10 @@ from fakes import CountingClient, FakeClaude, FakeSource, MemoryStore, board, mo
 from job_ledger import report
 from job_ledger.boards import Adapter, FetchResult, Validator
 from job_ledger.claude.messages import ApiFailure, ApiFailureKind
-from job_ledger.decide import DecisionSummary
 from job_ledger.discovery.discovery import run_discovery
 from job_ledger.discovery.results import RunReport
 from job_ledger.estimate import estimate
+from job_ledger.matching.decide import DecisionSummary
 from job_ledger.models import BoardConfig, ErrorKind, FetchError
 from job_ledger.second_source import MissRateSummary
 
@@ -548,7 +548,7 @@ def test_no_share_is_shown_without_enough_data(m: int, words: str) -> None:
 
 
 def test_without_prep_the_packets_are_not_computed() -> None:
-    from job_ledger.prep import PrepSummary
+    from job_ledger.prep.prep import PrepSummary
 
     for result, prep, reason in (
         (stored_report(), None, "--prep was not given"),
@@ -631,7 +631,7 @@ def test_a_refused_prep_call_is_explained() -> None:
 
 
 def test_without_drafting_the_applications_are_not_computed() -> None:
-    from job_ledger.drafts import DraftSummary
+    from job_ledger.applying.drafts import DraftSummary
 
     for result, drafts, reason in (
         (stored_report(), None, "--draft was not given"),
@@ -695,7 +695,7 @@ def test_the_application_story_in_every_format() -> None:
 
 
 def test_without_rating_the_ratings_are_not_computed() -> None:
-    from job_ledger.rating import RatingSummary
+    from job_ledger.matching.rating import RatingSummary
 
     for result, ratings, reason in (
         (stored_report(), None, "--rate was not given"),

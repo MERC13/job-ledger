@@ -18,8 +18,8 @@ from job_ledger.discovery.discovery import run_discovery
 from job_ledger.discovery.results import RunReport
 from job_ledger.discovery.state import Sweep
 from job_ledger.errors import ConfigError
+from job_ledger.matching.preferences import parse_preferences
 from job_ledger.models import BoardConfig, ErrorKind, FetchError, Outcome, Posting
-from job_ledger.preferences import parse_preferences
 from job_ledger.revealed import _spread, store_rule
 from scenario import STORY_PREFERENCES, story_settings
 

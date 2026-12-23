@@ -43,41 +43,46 @@ from typing import TYPE_CHECKING, Any
 
 import psycopg
 
-from job_ledger import __version__, backup, labels, owner, report, retention, roles, sources, stages
+from job_ledger import __version__, report, stages
+from job_ledger.applying.questions import read_pasted
 from job_ledger.boards import ADAPTERS
 from job_ledger.boards.company_list import listed_keys, parse_list_text, read_list_text
+from job_ledger.boards.links import board_from_link, entry_text
 from job_ledger.database import connect
 from job_ledger.discovery.discovery import READ_FLOOR, run_discovery
 from job_ledger.discovery.state import Sweep
 from job_ledger.errors import ConfigError
-from job_ledger.links import board_from_link, entry_text
-from job_ledger.migrate import MigrationError, migrate, pending_migrations
-from job_ledger.models import BoardConfig, BoardRecord
-from job_ledger.preferences import preferences_fingerprint, read_preferences
-from job_ledger.profile import (
+from job_ledger.maintenance import backup, retention, roles
+from job_ledger.matching.preferences import preferences_fingerprint, read_preferences
+from job_ledger.matching.profile import (
     build_profile,
     contact_details_in,
     load_resume,
     profile_fingerprint,
-    read_text_file,
     upload_command,
 )
-from job_ledger.questions import read_pasted
-from job_ledger.rules import rule_status
-from job_ledger.sources import PageReader, check_source_url
+from job_ledger.matching.rules import rule_status
+from job_ledger.matching.settings import empty_secrets, settings_from_env
+from job_ledger.migrate import MigrationError, migrate, pending_migrations
+from job_ledger.models import BoardConfig, BoardRecord
+from job_ledger.owner import labels, owner
+from job_ledger.prep import sources
+from job_ledger.prep.sources import PageReader, check_source_url
 from job_ledger.storage.connection import RunLockError
 from job_ledger.storage.decisions import RemovedTextError
 from job_ledger.storage.store import PgStore
+from job_ledger.text import read_text_file
 from job_ledger.web.http import DEFAULT_USER_AGENT, Limits, PoliteClient, request_cap_for
 from job_ledger.web.robots import product_token
 
 if TYPE_CHECKING:
+    from job_ledger.applying.drafts import DraftSettings, DraftSummary
+    from job_ledger.applying.forms import FormSource
     from job_ledger.claude.messages import ClaudeTransport
-    from job_ledger.decide import DecisionSummary, MatchSettings
-    from job_ledger.drafts import DraftSettings, DraftSummary
-    from job_ledger.forms import FormSource
-    from job_ledger.prep import PrepSettings, PrepSummary
-    from job_ledger.rating import RateSettings, RatingSummary
+    from job_ledger.matching.decide import DecisionSummary
+    from job_ledger.matching.rating import RateSettings, RatingSummary
+    from job_ledger.matching.settings import MatchSettings
+    from job_ledger.prep.prep import PrepSettings, PrepSummary
     from job_ledger.second_source import ListClient, MissRateSummary
 
 EXIT_OK, EXIT_RUN_FAILED, EXIT_USAGE, EXIT_DATABASE, EXIT_INTERNAL = 0, 1, 2, 3, 4
@@ -541,7 +546,7 @@ def make_reader(urls: Sequence[str], *, user_agent: str) -> PageReader:
 
 def make_forms(*, user_agent: str) -> FormSource:
     """The reader of public application forms that drafting uses. Tests replace it."""
-    from job_ledger.forms import FormReader
+    from job_ledger.applying.forms import FormReader
 
     return FormReader(user_agent=user_agent)
 
@@ -661,7 +666,7 @@ def _build_profile(args: argparse.Namespace) -> int:
     Nothing from the resume or the preferences is printed: the owner reads
     the written file itself.
     """
-    from job_ledger import tailor
+    from job_ledger.owner import tailor
 
     # Importing the SDK set its loggers from ANTHROPIC_LOG.
     _quiet_loggers()
@@ -957,7 +962,7 @@ def _show_history(conn: psycopg.Connection, posting: owner.Posting) -> int:
 
 
 def _add_source(conn: psycopg.Connection, posting: owner.Posting, address: str) -> int:
-    from job_ledger import packet_view
+    from job_ledger.owner import packet_view
 
     # Importing the SDK set its loggers from ANTHROPIC_LOG.
     _quiet_loggers()
@@ -979,7 +984,7 @@ def _add_source(conn: psycopg.Connection, posting: owner.Posting, address: str) 
 
 
 def _show_packet(conn: psycopg.Connection, posting: owner.Posting) -> int:
-    from job_ledger import packet_view
+    from job_ledger.owner import packet_view
 
     # Importing the SDK set its loggers from ANTHROPIC_LOG.
     _quiet_loggers()
@@ -992,7 +997,7 @@ def _show_packet(conn: psycopg.Connection, posting: owner.Posting) -> int:
 def _ask_for_draft(
     conn: psycopg.Connection, posting: owner.Posting, pasted: tuple[str, ...] | None
 ) -> int:
-    from job_ledger import application_view
+    from job_ledger.owner import application_view
 
     # Importing the SDK set its loggers from ANTHROPIC_LOG.
     _quiet_loggers()
@@ -1034,8 +1039,8 @@ def _show_application(
     conn: psycopg.Connection, posting: owner.Posting, args: argparse.Namespace
 ) -> int:
     """Write an application's files where they are missing, and print what they rest on."""
-    from job_ledger import application_view as view
-    from job_ledger import tailor
+    from job_ledger.owner import application_view as view
+    from job_ledger.owner import tailor
 
     _quiet_loggers()
     _write_utf8(sys.stdout)
@@ -1092,8 +1097,8 @@ def _show_application(
 
 def _approve(conn: psycopg.Connection, posting: owner.Posting, args: argparse.Namespace) -> int:
     """Record the hash of the files as they are, once they hold nothing invented (A106)."""
-    from job_ledger import application_view as view
-    from job_ledger import tailor
+    from job_ledger.owner import application_view as view
+    from job_ledger.owner import tailor
 
     _quiet_loggers()
     _write_utf8(sys.stdout)
@@ -1179,9 +1184,9 @@ def _match_settings() -> tuple[MatchSettings | None, DecisionSummary | None]:
     Called before any request, so a setting that cannot work stops the run
     before a board is read.
     """
-    from job_ledger import decide
+    from job_ledger.matching import decide
 
-    settings = decide.settings_from_env(os.environ)
+    settings = settings_from_env(os.environ)
     if settings is not None:
         # Load the SDK now, though the first call comes after the boards: one
         # that is not installed right stops the run before a board is read.
@@ -1189,7 +1194,7 @@ def _match_settings() -> tuple[MatchSettings | None, DecisionSummary | None]:
         importlib.import_module("job_ledger.claude.client")
         _quiet_loggers()
         return settings, None
-    names = decide.empty_secrets(os.environ)
+    names = empty_secrets(os.environ)
     reason = f"{' and '.join(names)} {'is' if len(names) == 1 else 'are'} empty"
     print(f"decisions are skipped: {reason}", file=sys.stderr)
     if os.environ.get("GITHUB_ACTIONS") == "true":
@@ -1262,7 +1267,7 @@ def _discover(args: argparse.Namespace) -> int:
     if args.decide:
         settings, decisions = _match_settings()
     if args.prep:
-        from job_ledger.prep import PrepSummary, prep_settings
+        from job_ledger.prep.prep import PrepSummary, prep_settings
 
         if settings is not None:
             prep_with = prep_settings(settings, os.environ)
@@ -1270,7 +1275,7 @@ def _discover(args: argparse.Namespace) -> int:
             assert decisions is not None and decisions.skipped_because is not None
             prep = PrepSummary.skipped(decisions.skipped_because)
     if args.draft:
-        from job_ledger.drafts import DraftSummary, draft_settings
+        from job_ledger.applying.drafts import DraftSummary, draft_settings
 
         if settings is not None:
             draft_with = draft_settings(settings, os.environ)
@@ -1278,7 +1283,7 @@ def _discover(args: argparse.Namespace) -> int:
             assert decisions is not None and decisions.skipped_because is not None
             drafts = DraftSummary.skipped(decisions.skipped_because)
     if args.rate:
-        from job_ledger.rating import RatingSummary, rate_settings
+        from job_ledger.matching.rating import RatingSummary, rate_settings
 
         if settings is not None:
             rate_with = rate_settings(settings, os.environ)
@@ -1307,7 +1312,7 @@ def _discover(args: argparse.Namespace) -> int:
 
     def decide_postings(store: PgStore, run_id: int) -> None:
         nonlocal decisions
-        from job_ledger.decide import run_decisions
+        from job_ledger.matching.decide import run_decisions
 
         assert settings is not None
         decisions = run_decisions(
@@ -1321,7 +1326,7 @@ def _discover(args: argparse.Namespace) -> int:
     def make_packets(store: PgStore, run_id: int) -> None:
         nonlocal prep
         if prep_with is not None:
-            from job_ledger.prep import run_prep
+            from job_ledger.prep.prep import run_prep
 
             prep = run_prep(
                 store=store,
@@ -1335,7 +1340,7 @@ def _discover(args: argparse.Namespace) -> int:
     def draft_applications(store: PgStore, run_id: int) -> None:
         nonlocal drafts
         if draft_with is not None:
-            from job_ledger.drafts import run_drafts
+            from job_ledger.applying.drafts import run_drafts
 
             drafts = run_drafts(
                 store=store,
@@ -1349,7 +1354,7 @@ def _discover(args: argparse.Namespace) -> int:
     def rate_matches(store: PgStore, run_id: int) -> None:
         nonlocal ratings
         if rate_with is not None:
-            from job_ledger.rating import run_ratings
+            from job_ledger.matching.rating import run_ratings
 
             ratings = run_ratings(
                 store=store,

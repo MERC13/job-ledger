@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from job_ledger.errors import ConfigError
-from job_ledger.profile import read_text_file
+from job_ledger.text import read_text_file
 
 PREFERENCES_FP_PREFIX = "f1"
 

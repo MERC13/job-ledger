@@ -25,7 +25,7 @@ from job_ledger.claude.causes import CAP_REACHED, MATCHING_SHARE_REACHED, MONTHL
 from job_ledger.claude.messages import Usage
 from job_ledger.claude.pricing import cost_usd, lower_bound_usd, reserve_usd
 from job_ledger.errors import ConfigError
-from job_ledger.matcher import MAX_TOKENS
+from job_ledger.matching.matcher import MAX_TOKENS
 
 OPUS = "claude-opus-5-5"
 VARIABLES = ("MATCH_RUN_CAP_USD", "CLAUDE_MONTHLY_BUDGET_USD", "MATCH_MONTHLY_CAP_USD")

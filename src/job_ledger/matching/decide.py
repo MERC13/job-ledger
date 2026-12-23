@@ -26,16 +26,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Protocol
 
-from job_ledger.claude.budget import (
-    BUDGET_VARIABLE,
-    LIMIT_VARIABLES,
-    WINDOW,
-    Ledger,
-    Limits,
-    SpendTotals,
-    limits_from_env,
-    month_start,
-)
+from job_ledger.claude.budget import WINDOW, Ledger, SpendTotals, month_start
 from job_ledger.claude.causes import (
     API_UNAVAILABLE,
     CAP_REACHED,
@@ -53,24 +44,15 @@ from job_ledger.claude.causes import (
     UNAVAILABLE_LIMIT,
 )
 from job_ledger.claude.messages import (
-    API_KEY_NAME,
     ApiFailure,
     ApiFailureKind,
     ClaudeTransport,
     ModelRequest,
     Usage,
     check_api_key,
-    check_sdk_environment,
 )
-from job_ledger.claude.pricing import (
-    PRICES_CHECKED,
-    cost_usd,
-    lower_bound_usd,
-    price_for,
-    reserve_usd,
-)
-from job_ledger.errors import ConfigError
-from job_ledger.matcher import (
+from job_ledger.claude.pricing import PRICES_CHECKED, cost_usd, lower_bound_usd, reserve_usd
+from job_ledger.matching.matcher import (
     MAX_TOKENS,
     MatcherVersion,
     PromptPrefix,
@@ -83,29 +65,17 @@ from job_ledger.matcher import (
     prompt_prefix,
     read_reply,
 )
-from job_ledger.preferences import Preferences, parse_preferences, preferences_fingerprint
-from job_ledger.profile import decode_secret, profile_fingerprint
-from job_ledger.rules import PostingText, RuleName, first_failing_rule
+from job_ledger.matching.rules import PostingText, RuleName, first_failing_rule
+from job_ledger.matching.settings import MatchSettings
 
 log = logging.getLogger(__name__)
 
-DEFAULT_MODEL = "claude-opus-5-5"
 PURPOSE = "matching"
 # Model calls stop after this long, so a slow model cannot run into the
 # job's own time limit (90 minutes).
 TIME_LIMIT = timedelta(minutes=20)
 # Free rows are written in batches of this many.
 BATCH_SIZE = 1_000
-
-# The secrets decisions need. Either one empty means no decisions this run.
-PROFILE_SECRET = "PROFILE_TEXT"
-PREFERENCES_SECRET = "PREFERENCES_TOML"
-SECRET_NAMES = (PROFILE_SECRET, PREFERENCES_SECRET)
-# The variable that names the model; empty means DEFAULT_MODEL.
-MODEL_VARIABLE = "CLAUDE_MODEL"
-# Every variable decisions read besides the secrets and the key. An empty
-# one, as GitHub Actions gives for an unset one, means its default.
-VARIABLE_NAMES = (MODEL_VARIABLE, *LIMIT_VARIABLES)
 
 NO_DESCRIPTION = "no_description"
 # Every not-decided cause, in the order of the database's check constraint.
@@ -182,20 +152,6 @@ class OpenOutcomes:
     open_with_outcome: int
     # Open postings whose current outcome is "not decided", by cause.
     waiting: Mapping[str, int] = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
-class MatchSettings:
-    """What decisions need from the environment. The secrets are left out of the repr."""
-
-    model: str
-    limits: Limits
-    profile_fp: str
-    preferences_fp: str
-    profile_text: str = field(repr=False)
-    preferences: Preferences = field(repr=False)
-    # None when the budget is 0: no call is made, so no key is needed.
-    api_key: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -315,48 +271,6 @@ class DecisionStore(Protocol):
     ) -> None: ...
 
     def open_outcomes(self) -> OpenOutcomes: ...
-
-
-def empty_secrets(environ: Mapping[str, str]) -> list[str]:
-    """The secrets decisions need that are empty or unset."""
-    return [name for name in SECRET_NAMES if not environ.get(name, "").strip()]
-
-
-def settings_from_env(environ: Mapping[str, str]) -> MatchSettings | None:
-    """Read and check every setting decisions use, before any request is sent.
-
-    Returns None when PROFILE_TEXT or PREFERENCES_TOML is empty: decisions are
-    then skipped. Error messages name a variable, never its value.
-    """
-    model = environ.get(MODEL_VARIABLE, "").strip() or DEFAULT_MODEL
-    price_for(model)
-    limits = limits_from_env(environ)
-    if empty_secrets(environ):
-        return None
-    profile_text = decode_secret(environ[PROFILE_SECRET], name=PROFILE_SECRET)
-    preferences_text = decode_secret(environ[PREFERENCES_SECRET], name=PREFERENCES_SECRET)
-    try:
-        preferences = parse_preferences(preferences_text)
-    except ConfigError as error:
-        raise ConfigError(f"{PREFERENCES_SECRET}: {error}") from None
-    api_key = None
-    if limits.budget > 0:
-        try:
-            api_key = check_api_key(environ.get(API_KEY_NAME))
-        except ConfigError as error:
-            raise ConfigError(
-                f"{error}, and it is needed while {BUDGET_VARIABLE} is above 0"
-            ) from None
-        check_sdk_environment(environ)
-    return MatchSettings(
-        model=model,
-        limits=limits,
-        profile_fp=profile_fingerprint(profile_text),
-        preferences_fp=preferences_fingerprint(preferences),
-        profile_text=profile_text,
-        preferences=preferences,
-        api_key=api_key,
-    )
 
 
 def run_decisions(

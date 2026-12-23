@@ -19,9 +19,10 @@ import pytest
 from psycopg import sql
 
 import scenario
-from job_ledger import backup, cli
-from job_ledger.backup import BackupError, Counts, Facts
+from job_ledger import cli
 from job_ledger.database import connect
+from job_ledger.maintenance import backup
+from job_ledger.maintenance.backup import BackupError, Counts, Facts
 from job_ledger.migrate import load_migrations, migrate
 from job_ledger.storage.store import PgStore
 

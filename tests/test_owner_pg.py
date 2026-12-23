@@ -28,9 +28,11 @@ from psycopg import conninfo, sql
 import conftest
 import scenario
 from fakes import START
-from job_ledger import cli, owner, retention, roles, stages
+from job_ledger import cli, stages
 from job_ledger.database import connect
+from job_ledger.maintenance import retention, roles
 from job_ledger.migrate import migrate
+from job_ledger.owner import owner
 from job_ledger.storage.store import PgStore
 from test_store_pg import FUNCTIONS, TABLES, VIEWS
 

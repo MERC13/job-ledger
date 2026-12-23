@@ -20,7 +20,7 @@ import pytest
 import yaml
 
 import scenario
-from job_ledger import backup
+from job_ledger.applying.drafts import draft_settings
 from job_ledger.claude.budget import (
     APPLY_RUN_CAP_VARIABLE,
     BUDGET_VARIABLE,
@@ -32,7 +32,9 @@ from job_ledger.claude.budget import (
 from job_ledger.claude.messages import API_KEY_NAME
 from job_ledger.claude.pricing import PRICES
 from job_ledger.cli import build_parser
-from job_ledger.decide import (
+from job_ledger.maintenance import backup
+from job_ledger.matching.rating import rate_settings
+from job_ledger.matching.settings import (
     DEFAULT_MODEL,
     MODEL_VARIABLE,
     PREFERENCES_SECRET,
@@ -41,9 +43,7 @@ from job_ledger.decide import (
     VARIABLE_NAMES,
     settings_from_env,
 )
-from job_ledger.drafts import draft_settings
-from job_ledger.prep import prep_settings
-from job_ledger.rating import rate_settings
+from job_ledger.prep.prep import prep_settings
 from job_ledger.second_source import URL_VARIABLE, url_from_env
 from job_ledger.web.http import ALLOWED_HOSTS
 
@@ -754,10 +754,10 @@ def test_the_round_trip_uses_no_secret_and_only_throwaway_local_databases() -> N
     # It runs on the pull requests that change what it tries ("on" reads as True in YAML).
     paths = data[True]["pull_request"]["paths"]
     for path in (
-        "src/job_ledger/backup.py",
+        "src/job_ledger/maintenance/backup.py",
         "src/job_ledger/migrations/**",
         # The seed writes the owner's statuses through it.
-        "src/job_ledger/owner.py",
+        "src/job_ledger/owner/owner.py",
         ".github/workflows/backup.yml",
         ".github/workflows/backup-round-trip.yml",
     ):

@@ -18,14 +18,14 @@ from __future__ import annotations
 
 import hashlib
 
-from job_ledger.application import apply_version
+from job_ledger.applying.application import apply_version
 from job_ledger.boards.common import READ_VERSION
-from job_ledger.labels import rubric_fingerprint
-from job_ledger.matcher import matcher_version
-from job_ledger.packet import prep_version, sources_key
-from job_ledger.preferences import parse_preferences, preferences_fingerprint
-from job_ledger.profile import build_profile, profile_fingerprint
-from job_ledger.rating import rater_version
+from job_ledger.matching.matcher import matcher_version
+from job_ledger.matching.preferences import parse_preferences, preferences_fingerprint
+from job_ledger.matching.profile import build_profile, profile_fingerprint
+from job_ledger.matching.rating import rater_version
+from job_ledger.owner.labels import rubric_fingerprint
+from job_ledger.prep.packet import prep_version, sources_key
 from job_ledger.revealed import store_rule
 from test_profile import resume
 

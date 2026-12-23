@@ -12,9 +12,9 @@ from typing import Any
 import pytest
 
 from job_ledger import cli
-from job_ledger.application import profile_facts
+from job_ledger.applying.application import profile_facts
 from job_ledger.errors import ConfigError
-from job_ledger.profile import (
+from job_ledger.matching.profile import (
     TEAM_NOTE,
     build_profile,
     contact_details_in,
@@ -394,7 +394,7 @@ def test_build_profile_command_refuses_lines_that_cannot_be_numbered(
 
 
 def test_each_line_of_the_profile_names_its_place_in_the_resume() -> None:
-    from job_ledger.profile import ENTRY, HIGHLIGHT, SUMMARY, ResumeLine
+    from job_ledger.matching.profile import ENTRY, HIGHLIGHT, SUMMARY, ResumeLine
 
     built = build_profile(
         resume(

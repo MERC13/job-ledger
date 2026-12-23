@@ -36,8 +36,8 @@ from job_ledger.claude.replies import (
     json_answer,
     one_line,
 )
-from job_ledger.matcher import posting_message
-from job_ledger.rules import PostingText
+from job_ledger.matching.matcher import posting_message
+from job_ledger.matching.rules import PostingText
 from job_ledger.text import squash
 
 PREP_VERSION_PREFIX = "p1"

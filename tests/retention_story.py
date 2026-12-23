@@ -28,8 +28,8 @@ from fakes import START, CountingClient, FakeClaude, FakeSource, board, model_re
 from job_ledger.boards import Adapter, FetchResult, Validator
 from job_ledger.discovery.discovery import run_discovery
 from job_ledger.discovery.results import RunReport
+from job_ledger.maintenance.retention import RetentionSummary, prune_text
 from job_ledger.models import BoardConfig, ErrorKind, FetchError
-from job_ledger.retention import RetentionSummary, prune_text
 
 KEEP = board("greenhouse", "keepco", company="Keep Co", index=1)
 DROP = board("greenhouse", "dropco", company="Drop Co", index=2)
@@ -118,8 +118,8 @@ def decider(
     store: Any, number: float, settings: Any, claude: Any, queues: list[list[Any]]
 ) -> Callable[[int], None]:
     """A hook that records the run's queue, then decides it."""
-    from job_ledger.decide import run_decisions
-    from job_ledger.matcher import matcher_version
+    from job_ledger.matching.decide import run_decisions
+    from job_ledger.matching.matcher import matcher_version
 
     moment = day(number)
 

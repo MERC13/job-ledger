@@ -20,12 +20,12 @@ import pytest
 import scenario
 from fakes import FakeClaude, MemoryStore, model_reply
 from job_ledger import cli
+from job_ledger.applying.questions import make_question
 from job_ledger.boards.company_list import load_boards
 from job_ledger.claude.messages import ApiFailure, ApiFailureKind
 from job_ledger.discovery.state import Sweep
 from job_ledger.estimate import estimate
 from job_ledger.models import BoardConfig
-from job_ledger.questions import make_question
 from job_ledger.second_source import MissRateSummary
 from job_ledger.storage.connection import RUN_LOCK_KEY
 from job_ledger.web.http import DEFAULT_USER_AGENT, Limits, PoliteClient
@@ -856,7 +856,7 @@ def test_drafts_come_after_prep_and_before_the_decisions_and_are_reported_as_cou
 ) -> None:
     import base64
 
-    from job_ledger.profile import build_profile
+    from job_ledger.matching.profile import build_profile
 
     text = build_profile(scenario.APPLY_RESUME).text
     monkeypatch.setenv("PROFILE_TEXT", base64.b64encode(text.encode()).decode())

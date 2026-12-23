@@ -23,12 +23,12 @@ from psycopg.types.json import Jsonb
 
 from job_ledger.boards import ADAPTERS
 from job_ledger.boards.company_list import parse_boards
+from job_ledger.boards.links import BoardLink
 from job_ledger.discovery.state import Sweep
 from job_ledger.errors import ConfigError
-from job_ledger.links import BoardLink
+from job_ledger.matching.preferences import Preferences, preferences_fingerprint
+from job_ledger.matching.rules import PostingText, first_failing_rule, rules_hash
 from job_ledger.models import BoardConfig, Posting
-from job_ledger.preferences import Preferences, preferences_fingerprint
-from job_ledger.rules import PostingText, first_failing_rule, rules_hash
 
 # The most revealed boards one run reads, about 13 minutes of requests (A120).
 MAX_BOARDS = 500

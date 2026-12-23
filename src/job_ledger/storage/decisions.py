@@ -10,9 +10,9 @@ from typing import Any
 
 from job_ledger.claude.budget import SpendTotals
 from job_ledger.claude.messages import Usage
-from job_ledger.decide import Candidate, CurrentDecision, DecisionRow, OpenOutcomes
-from job_ledger.matcher import MatcherVersion
-from job_ledger.rules import PostingText
+from job_ledger.matching.decide import Candidate, CurrentDecision, DecisionRow, OpenOutcomes
+from job_ledger.matching.matcher import MatcherVersion
+from job_ledger.matching.rules import PostingText
 from job_ledger.storage.connection import PgConnection
 
 

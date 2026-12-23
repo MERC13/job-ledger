@@ -13,10 +13,10 @@ import sys
 import pytest
 
 from job_ledger import cli
-from job_ledger.backup import DockerTools
+from job_ledger.applying.forms import FormReader
 from job_ledger.claude.client import AnthropicTransport
-from job_ledger.forms import FormReader
-from job_ledger.sources import PageReader
+from job_ledger.maintenance.backup import DockerTools
+from job_ledger.prep.sources import PageReader
 
 AGENT = "job-ledger-tests/0 (+https://example.com)"
 # The real function, taken before conftest.py replaces it for each test.

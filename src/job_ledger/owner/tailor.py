@@ -19,9 +19,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from job_ledger.application import Fact, profile_facts
+from job_ledger.applying.application import Fact, profile_facts
 from job_ledger.errors import ConfigError
-from job_ledger.profile import (
+from job_ledger.matching.profile import (
     HIGHLIGHT,
     ProfileBuild,
     build_profile,

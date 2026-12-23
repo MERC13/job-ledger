@@ -25,13 +25,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from job_ledger.applying.grounding import missing_from
+from job_ledger.applying.questions import DRAFT, Question, clean_label
 from job_ledger.claude.causes import OUTPUT_INVALID
 from job_ledger.claude.messages import ModelReply, ModelRequest
 from job_ledger.claude.replies import MAX_NOTE_CHARS, answer_cause, json_answer, one_line
-from job_ledger.grounding import missing_from
-from job_ledger.matcher import posting_message
-from job_ledger.questions import DRAFT, Question, clean_label
-from job_ledger.rules import PostingText
+from job_ledger.matching.matcher import posting_message
+from job_ledger.matching.rules import PostingText
 from job_ledger.text import squash
 
 APPLY_VERSION_PREFIX = "a1"

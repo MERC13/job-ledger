@@ -12,9 +12,10 @@ import psycopg
 import pytest
 
 import scenario
-from job_ledger import cli, labels, owner
+from job_ledger import cli
 from job_ledger.errors import ConfigError
 from job_ledger.migrate import migrate
+from job_ledger.owner import labels, owner
 from job_ledger.storage.store import PgStore
 from test_owner_pg import OWNER, login_allowed, scalar
 from test_prep_pg import rows, run

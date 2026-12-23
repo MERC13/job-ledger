@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import codecs
 import hashlib
 import re
 import shlex
@@ -30,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from job_ledger.errors import ConfigError
-from job_ledger.text import squash
+from job_ledger.text import read_text_file, squash
 
 PROFILE_FP_PREFIX = "p1"
 
@@ -126,22 +125,6 @@ class ProfileBuild:
     text: str
     left_out: Counter[str]
     lines: tuple[ResumeLine, ...] = ()
-
-
-def read_text_file(path: str | Path, what: str) -> str:
-    """Return a UTF-8 text file's content, without a byte-order mark."""
-    try:
-        raw = Path(path).read_bytes()
-    except FileNotFoundError:
-        raise ConfigError(f"the {what} file does not exist: {path}") from None
-    except OSError:
-        raise ConfigError(f"the {what} file could not be read: {path}") from None
-    if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-        raise ConfigError(f"the {what} file is saved as UTF-16: save it as UTF-8")
-    try:
-        return raw.removeprefix(codecs.BOM_UTF8).decode("utf-8")
-    except UnicodeDecodeError:
-        raise ConfigError(f"the {what} file is not UTF-8 text") from None
 
 
 def load_resume(path: str | Path) -> dict[str, Any]:

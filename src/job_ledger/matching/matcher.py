@@ -25,9 +25,9 @@ from typing import Any
 from job_ledger.claude.causes import MODEL_REFUSED, OUTPUT_CUT_OFF, OUTPUT_INVALID
 from job_ledger.claude.messages import ModelReply, ModelRequest
 from job_ledger.claude.replies import LONE_SURROGATE, without_repeated_keys
+from job_ledger.matching.preferences import Preferences, parse_preferences, prompt_view
+from job_ledger.matching.rules import PostingText, in_preferred_area, rules_hash
 from job_ledger.models import Posting
-from job_ledger.preferences import Preferences, parse_preferences, prompt_view
-from job_ledger.rules import PostingText, in_preferred_area, rules_hash
 from job_ledger.text import squash
 
 MATCHER_VERSION_PREFIX = "m1"

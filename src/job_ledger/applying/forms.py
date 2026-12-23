@@ -10,18 +10,7 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
-from job_ledger.boards.common import (
-    JsonClient,
-    as_dict,
-    as_list,
-    invalid,
-    list_or_empty,
-    path_part,
-    required_text,
-)
-from job_ledger.boards.greenhouse import API_HOST
-from job_ledger.models import FetchError
-from job_ledger.questions import (
+from job_ledger.applying.questions import (
     FILE,
     FORM_TYPES,
     HIDDEN,
@@ -33,6 +22,17 @@ from job_ledger.questions import (
     Question,
     make_question,
 )
+from job_ledger.boards.common import (
+    JsonClient,
+    as_dict,
+    as_list,
+    invalid,
+    list_or_empty,
+    path_part,
+    required_text,
+)
+from job_ledger.boards.greenhouse import API_HOST
+from job_ledger.models import FetchError
 from job_ledger.text import html_to_text
 from job_ledger.web.host_rules import host_rules
 from job_ledger.web.http import Limits, PoliteClient

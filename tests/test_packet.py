@@ -11,11 +11,11 @@ from datetime import UTC, datetime
 import pytest
 
 from fakes import model_reply
-from job_ledger import packet
 from job_ledger.claude import replies
 from job_ledger.claude.messages import Citation, TextPiece
-from job_ledger.packet import CheckAnswer, Document, Excerpt, Line
-from job_ledger.rules import PostingText
+from job_ledger.matching.rules import PostingText
+from job_ledger.prep import packet
+from job_ledger.prep.packet import CheckAnswer, Document, Excerpt, Line
 from job_ledger.text import squash
 
 MODEL = "claude-opus-5-5"

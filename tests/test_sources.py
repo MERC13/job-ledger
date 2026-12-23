@@ -10,9 +10,9 @@ import httpx
 import pytest
 
 from fakes import FakeTime
-from job_ledger import sources
 from job_ledger.errors import ConfigError
-from job_ledger.sources import (
+from job_ledger.prep import sources
+from job_ledger.prep.sources import (
     MAX_DETAIL_CHARS,
     MAX_PAGE_BYTES,
     MAX_SOURCE_CHARS,

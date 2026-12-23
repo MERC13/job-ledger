@@ -16,7 +16,7 @@ import re
 from dataclasses import dataclass
 from enum import StrEnum
 
-from job_ledger.preferences import STUDENT_EMPLOYMENT_TYPES, Preferences
+from job_ledger.matching.preferences import STUDENT_EMPLOYMENT_TYPES, Preferences
 from job_ledger.text import squash
 
 RULES_REVISION = 1

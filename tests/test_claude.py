@@ -30,9 +30,9 @@ from job_ledger.claude.messages import (
     check_sdk_environment,
 )
 from job_ledger.errors import ConfigError
-from job_ledger.matcher import OUTPUT_SCHEMA, build_request, prompt_prefix
-from job_ledger.preferences import parse_preferences
-from job_ledger.rules import PostingText
+from job_ledger.matching.matcher import OUTPUT_SCHEMA, build_request, prompt_prefix
+from job_ledger.matching.preferences import parse_preferences
+from job_ledger.matching.rules import PostingText
 
 KEY = "sk-ant-test-" + "x" * 12
 PROFILE = "# Profile for matching\n\n- Invented profile line SENTINEL-PROFILE\n"

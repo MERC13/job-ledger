@@ -30,17 +30,12 @@ from fakes import (
 from job_ledger import report
 from job_ledger.claude.budget import month_start
 from job_ledger.claude.messages import ApiFailure, ApiFailureKind, ModelReply, ModelRequest, Usage
-from job_ledger.decide import (
-    NOT_DECIDED_CAUSES,
-    DecisionSummary,
-    MatchSettings,
-    run_decisions,
-    settings_from_env,
-)
 from job_ledger.discovery.discovery import run_discovery
 from job_ledger.discovery.results import RunReport
 from job_ledger.errors import ConfigError
-from job_ledger.matcher import MAX_DESCRIPTION_CHARS, PREFERRED_LOCATION
+from job_ledger.matching.decide import NOT_DECIDED_CAUSES, DecisionSummary, run_decisions
+from job_ledger.matching.matcher import MAX_DESCRIPTION_CHARS, PREFERRED_LOCATION
+from job_ledger.matching.settings import MatchSettings, settings_from_env
 from job_ledger.models import Posting
 
 ID = scenario.STORY_ID

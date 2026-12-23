@@ -32,10 +32,10 @@ from job_ledger.boards import READ_VERSION, Validator
 from job_ledger.claude.budget import SpendTotals
 from job_ledger.claude.messages import Usage
 from job_ledger.database import connect
-from job_ledger.decide import DecisionRow
 from job_ledger.discovery.discovery import run_discovery
 from job_ledger.discovery.results import RunReport
 from job_ledger.discovery.sync import plan_sync
+from job_ledger.matching.decide import DecisionRow
 from job_ledger.migrate import (
     Migration,
     MigrationError,
@@ -1113,7 +1113,7 @@ def test_decisions_and_matcher_versions_cannot_be_changed_or_removed(
 
 def _decided_store(store: Any) -> tuple[int, str, str, int]:
     """A store with one stored posting and a matcher version: (run_id, version, hash, event)."""
-    from job_ledger.matcher import matcher_version
+    from job_ledger.matching.matcher import matcher_version
 
     settings = scenario.story_settings()
     version = matcher_version(settings.model, settings.profile_fp, settings.preferences_fp)
@@ -1204,7 +1204,7 @@ def test_an_unknown_matcher_version_is_refused(pg_conn: Any) -> None:
 
 
 def test_a_matcher_version_is_stored_once(pg_conn: Any) -> None:
-    from job_ledger.matcher import matcher_version
+    from job_ledger.matching.matcher import matcher_version
 
     migrate(pg_conn)
     store = PgStore(pg_conn)
@@ -1333,8 +1333,8 @@ def _longer_story(store: Any) -> list[tuple[list[Any], Any]]:
 
     Returns each deciding run's queue and the store's open outcomes after it.
     """
-    from job_ledger.decide import run_decisions
-    from job_ledger.matcher import matcher_version
+    from job_ledger.matching.decide import run_decisions
+    from job_ledger.matching.matcher import matcher_version
 
     opus = scenario.story_settings()
     sonnet = scenario.story_settings(CLAUDE_MODEL="claude-sonnet-5-5")

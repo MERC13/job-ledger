@@ -5,8 +5,8 @@ from __future__ import annotations
 import psycopg
 from psycopg.types.json import Jsonb
 
-from job_ledger.drafts import ApplicationRequest, ApplicationRow, RowRefused
-from job_ledger.rules import PostingText
+from job_ledger.applying.drafts import ApplicationRequest, ApplicationRow, RowRefused
+from job_ledger.matching.rules import PostingText
 from job_ledger.stages import DRAFTABLE
 from job_ledger.storage.connection import PgConnection, row_fields
 

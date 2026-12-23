@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from job_ledger.errors import ConfigError
-from job_ledger.questions import (
+from job_ledger.applying.questions import (
     CATEGORIES,
     CHOICE,
     CONTACT,
@@ -26,6 +25,7 @@ from job_ledger.questions import (
     pasted_questions,
     read_pasted,
 )
+from job_ledger.errors import ConfigError
 
 
 @pytest.mark.parametrize(

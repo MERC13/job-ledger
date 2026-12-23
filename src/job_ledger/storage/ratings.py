@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from job_ledger.rating import RatingRequest, RatingRow
-from job_ledger.rules import PostingText
+from job_ledger.matching.rating import RatingRequest, RatingRow
+from job_ledger.matching.rules import PostingText
 from job_ledger.stages import UNDECIDED_STAGES
 from job_ledger.storage.connection import PgConnection, row_fields
 

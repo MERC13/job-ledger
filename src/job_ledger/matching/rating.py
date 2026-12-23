@@ -43,10 +43,10 @@ from job_ledger.claude.messages import ClaudeTransport, ModelReply, ModelRequest
 from job_ledger.claude.metered import WAITING_CAUSES, CallSpending, CallStore, MeteredRun, Waits
 from job_ledger.claude.pricing import lower_bound_usd
 from job_ledger.claude.replies import answer_cause, json_answer, one_line
-from job_ledger.decide import MatchSettings
-from job_ledger.matcher import posting_message
-from job_ledger.preferences import Preferences, prompt_view
-from job_ledger.rules import PostingText
+from job_ledger.matching.matcher import posting_message
+from job_ledger.matching.preferences import Preferences, prompt_view
+from job_ledger.matching.rules import PostingText
+from job_ledger.matching.settings import MatchSettings
 from job_ledger.text import squash
 
 log = logging.getLogger(__name__)

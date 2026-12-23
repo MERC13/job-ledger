@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from job_ledger.grounding import Missing, missing_from
+from job_ledger.applying.grounding import Missing, missing_from
 
 LINES = [
     "Data Intern, Sample Labs, 2026-05 to 2026-08",

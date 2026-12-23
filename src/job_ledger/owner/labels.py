@@ -20,7 +20,8 @@ from typing import Any
 
 import psycopg
 
-from job_ledger.accuracy import (
+from job_ledger.errors import ConfigError
+from job_ledger.owner.accuracy import (
     MATCH,
     MODEL_REJECT,
     RULE_REJECT,
@@ -30,8 +31,7 @@ from job_ledger.accuracy import (
     Share,
     figures,
 )
-from job_ledger.errors import ConfigError
-from job_ledger.owner import when
+from job_ledger.owner.owner import when
 
 # How many are drawn from each group (A20). What a small group cannot fill
 # goes to the model's rejects.

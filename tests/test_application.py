@@ -12,8 +12,8 @@ import pytest
 
 import scenario
 from fakes import model_reply
-from job_ledger import application as asks
-from job_ledger.application import (
+from job_ledger.applying import application as asks
+from job_ledger.applying.application import (
     NAME,
     TOO_LONG,
     UNKNOWN_FACT,
@@ -27,10 +27,10 @@ from job_ledger.application import (
     read_check,
     read_draft,
 )
+from job_ledger.applying.questions import pasted_questions
 from job_ledger.claude.causes import MODEL_REFUSED, OUTPUT_CUT_OFF, OUTPUT_INVALID
-from job_ledger.profile import build_profile
-from job_ledger.questions import pasted_questions
-from job_ledger.rules import PostingText
+from job_ledger.matching.profile import build_profile
+from job_ledger.matching.rules import PostingText
 from scenario import CUT, GUIDE, LABS, MAPPED, NIGHTLY, PASTED, SKILLS, draft_reply, verdicts_reply
 
 FACTS = profile_facts(build_profile(scenario.APPLY_RESUME).text)

@@ -12,9 +12,10 @@ from typing import Any
 import pytest
 
 from fakes import FakeSource, MemoryStore
-from job_ledger import cli, retention
+from job_ledger import cli
 from job_ledger.boards import Validator
-from job_ledger.retention import (
+from job_ledger.maintenance import retention
+from job_ledger.maintenance.retention import (
     MB,
     PRUNE_CAP,
     TEXT_KEPT_FOR,

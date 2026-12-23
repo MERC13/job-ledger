@@ -16,10 +16,11 @@ import psycopg
 import pytest
 
 from fakes import FakeSource, MemoryStore
-from job_ledger import cli, retention
+from job_ledger import cli
 from job_ledger.database import connect
+from job_ledger.maintenance import retention
+from job_ledger.maintenance.retention import TEXT_KEPT_FOR, prune_text
 from job_ledger.migrate import load_migrations, migrate
-from job_ledger.retention import TEXT_KEPT_FOR, prune_text
 from job_ledger.storage.connection import RunInProgress
 from job_ledger.storage.decisions import RemovedTextError
 from job_ledger.storage.store import PgStore

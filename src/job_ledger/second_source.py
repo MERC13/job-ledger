@@ -27,13 +27,13 @@ from urllib.parse import parse_qs, unquote, urlsplit
 import psycopg
 from psycopg.types.json import Jsonb
 
+from job_ledger.boards.links import LinkError, board_from_link
 from job_ledger.errors import ConfigError
 from job_ledger.estimate import Estimate, estimate
-from job_ledger.links import LinkError, board_from_link
+from job_ledger.matching.preferences import Preferences, preferences_fingerprint
+from job_ledger.matching.rules import PostingText, first_failing_rule, in_preferred_area, rules_hash
 from job_ledger.models import ErrorKind, FetchError
-from job_ledger.preferences import Preferences, preferences_fingerprint
 from job_ledger.revealed import reveal
-from job_ledger.rules import PostingText, first_failing_rule, in_preferred_area, rules_hash
 from job_ledger.text import squash
 from job_ledger.web.host_rules import host_rules
 from job_ledger.web.http import RobotsFile

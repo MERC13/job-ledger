@@ -17,11 +17,13 @@ import pytest
 
 import scenario
 from fakes import FakeClaude, MemoryStore
-from job_ledger import cli, owner, prep
-from job_ledger import packet as packet_asks
+from job_ledger import cli
 from job_ledger.migrate import migrate
-from job_ledger.prep import PacketRow
-from job_ledger.sources import SOURCE_ERROR_KINDS
+from job_ledger.owner import owner
+from job_ledger.prep import packet as packet_asks
+from job_ledger.prep import prep
+from job_ledger.prep.prep import PacketRow
+from job_ledger.prep.sources import SOURCE_ERROR_KINDS
 from job_ledger.storage.connection import row_fields
 from job_ledger.storage.store import PgStore
 from scenario import (

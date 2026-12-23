@@ -14,8 +14,11 @@ from typing import Any
 
 import pytest
 
-from job_ledger import backup, cli
-from job_ledger.backup import (
+from job_ledger import cli
+from job_ledger.database import DatabaseUrlError
+from job_ledger.errors import ConfigError
+from job_ledger.maintenance import backup
+from job_ledger.maintenance.backup import (
     BackupError,
     Counts,
     DockerTools,
@@ -23,8 +26,6 @@ from job_ledger.backup import (
     SequenceFacts,
     TableFacts,
 )
-from job_ledger.database import DatabaseUrlError
-from job_ledger.errors import ConfigError
 
 IMAGE = "postgres:17@sha256:" + "ab" * 32
 # Invented, and long enough to pass: never a real passphrase.

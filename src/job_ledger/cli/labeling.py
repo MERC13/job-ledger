@@ -80,7 +80,7 @@ def _accuracy(args: argparse.Namespace) -> int:
             )
             return EXIT_OK
         found = labels.labeled_of(conn, current)
-        sys.stdout.write(labels.report(current, found, labels.newest_version(conn)))
+        sys.stdout.write(labels.report(current, found, current=labels.is_current(conn, current)))
     return EXIT_OK
 
 

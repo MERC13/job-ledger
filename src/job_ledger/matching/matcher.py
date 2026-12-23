@@ -9,7 +9,9 @@ a "not decided" cause, never a guess (SPEC.md:170).
 
 A decision is made with a matcher version: a fingerprint of the model, the
 effort, the instructions, the rules, the answer schema, the profile and the
-preferences. A change to any of them decides every open posting again (A17).
+preferences. A change to any of them but the profile decides every open posting
+again (A17). After a change to the profile, which is the resume, decisions stand
+and only new, changed and waiting postings are judged with it (A139).
 ``max_tokens`` is not part of it: it limits an answer without changing it.
 """
 

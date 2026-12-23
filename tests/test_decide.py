@@ -702,6 +702,52 @@ def test_a_new_matcher_version_decides_open_postings_again_but_not_closed_ones()
     assert len(versions) == 2
 
 
+def new_resume(**environ: str) -> Any:
+    """The story's settings with another resume, and nothing else changed."""
+    text = f"{scenario.STORY_PROFILE}- Added since: SENTINEL-NEW-RESUME\n"
+    return story_settings(PROFILE_TEXT=base64.b64encode(text.encode()).decode(), **environ)
+
+
+def test_a_new_resume_judges_only_what_was_not_judged_yet() -> None:
+    desk = Desk(interns(1, 2))
+    desk.run(story_settings(), FakeClaude([model_reply(), model_reply("no_match", "level")]))
+    # Posting 2 is rewritten and posting 3 is new; posting 1 stands as it was.
+    desk.set_postings(
+        [intern(1), intern(2, description_text="Rewritten for summer 2027."), intern(3)]
+    )
+    claude = FakeClaude([model_reply(), model_reply()])
+    summary = desk.run(new_resume(), claude)
+    assert summary.candidates == 2
+    assert [desk.rows(n) for n in (1, 2, 3)] == [1, 2, 1]
+    # What is judged is judged with the new resume, and says so.
+    assert all("SENTINEL-NEW-RESUME" in str(request.system) for request in claude.create_calls)
+    old, new = (desk.current(n)["matcher_version"] for n in (1, 3))
+    assert old != new == desk.current(2)["matcher_version"]
+    # And back again: nothing to do either way.
+    for settings in (story_settings(), new_resume()):
+        claude = FakeClaude()
+        assert desk.run(settings, claude).candidates == 0
+        assert claude.calls == []
+
+
+def test_a_new_resume_leaves_the_queue_as_it_was() -> None:
+    desk = Desk(
+        [
+            intern(1, description_text="Build it in summer 2027. SENTINEL-CUT-OFF"),
+            intern(2, vendor_date=START - timedelta(days=2)),
+            intern(3, vendor_date=START - timedelta(days=3)),
+        ]
+    )
+    one_call = {"MATCH_RUN_CAP_USD": "0.12"}
+    desk.run(story_settings(**one_call), CutsOffOne())
+    assert desk.outcome(1) == ("not_decided", "output_cut_off")
+    # The failed answer stays last and the waiting rows are not written again.
+    summary = desk.run(new_resume(**one_call), CutsOffOne())
+    assert desk.outcome(2) == ("match", "model")
+    assert summary.rows_written == 1
+    assert [desk.rows(n) for n in (1, 2, 3)] == [1, 2, 1]
+
+
 def test_a_changed_posting_is_decided_again_but_a_refreshed_fingerprint_is_not() -> None:
     desk = Desk(interns(1, 2))
     desk.run(story_settings(), FakeClaude([model_reply(), model_reply()]))

@@ -186,7 +186,7 @@ def test_the_report_of_a_finished_sample() -> None:
         + labeled(MODEL_REJECT, 40, 2)
         + labeled(RULE_REJECT, 20, 0)
     )
-    text = labels.report(label_set(), found, "m1:test")
+    text = labels.report(label_set(), found, current=True)
     assert "is one: 90% (77% to 96%), 36 of 40 labeled" in text
     assert "it judged it found: about 89% (72% to 97%); 2 of 40 labeled among" in text
     assert "0 matches in 20 audited, so at most 13.9% of rule rejects are matches (95%)" in text
@@ -199,14 +199,14 @@ def test_the_report_of_a_finished_sample() -> None:
 
 
 def test_a_changed_matcher_puts_the_figures_out_of_date() -> None:
-    assert "OUT OF DATE" in labels.report(label_set(), labeled(MATCH, 4, 4), "m1:other")
+    assert "OUT OF DATE" in labels.report(label_set(), labeled(MATCH, 4, 4), current=False)
 
 
 def test_too_few_labels_give_no_percentage_of_recall() -> None:
-    text = labels.report(label_set(), labeled(MATCH, 9, 9), "m1:test")
+    text = labels.report(label_set(), labeled(MATCH, 9, 9), current=True)
     assert "it judged it found: insufficient data, 9 true match(es) labeled" in text
     assert "Rule rejects: none were labeled" in text
-    none = labels.report(label_set(), labeled(RULE_REJECT, 1, 1), "m1:test")
+    none = labels.report(label_set(), labeled(RULE_REJECT, 1, 1), current=True)
     assert "is one: insufficient data" in none
     assert "you said yes; a rule said no match (a fault in the rule)" in none
 

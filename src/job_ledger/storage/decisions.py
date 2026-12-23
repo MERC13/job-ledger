@@ -42,16 +42,33 @@ values (
 on conflict (matcher_version) do nothing
 """
 
+# The versions that judge as %(version)s does: equal to it in all but the
+# resume. A match rests on the preferences, which hold the degree and the
+# graduation date, so a decision made with another resume still stands (A139).
+# Each decision keeps its own version, which says what resume it was made with.
+JUDGES_ALIKE = """
+select v.matcher_version
+from job_ledger.matcher_versions v
+join job_ledger.matcher_versions this on this.matcher_version = %(version)s
+where v.model = this.model
+    and v.effort = this.effort
+    and v.instructions_hash = this.instructions_hash
+    and v.rules_hash = this.rules_hash
+    and v.schema_hash = this.schema_hash
+    and v.preferences_fingerprint = this.preferences_fingerprint
+"""
+
 # The open postings that need a decision (plan 3.5), in the order they are
 # decided: an event in this run first, with postings a run found new that nobody
 # has judged yet (A122); then the rest; then postings whose last answer from the
-# model failed under the same version and content. Within
-# each, the boards of the owner's list come before revealed ones (A119), and
-# the newest first; a backlog posting counts from the vendor's date when it
-# is earlier. Staleness comes from events, never from comparing fingerprints.
-# The C collation makes the order the same as Python's.
-_CANDIDATES = """
-with events as (
+# model failed under a version that judges alike and the same content. Within
+# each, the boards of the owner's list come before revealed ones (A119), and the
+# newest first; a backlog posting counts from the vendor's date when it is
+# earlier. An edited posting is known by its events, never by comparing
+# fingerprints. The C collation makes the order the same as Python's.
+_CANDIDATES = f"""
+with alike as ({JUDGES_ALIKE}),
+events as (
     select
         e.posting_id,
         max(e.event_id) as last_event_id,
@@ -81,7 +98,7 @@ candidates as (
             when ev.event_this_run then 1
             when d.outcome = 'not_decided'
                 and d.not_decided_cause in ('model_refused', 'output_cut_off', 'output_invalid')
-                and d.matcher_version = %(version)s
+                and d.matcher_version in (select matcher_version from alike)
                 and coalesce(ev.last_edit_id, 0) <= d.seen_event_id
                 then 3
             when not ev.backlog and coalesce(d.outcome, 'not_decided') = 'not_decided' then 1
@@ -94,7 +111,7 @@ candidates as (
         b.origin = 'public_list' as revealed,
         d.outcome,
         d.not_decided_cause,
-        d.matcher_version,
+        d.matcher_version in (select matcher_version from alike) as judged_alike,
         d.content_hash,
         d.seen_event_id
     from job_ledger.open_postings p
@@ -102,12 +119,12 @@ candidates as (
     join events ev on ev.posting_id = p.posting_id
     left join job_ledger.current_decisions d on d.posting_id = p.posting_id
     where d.posting_id is null
-        or d.matcher_version <> %(version)s
+        or d.matcher_version not in (select matcher_version from alike)
         or d.outcome = 'not_decided'
         or ev.last_edit_id > d.seen_event_id
 )
 select
-    posting_id, last_event_id, priority, outcome, not_decided_cause, matcher_version,
+    posting_id, last_event_id, priority, outcome, not_decided_cause, judged_alike,
     content_hash, seen_event_id
 from candidates
 order by priority, revealed, recency desc nulls last, posting_id collate "C"
@@ -239,7 +256,7 @@ class PgDecisions(PgConnection):
                 found[0]: found[1:]
                 for found in self._conn.execute(_CANDIDATE_TEXTS, ([row[0] for row in batch],))
             }
-            for posting_id, last_event_id, priority, outcome, cause, version, hash_, seen in batch:
+            for posting_id, last_event_id, priority, outcome, cause, alike, hash_, seen in batch:
                 (
                     title,
                     employment_type,
@@ -266,7 +283,7 @@ class PgDecisions(PgConnection):
                     seen_event_id=int(last_event_id),
                     priority=int(priority),
                     current=(
-                        CurrentDecision(outcome, cause, version, hash_, int(seen))
+                        CurrentDecision(outcome, cause, alike, hash_, int(seen))
                         if outcome is not None
                         else None
                     ),

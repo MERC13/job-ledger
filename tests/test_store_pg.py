@@ -108,6 +108,7 @@ MIGRATIONS = [
     "0013_ratings",
     "0014_outside_jobs",
     "0015_listed_jobs",
+    "0016_owner_reads_versions",
 ]
 # Every function the migrations make; none may be run by an API role.
 FUNCTIONS = ("reject_change()", "check_text_removal()", "grant_app_roles()")
@@ -1217,6 +1218,51 @@ def test_a_matcher_version_is_stored_once(pg_conn: Any) -> None:
         " from job_ledger.matcher_versions"
     ).fetchall()
     assert row == [(version.id, version.model, version.effort, settings.profile_fp, START)]
+
+
+VERSION_PARTS = [
+    "model", "effort", "instructions_hash", "rules_hash", "schema_hash", "profile_fingerprint",
+    "preferences_fingerprint",
+]  # fmt: skip
+
+
+def test_every_part_of_a_matcher_version_is_tried_below() -> None:
+    from job_ledger.matching.matcher import MatcherVersion
+
+    assert [field.name for field in dataclasses.fields(MatcherVersion)] == ["id", *VERSION_PARTS]
+
+
+@pytest.mark.parametrize("part", VERSION_PARTS)
+def test_only_a_new_resume_lets_a_decision_stand(pg_conn: Any, part: str) -> None:
+    from job_ledger.matching.matcher import matcher_version
+
+    migrate(pg_conn)
+    settings = scenario.story_settings()
+    version = matcher_version(settings.model, settings.profile_fp, settings.preferences_fp)
+    other = dataclasses.replace(version, id="m1:other", **{part: "other"})
+    for store in (PgStore(pg_conn), MemoryStore()):
+        run_id, version_id, content_hash, event_id = _decided_store(store)
+        assert version_id == version.id
+        store.ensure_matcher_version(other, START)
+        row = _row(content_hash=content_hash, seen_event_id=event_id)
+        store.record_decisions(run_id, START, version_id, [row])
+        assert list(store.decision_candidates(run_id, version_id)) == []
+        queue = list(store.decision_candidates(run_id, other.id))
+        if part == "profile_fingerprint":
+            assert queue == []
+            # A posting that still waits is asked about, and known to be waiting already.
+            waiting = _row(
+                content_hash=content_hash,
+                seen_event_id=event_id,
+                outcome="not_decided",
+                cause="cap_reached",
+                **FREE,
+            )
+            store.record_decisions(run_id, START, version_id, [waiting])
+            queue = list(store.decision_candidates(run_id, other.id))
+        assert [candidate.current.judged_alike for candidate in queue] == [
+            part == "profile_fingerprint"
+        ]
 
 
 def test_api_call_checks(pg_conn: Any) -> None:

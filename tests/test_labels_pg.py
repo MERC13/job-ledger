@@ -265,19 +265,52 @@ def test_labels_beside_decisions_are_refused_until_the_sample_is_finished(conn: 
         labels.labeled_of(conn, drawn)
 
 
-def test_a_new_matcher_version_marks_the_figures(
-    tool: Any, capsys: pytest.CaptureFixture[str]
-) -> None:
-    scenario.label_story(tool)
-    tool.execute(
-        "insert into job_ledger.matcher_versions select 'm1:newer', model, effort,"
-        " instructions_hash, rules_hash, schema_hash, 'other', preferences_fingerprint,"
-        " first_used_at from job_ledger.matcher_versions limit 1"
+def newer_version(conn: Any, **changed: str) -> None:
+    """The newest decision's version again, but for one part, and a decision made with it."""
+    parts = (
+        "model", "effort", "instructions_hash", "rules_hash", "schema_hash",
+        "profile_fingerprint", "preferences_fingerprint",
+    )  # fmt: skip
+    assert set(changed) < set(parts)
+    values = ", ".join(f"'{changed[part]}'" if part in changed else part for part in parts)
+    conn.execute(
+        f"insert into job_ledger.matcher_versions select 'm1:newer', {values}, first_used_at"
+        " from job_ledger.matcher_versions limit 1"
     )
-    tool.execute(
+    conn.execute(
         "insert into job_ledger.decisions (posting_id, run_id, decided_at, content_hash,"
         " seen_event_id, matcher_version, outcome, not_decided_cause)"
         " select posting_id, run_id, decided_at, content_hash, seen_event_id, 'm1:newer',"
         " 'not_decided', 'cap_reached' from job_ledger.decisions limit 1"
     )
+
+
+def test_a_new_matcher_version_marks_the_figures(
+    tool: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scenario.label_story(tool)
+    newer_version(tool, preferences_fingerprint="other")
     assert "OUT OF DATE" in run(capsys, "accuracy")[1]
+
+
+def test_a_new_resume_does_not_mark_the_figures(
+    tool: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scenario.label_story(tool)
+    newer_version(tool, profile_fingerprint="other")
+    code, out, _ = run(capsys, "accuracy")
+    assert code == cli.EXIT_OK and "HOW GOOD THE MATCHING IS" in out
+    assert "OUT OF DATE" not in out
+
+
+@pytest.mark.parametrize("part, kept", [("profile_fingerprint", True), ("rules_hash", False)])
+def test_a_sample_draws_on_decisions_made_with_an_earlier_resume(
+    conn: Any, part: str, kept: bool
+) -> None:
+    before = labels.population(conn)
+    newer_version(conn, **{part: "other"})
+    after = labels.population(conn)
+    assert after.matcher_version == "m1:newer"
+    # The posting of the new row is not decided by it; the rest keep what they had.
+    assert len(before.decided) > 1
+    assert len(after.decided) == (len(before.decided) - 1 if kept else 0)

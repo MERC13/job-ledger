@@ -1,10 +1,11 @@
 """The owner's hand labels: drawing the sample, asking, and showing the figures (SPEC.md, 6.3).
 
 It runs on the laptop, as the owner's role, like the rest of the owner's
-tool. The sample is drawn once from the newest matcher version's decisions
-on open postings, and each sampled posting keeps a copy of what the matcher
-read. While labels are missing, nothing here prints a decision, a group or a
-figure, so no label is steered by one (A20, A108 to A111).
+tool. The sample is drawn once from the decisions on open postings made by the
+newest matcher version, or by one that differs only in the resume (A139), and
+each sampled posting keeps a copy of what the matcher read. While labels are
+missing, nothing here prints a decision, a group or a figure, so no label is
+steered by one (A20, A108 to A111).
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from job_ledger.owner.accuracy import (
     figures,
 )
 from job_ledger.owner.owner import when
+from job_ledger.storage.decisions import JUDGES_ALIKE
 
 # How many are drawn from each group (A20). What a small group cannot fill
 # goes to the model's rejects.
@@ -143,9 +145,11 @@ select matcher_version from job_ledger.decisions order by decision_id desc limit
 
 # A posting whose text changed after its decision waits for a new one, so its
 # decision was not made from the text a label would be given for.
-_POPULATION = """
+_POPULATION = f"""
+with alike as ({JUDGES_ALIKE})
 select p.posting_id, d.decision_id,
-    case when d.matcher_version is distinct from %(version)s
+    case when d.posting_id is null
+            or d.matcher_version not in (select matcher_version from alike)
             or d.content_hash is distinct from p.content_hash
             or d.outcome = 'not_decided' then null
         when d.outcome = 'match' then 'match'
@@ -228,6 +232,12 @@ order by i.position, l.label_id desc
 def newest_version(conn: psycopg.Connection) -> str | None:
     row = conn.execute(_NEWEST_VERSION).fetchone()
     return None if row is None else row[0]
+
+
+def is_current(conn: psycopg.Connection, label_set: LabelSet) -> bool:
+    """Whether the matching still judges as it did when the sample was drawn."""
+    rows = conn.execute(JUDGES_ALIKE, {"version": newest_version(conn)}).fetchall()
+    return label_set.matcher_version in {row[0] for row in rows}
 
 
 def newest_set(conn: psycopg.Connection) -> LabelSet | None:
@@ -446,7 +456,7 @@ def _figure_lines(found: Figures) -> list[str]:
     return lines
 
 
-def report(label_set: LabelSet, labeled: Sequence[Labeled], current_version: str | None) -> str:
+def report(label_set: LabelSet, labeled: Sequence[Labeled], *, current: bool) -> str:
     """The figures of a finished sample, and every label that disagrees with the matching."""
     sizes = {"match_size": label_set.matches, "reject_size": label_set.model_rejects}
     sure = [each for each in labeled if not each.unsure]
@@ -457,10 +467,10 @@ def report(label_set: LabelSet, labeled: Sequence[Labeled], current_version: str
         f"model and {label_set.rule_rejects} rejected by rules",
         f"Matcher version {label_set.matcher_version}, labeling rules {rubric_fingerprint()[:12]}",
     ]
-    if current_version != label_set.matcher_version:
+    if not current:
         lines.append(
-            "OUT OF DATE: the matching has changed since (its model, instructions, rules, your "
-            "profile or your preferences), so these figures describe the older version"
+            "OUT OF DATE: the matching has changed since (its model, instructions, rules or "
+            "your preferences), so these figures describe the older version"
         )
     lines += ["", *_figure_lines(figures(((e.stratum, e.is_match) for e in labeled), **sizes))]
     lines.append(f"Not decided when drawn, so in no figure: {label_set.not_decided}")

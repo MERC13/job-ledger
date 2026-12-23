@@ -1,65 +1,47 @@
 import { openSource } from "../../data/open";
 import type { TrackedPosting } from "../../data/types";
-import { count, postingPath, utcDate } from "../../rules/format";
-import { GROUPS } from "../../rules/stages";
+import { postingPath, shortDay } from "../../rules/format";
+import { GROUPS, stageLabel } from "../../rules/stages";
 import { AddJob } from "../../ui/add-job";
+import { ApplyDay } from "../../ui/apply-day";
+import { FilterList } from "../../ui/filter-list";
+import { JobEntry, MarginDay } from "../../ui/job-entry";
 import Link from "../../ui/link";
-import { ExternalLink, NotReady, Tag } from "../../ui/parts";
-import { StageSelect } from "../../ui/stage-select";
+import { NotReady, Tag } from "../../ui/parts";
+import { StageControl } from "../../ui/stage-control";
 
 export const dynamic = "force-dynamic";
+export const metadata = { title: "Applications" };
 
-function TrackedTable({ postings }: { postings: TrackedPosting[] }) {
+/** When the job was applied to, or else when its stage was last changed. */
+function Day({ job, now }: { job: TrackedPosting; now: Date }) {
+  const day = job.appliedOn === null ? null : shortDay(job.appliedOn, now);
+  if (job.stage === "applied") {
+    const { postingId, title, company, stage, appliedOn } = job;
+    const control = <ApplyDay job={{ postingId, title, company, stage, appliedOn }} text={day ?? "Add day"} />;
+    return <MarginDay day={control} what="applied" />;
+  }
+  return day !== null ? (
+    <MarginDay day={day} what="applied" />
+  ) : (
+    <MarginDay day={shortDay(job.updatedAt, now)} what="last change" />
+  );
+}
+
+function Tracked({ job, now }: { job: TrackedPosting; now: Date }) {
+  const { postingId, title, company, stage, appliedOn } = job;
   return (
-    <div className="scroll">
-      <table>
-        <thead>
-          <tr>
-            <th>Job</th>
-            <th>Stage</th>
-            <th>Applied</th>
-            <th>Last change</th>
-            <th>Links</th>
-          </tr>
-        </thead>
-        <tbody>
-          {postings.map((posting) => (
-            <tr key={posting.postingId}>
-              <td>
-                {posting.outside ? (
-                  posting.title
-                ) : (
-                  <Link href={postingPath(posting.postingId)}>{posting.title}</Link>
-                )}
-                <div>
-                  {posting.company}
-                  {posting.location !== null ? (
-                    <span className="quiet">, {posting.location}</span>
-                  ) : null}
-                </div>
-                {!posting.isOpen ? <Tag>posting closed</Tag> : null}
-                {posting.note !== null ? <div className="quiet">Note: {posting.note}</div> : null}
-              </td>
-              <td>
-                <StageSelect
-                  postingId={posting.postingId}
-                  stage={posting.stage}
-                  appliedOn={posting.appliedOn}
-                  title={posting.title}
-                />
-              </td>
-              <td className="nowrap">{posting.appliedOn ?? ""}</td>
-              <td className="nowrap">{utcDate(posting.updatedAt)}</td>
-              <td className="nowrap">
-                <ExternalLink href={posting.applyUrl ?? posting.url}>
-                  {posting.outside ? "Job page" : "Apply page"}
-                </ExternalLink>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <JobEntry
+      margin={<Day job={job} now={now} />}
+      title={title}
+      href={job.outside ? null : postingPath(postingId)}
+      company={company}
+      place={job.location}
+      tags={!job.isOpen ? <Tag>posting closed</Tag> : null}
+      notes={job.note !== null ? <p className="quiet">Your note: {job.note}</p> : null}
+      apply={{ href: job.applyUrl ?? job.url, text: "Open", main: false }}
+      controls={<StageControl {...{ postingId, title, company, stage, appliedOn }} />}
+    />
   );
 }
 
@@ -68,47 +50,39 @@ export default async function ApplicationsPage() {
   if (opened.state !== "ready") {
     return <NotReady {...opened} />;
   }
+  const now = new Date();
   const tracked = await opened.source.applications();
+  const groups = GROUPS.map((group) => ({
+    key: group.key,
+    title: group.title,
+    items: tracked
+      .filter((job) => group.stages.includes(job.stage))
+      .map((job) => ({
+        id: job.postingId,
+        text: [job.title, job.company, job.location, job.note, stageLabel(job.stage)].join(" "),
+        row: <Tracked job={job} now={now} />,
+      })),
+  }));
 
   return (
     <>
-      <h1>Applications</h1>
-      <p className="quiet">
-        Every job you gave a stage, the latest change first in each group. A new stage is saved as
-        soon as you choose it; &quot;Not tracked&quot; takes a job off this page.
-      </p>
-      <details className="add-job">
+      <div className="page-head">
+        <h1>Applications</h1>
+        <Link href="/applications/import">Import from Simplify</Link>
+      </div>
+      <details>
         <summary>Add a job</summary>
         <AddJob />
       </details>
-      <p>
-        <Link href="/applications/import">Import from Simplify</Link>
-      </p>
-      {tracked.length === 0 ? (
+      {tracked.length > 0 ? (
+        <FilterList groups={groups} label="Which applications" />
+      ) : (
         <p>
-          Nothing yet. Choose a stage next to a job on <Link href="/">Today</Link> or the{" "}
+          Nothing yet. Choose a stage next to a job on <Link href="/">Apply next</Link> or the{" "}
           <Link href="/listed">Simplify list</Link>, add one here, or import the jobs you track in
           Simplify.
         </p>
-      ) : null}
-      {GROUPS.map((group) => {
-        const postings = tracked.filter((posting) => group.stages.includes(posting.stage));
-        if (postings.length === 0) {
-          return null;
-        }
-        const title = `${group.title} (${count(postings.length)})`;
-        return group.key === "dismissed" ? (
-          <details key={group.key}>
-            <summary>{title}</summary>
-            <TrackedTable postings={postings} />
-          </details>
-        ) : (
-          <section key={group.key}>
-            <h2>{title}</h2>
-            <TrackedTable postings={postings} />
-          </section>
-        );
-      })}
+      )}
     </>
   );
 }

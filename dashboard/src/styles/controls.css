@@ -1,0 +1,229 @@
+/* Buttons, menus, fields, tabs and tags. */
+.button,
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.5rem;
+  padding: 0.3rem 0.85rem;
+  border: 1px solid var(--edge);
+  border-radius: var(--corner);
+  font: inherit;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--ink);
+  text-decoration: none;
+  background: var(--sheet);
+  cursor: pointer;
+}
+
+.button:hover,
+button:hover {
+  border-color: var(--act);
+  color: var(--act);
+}
+
+.button.main,
+button.main {
+  border-color: var(--act);
+  color: var(--on-act);
+  background: var(--act);
+}
+
+.button.main:hover,
+button.main:hover {
+  border-color: var(--act-over);
+  color: var(--on-act);
+  background: var(--act-over);
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+/* A button that reads as a link, for a small correction. */
+button.plain {
+  min-height: 1.5rem;
+  padding: 0;
+  border: 0;
+  font-weight: 400;
+  color: var(--act);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+  background: none;
+}
+
+select,
+input:not([type="checkbox"], [type="file"]) {
+  min-height: 2.5rem;
+  max-width: 100%;
+  padding: 0.3rem 0.5rem;
+  border: 1px solid var(--edge);
+  border-radius: var(--corner);
+  font: inherit;
+  color: var(--ink);
+  background: var(--sheet);
+}
+
+/* A choice among a few views of one page. */
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+.tabs a,
+.tabs button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.5rem;
+  padding: 0.3rem 0.75rem;
+  border: 1px solid transparent;
+  border-radius: var(--corner);
+  font-weight: 400;
+  color: var(--ink);
+  text-decoration: none;
+  background: none;
+}
+
+.tabs a:hover,
+.tabs button:hover {
+  border-color: var(--edge);
+}
+
+.tabs [aria-current],
+.tabs [aria-pressed="true"] {
+  border-color: var(--act);
+  font-weight: 700;
+  color: var(--act);
+  background: var(--sheet);
+}
+
+.tabs .number {
+  margin-left: 0.4em;
+  font-weight: 400;
+  color: var(--ink-soft);
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.25rem;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0.75rem 0;
+}
+
+/* The search and the tabs of a long list stay in view. */
+@media (min-width: 45.01rem) {
+  .toolbar.stays {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    margin: 0;
+    padding: 0.75rem 0;
+    background: var(--paper);
+  }
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: center;
+  margin: 0.75rem 0;
+}
+
+.search {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.search input {
+  width: 19rem;
+}
+
+.tag {
+  display: inline-block;
+  margin-right: 0.35rem;
+  padding: 0 0.45rem;
+  border: 1px solid var(--edge);
+  border-radius: var(--corner);
+  font-size: var(--step--1);
+  white-space: nowrap;
+  color: var(--ink-soft);
+}
+
+.tag-good,
+.tag-match {
+  border-color: var(--good);
+  color: var(--good);
+}
+
+.tag-warn,
+.tag-not_decided {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.tag-bad {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+
+.problem {
+  margin: 0.25rem 0 0;
+  font-weight: 600;
+  color: var(--bad);
+}
+
+.pager,
+.days {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  margin: 1rem 0;
+}
+
+/* The controls of the one job a page is about. */
+.job-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: start;
+  margin: 1rem 0;
+}
+
+/* A form with one field under another, such as "Add a job". */
+.form {
+  display: grid;
+  gap: 0.75rem;
+  max-width: 34rem;
+  margin: 0.5rem 0 1.5rem;
+  padding: 1rem 1.25rem 1.25rem;
+  background: var(--sheet);
+}
+
+.form label {
+  display: grid;
+  gap: 0.2rem;
+  font-weight: 600;
+}
+
+.form button {
+  justify-self: start;
+}
+
+@media (max-width: 45rem) {
+  .tabs a,
+  .tabs button {
+    padding: 0.3rem 0.55rem;
+  }
+
+  .search,
+  .search input {
+    width: 100%;
+  }
+}

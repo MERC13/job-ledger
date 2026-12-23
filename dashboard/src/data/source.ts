@@ -43,7 +43,7 @@ export interface DashboardSource {
   /** Stores them, by the same plan, and says what it stored. */
   importJobs(jobs: readonly OutsideJob[]): Promise<PlannedJob[]>;
   /** One page of the public list's jobs still to apply to, the newest first (A135). */
-  listed(query: ListedQuery, now: Date): Promise<ListedPage>;
+  listed(query: ListedQuery): Promise<ListedPage>;
   /** Stores a job the owner typed in, already checked, unless it is here (A137). */
   addJob(job: AddedJob): Promise<AddJobOutcome>;
 }

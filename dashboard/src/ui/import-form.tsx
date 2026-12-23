@@ -153,7 +153,7 @@ export function ImportForm() {
           </p>
           {changes.length > 0 ? (
             <p>
-              <button type="button" disabled={pending} onClick={() => ask(file, true)}>
+              <button type="button" className="main" disabled={pending} onClick={() => ask(file, true)}>
                 Save {plural(changes.length, "job", "jobs")}
               </button>
             </p>

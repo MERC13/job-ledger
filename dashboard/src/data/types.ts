@@ -92,7 +92,6 @@ export interface OpenMatch extends ListedPosting {
   rating: Rating | null;
 }
 
-/** A posting with a stage, open or closed. */
 /** A job with a stage: a posting this tool found, or one from the owner's own list (A130). */
 export interface TrackedPosting {
   /** The posting's ID, or "outside:N" for a job this tool does not hold (stages.outsideJobId). */
@@ -141,7 +140,6 @@ export interface ListedPage {
   readAt: Date | null;
   /** Every job applied to, for "you applied here". */
   applied: TrackedPosting[];
-  lastChange: TrackedPosting | null;
 }
 
 /** A typed job is stored, or was there already. */
@@ -172,16 +170,12 @@ export interface TodayData {
   dismissedMatches: number;
   /** Every posting with a stage, by stage. */
   stageCounts: { stage: Stage; count: number }[];
-  /** The posting whose stage was set last, if that was within a day. */
-  lastChange: TrackedPosting | null;
   /** Every job applied to, for "you applied here" next to a match. */
   applied: TrackedPosting[];
   /** Software and AI/ML jobs posted within a week that only the public list has. */
   listedThisWeek: number;
   /** Postings that passed the rules but were not judged: counts by cause. */
   notJudgedCounts: UndecidedCount[];
-  /** The 100 newest of them. */
-  notJudged: ListedPosting[];
 }
 
 export const OUTCOMES = ["match", "no_match", "not_decided"] as const;

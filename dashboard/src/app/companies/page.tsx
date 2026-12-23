@@ -8,6 +8,7 @@ import Link from "../../ui/link";
 import { NotReady, RunLine, Tag } from "../../ui/parts";
 
 export const dynamic = "force-dynamic";
+export const metadata = { title: "Companies" };
 
 const STATE_TAG: Record<Coverage, string> = {
   covered: "good",
@@ -47,18 +48,18 @@ export default async function CompaniesPage({
     <>
       <h1>Companies on {data.day}</h1>
       <nav className="days" aria-label="Days">
-        <Link href={`/companies?day=${previous}`}>{previous}</Link>
+        <Link href={`/companies?day=${previous}`}>Day before ({previous})</Link>
         {data.latestDay !== null && data.day !== data.latestDay ? (
           <Link href={`/companies?day=${data.latestDay}`}>newest ({data.latestDay})</Link>
         ) : null}
-        <Link href={`/companies?day=${next}`}>{next}</Link>
+        <Link href={`/companies?day=${next}`}>Day after ({next})</Link>
       </nav>
       {data.run === null ? (
         <p>No complete run finished on {data.day}.</p>
       ) : (
         <>
           <p>
-            From the day&apos;s last complete run (A77): <RunLine run={data.run} />.
+            From the day&apos;s last complete run: <RunLine run={data.run} />.
           </p>
           <p>
             {(["not_read", "partial", "not_covered", "covered"] as Coverage[])

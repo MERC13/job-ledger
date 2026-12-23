@@ -4,9 +4,8 @@
 import type { ReactNode } from "react";
 
 import type { ListedPosting, Run } from "../data/types";
-import { postingPath, safeHref, utcDate, utcTime } from "../rules/format";
-import { causeLabel, label } from "../rules/labels";
-import { stageLabel } from "../rules/stages";
+import { safeHref, utcTime } from "../rules/format";
+import { label } from "../rules/labels";
 import Link from "./link";
 
 /** The message a page shows instead of data when the address is not usable. */
@@ -46,68 +45,47 @@ export function Tag({ children, kind = "plain" }: { children: ReactNode; kind?: 
   return <span className={`tag tag-${kind}`}>{children}</span>;
 }
 
-export function ExternalLink({ href, children }: { href: string | null; children: ReactNode }) {
+export function ExternalLink({
+  href,
+  className,
+  label,
+  children,
+}: {
+  href: string | null;
+  className?: string;
+  /** What a screen reader says, when the text alone does not name the job. */
+  label?: string;
+  children: ReactNode;
+}) {
   const safe = safeHref(href);
   if (safe === null) {
     return null;
   }
   return (
-    <a href={safe} rel="noreferrer noopener" target="_blank">
+    <a
+      href={safe}
+      className={className}
+      aria-label={label}
+      rel="noreferrer noopener"
+      target="_blank"
+    >
       {children}
     </a>
   );
 }
 
-/** The tags of a listed posting (A12, A15, A36). */
-export function ListedTags({ posting }: { posting: ListedPosting }) {
+/** What to know about a posting before opening it (A12, A15, A36). */
+export function JobTags({
+  job,
+}: {
+  job: Pick<ListedPosting, "preferredLocation" | "termNotStated" | "notPubliclyListed">;
+}) {
   return (
     <>
-      {posting.preferredLocation ? <Tag kind="good">preferred location</Tag> : null}
-      {posting.termNotStated ? <Tag kind="warn">term not stated</Tag> : null}
-      {posting.notPubliclyListed ? <Tag kind="warn">not publicly listed</Tag> : null}
-      {posting.stage !== "cleared" ? <Tag>{stageLabel(posting.stage)}</Tag> : null}
+      {job.preferredLocation ? <Tag kind="good">preferred place</Tag> : null}
+      {job.termNotStated ? <Tag kind="warn">season not stated</Tag> : null}
+      {job.notPubliclyListed ? <Tag kind="warn">not publicly listed</Tag> : null}
     </>
-  );
-}
-
-/** Postings that passed the rules and are not judged yet. */
-export function PostingTable({ postings }: { postings: ListedPosting[] }) {
-  return (
-    <div className="scroll">
-      <table>
-        <thead>
-          <tr>
-            <th>Company</th>
-            <th>Title</th>
-            <th>Location</th>
-            <th>Tags</th>
-            <th>Why not judged</th>
-            <th>Posted</th>
-            <th>Links</th>
-          </tr>
-        </thead>
-        <tbody>
-          {postings.map((posting) => (
-            <tr key={posting.postingId}>
-              <td>{posting.company}</td>
-              <td>
-                <Link href={postingPath(posting.postingId)}>{posting.title}</Link>
-              </td>
-              <td>{posting.location ?? ""}</td>
-              <td>
-                <ListedTags posting={posting} />
-              </td>
-              <td>{causeLabel(posting.notDecidedCause)}</td>
-              <td className="nowrap">{utcDate(posting.postedAt)}</td>
-              <td className="nowrap">
-                <ExternalLink href={posting.url}>posting</ExternalLink>{" "}
-                <ExternalLink href={posting.applyUrl}>apply</ExternalLink>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
   );
 }
 
@@ -124,7 +102,7 @@ export function Pager({
     return null;
   }
   return (
-    <nav className="pager" aria-label="Pages">
+    <nav className="pager" aria-label="Pages of results">
       {page > 1 ? <Link href={hrefFor(page - 1)}>Previous</Link> : <span>Previous</span>}
       <span>
         Page {page} of {pages}

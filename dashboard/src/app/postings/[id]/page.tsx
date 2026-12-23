@@ -1,13 +1,16 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { cache } from "react";
 
 import { openSource } from "../../../data/open";
 import { count, postingIdFrom, short, usd, utcDate, utcTime } from "../../../rules/format";
 import { label } from "../../../rules/labels";
-import { stageLabel } from "../../../rules/stages";
+import { stageLabel, TO_APPLY } from "../../../rules/stages";
+import { ApplyDay } from "../../../ui/apply-day";
 import Link from "../../../ui/link";
-import { Score } from "../../../ui/matches";
+import { Scores } from "../../../ui/match-list";
 import { ExternalLink, NotReady, Tag } from "../../../ui/parts";
-import { StageSelect } from "../../../ui/stage-select";
+import { StageControl } from "../../../ui/stage-control";
 
 export const dynamic = "force-dynamic";
 
@@ -18,13 +21,31 @@ function locationsText(value: unknown): string {
   return "";
 }
 
-export default async function PostingPage({ params }: { params: Promise<{ id: string }> }) {
+interface Props {
+  params: Promise<{ id: string }>;
+}
+
+/** One read for the page and for its title. */
+const load = cache(async (written: string) => {
   const opened = await openSource();
   if (opened.state !== "ready") {
-    return <NotReady {...opened} />;
+    return opened;
   }
-  const id = postingIdFrom((await params).id);
-  const data = id === null ? null : await opened.source.posting(id);
+  const id = postingIdFrom(written);
+  return { state: opened.state, data: id === null ? null : await opened.source.posting(id) };
+});
+
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
+  const loaded = await load((await params).id);
+  return { title: (loaded.state === "ready" ? loaded.data?.posting.title : null) ?? "Job" };
+}
+
+export default async function PostingPage({ params }: Props) {
+  const loaded = await load((await params).id);
+  if (loaded.state !== "ready") {
+    return <NotReady {...loaded} />;
+  }
+  const { data } = loaded;
   if (data === null) {
     notFound();
   }
@@ -57,42 +78,58 @@ export default async function PostingPage({ params }: { params: Promise<{ id: st
     ["Content fingerprint", short(posting.contentHash, 20)],
   ];
 
+  const stage = ownerStatuses[0]?.status ?? "cleared";
+  const tracked = {
+    postingId: posting.postingId,
+    title: posting.title,
+    company: posting.company,
+    stage,
+    appliedOn,
+  };
   return (
     <>
       <h1>{posting.title}</h1>
       <p>
         {posting.company}
-        {current !== null ? <Tag kind={current.outcome}>{label(current.outcome)}</Tag> : <Tag>no decision yet</Tag>}
-        {!posting.isListed ? <Tag kind="warn">not publicly listed</Tag> : null}
-        {current?.outcome === "match" && current.tags.includes("term_not_stated") ? (
-          <Tag kind="warn">term not stated</Tag>
-        ) : null}
-        {current?.tags.includes("preferred_location") ? <Tag kind="good">preferred location</Tag> : null}
+        {posting.location !== null ? <span className="quiet">, {posting.location}</span> : null}
       </p>
       <p>
-        <ExternalLink href={posting.url}>Open the posting</ExternalLink>{" "}
-        <ExternalLink href={posting.applyUrl}>Apply page</ExternalLink>
+        {posting.status !== "open" ? <Tag kind="bad">{label(posting.status)}</Tag> : null}
+        {current !== null ? (
+          <Tag kind={current.outcome}>{label(current.outcome)}</Tag>
+        ) : (
+          <Tag>no decision yet</Tag>
+        )}
+        {!posting.isListed ? <Tag kind="warn">not publicly listed</Tag> : null}
+        {current?.outcome === "match" && current.tags.includes("term_not_stated") ? (
+          <Tag kind="warn">season not stated</Tag>
+        ) : null}
+        {current?.tags.includes("preferred_location") ? <Tag kind="good">preferred place</Tag> : null}
       </p>
-
-      <section>
-        <h2>Stage</h2>
-        <StageSelect
-          postingId={posting.postingId}
-          stage={ownerStatuses[0]?.status ?? "cleared"}
-          appliedOn={appliedOn}
-          title={posting.title}
-        />
-      </section>
+      <div className="job-controls">
+        <ExternalLink
+          href={posting.applyUrl ?? posting.url}
+          className={TO_APPLY.includes(stage) ? "button main" : "button"}
+        >
+          Apply
+        </ExternalLink>
+        {posting.applyUrl !== null && posting.applyUrl !== posting.url ? (
+          <ExternalLink href={posting.url} className="button">
+            Open the posting
+          </ExternalLink>
+        ) : null}
+        <StageControl {...tracked} />
+      </div>
+      {stage === "applied" ? (
+        <p>
+          Applied: <ApplyDay job={tracked} text={appliedOn ?? "add the day"} />
+        </p>
+      ) : null}
 
       {rating !== null ? (
         <section>
           <h2>Claude&apos;s estimate</h2>
-          <p>
-            Experience: <Score score={rating.experience} reason={rating.experienceReason} />
-          </p>
-          <p>
-            Your chance: <Score score={rating.chance} reason={rating.chanceReason} />
-          </p>
+          <Scores rating={rating} />
           <p className="quiet">
             Rated {utcTime(rating.ratedAt)}
             {rating.isCurrent ? "" : ", before the posting last changed"}. An estimate from the
@@ -102,25 +139,9 @@ export default async function PostingPage({ params }: { params: Promise<{ id: st
       ) : null}
 
       <section>
-        <h2>Fields</h2>
-        <table className="figures">
-          <tbody>
-            {fields
-              .filter(([, value]) => value !== "")
-              .map(([name, value]) => (
-                <tr key={name}>
-                  <th>{name}</th>
-                  <td>{value}</td>
-                </tr>
-              ))}
-          </tbody>
-        </table>
-      </section>
-
-      <section>
         <h2>Description</h2>
         {posting.textClearedAt !== null ? (
-          <p>Text removed on {utcDate(posting.textClearedAt)} (A32).</p>
+          <p>Text removed on {utcDate(posting.textClearedAt)}, as for every old posting.</p>
         ) : posting.descriptionText === "" ? (
           <p>No description was given.</p>
         ) : (
@@ -129,87 +150,7 @@ export default async function PostingPage({ params }: { params: Promise<{ id: st
       </section>
 
       <section>
-        <h2>Decisions ({count(decisions.length)})</h2>
-        {decisions.length > 0 ? (
-          <div className="scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>Decided</th><th>Outcome</th><th>By</th><th>Reason</th><th>Tags</th>
-                  <th>Matcher</th><th>Model call</th><th>Run</th>
-                </tr>
-              </thead>
-              <tbody>
-                {decisions.map((decision, index) => (
-                  <tr key={decision.decisionId} className={index === 0 ? "" : "earlier"}>
-                    <td className="nowrap">{utcTime(decision.decidedAt)}</td>
-                    <td>
-                      {label(decision.outcome)}
-                      {index === 0 ? <Tag kind="current">current</Tag> : null}
-                    </td>
-                    <td>
-                      {decision.decidedBy === "rule"
-                        ? `rule: ${label(decision.ruleName)}`
-                        : label(decision.decidedBy)}
-                    </td>
-                    <td>
-                      {decision.outcome === "not_decided"
-                        ? label(decision.notDecidedCause)
-                        : `${label(decision.reasonCategory)}: ${decision.reason ?? ""}`}
-                    </td>
-                    <td>
-                      {decision.tags.map((tag) => (
-                        <Tag key={tag}>{label(tag)}</Tag>
-                      ))}
-                    </td>
-                    <td>
-                      <code>{short(decision.matcherVersion)}</code>
-                    </td>
-                    <td>
-                      {decision.call === null
-                        ? "none"
-                        : `${decision.call.model}; input ${count(decision.call.inputTokens)}, output ${count(
-                            decision.call.outputTokens,
-                          )}, cache writes ${count(decision.call.cacheWriteTokens)}, cache reads ${count(
-                            decision.call.cacheReadTokens,
-                          )}; ${
-                            decision.call.costUsd === null
-                              ? `open, reserve ${usd(decision.call.reservedUsd)}`
-                              : usd(decision.call.costUsd)
-                          }; ${
-                            decision.call.errorKind !== null
-                              ? label(decision.call.errorKind)
-                              : `stopped: ${decision.call.stopReason ?? "unknown"}`
-                          }`}
-                    </td>
-                    <td>
-                      <Link href={`/receipts?run=${decision.runId}`}>{decision.runId}</Link>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <p>No decision yet.</p>
-        )}
-      </section>
-
-      <section>
-        <h2>Events ({count(events.length)})</h2>
-        <ul>
-          {events.map((event) => (
-            <li key={event.eventId}>
-              {utcTime(event.occurredAt)}: {label(event.eventType)}
-              {event.backlog ? " (backlog)" : ""}, run{" "}
-              <Link href={`/receipts?run=${event.runId}`}>{event.runId}</Link>
-            </li>
-          ))}
-        </ul>
-      </section>
-
-      <section>
-        <h2>Stage history ({count(ownerStatuses.length)})</h2>
+        <h2>Stage history</h2>
         {ownerStatuses.length > 0 ? (
           <ul>
             {ownerStatuses.map((status) => (
@@ -221,9 +162,108 @@ export default async function PostingPage({ params }: { params: Promise<{ id: st
             ))}
           </ul>
         ) : (
-          <p>None.</p>
+          <p>No stage yet.</p>
         )}
       </section>
+
+      <details>
+        <summary>How this job was found and judged</summary>
+        <section>
+          <h2>Fields</h2>
+          <table className="figures fields">
+            <tbody>
+              {fields
+                .filter(([, value]) => value !== "")
+                .map(([name, value]) => (
+                  <tr key={name}>
+                    <th scope="row">{name}</th>
+                    <td>{value}</td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </section>
+
+        <section>
+          <h2>Decisions ({count(decisions.length)})</h2>
+          {decisions.length > 0 ? (
+            <div className="scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Decided</th><th>Outcome</th><th>By</th><th>Reason</th><th>Tags</th>
+                    <th>Matcher</th><th>Model call</th><th>Run</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {decisions.map((decision, index) => (
+                    <tr key={decision.decisionId} className={index === 0 ? "" : "earlier"}>
+                      <td className="nowrap">{utcTime(decision.decidedAt)}</td>
+                      <td>
+                        {label(decision.outcome)}
+                        {index === 0 ? <Tag kind="current">current</Tag> : null}
+                      </td>
+                      <td>
+                        {decision.decidedBy === "rule"
+                          ? `rule: ${label(decision.ruleName)}`
+                          : label(decision.decidedBy)}
+                      </td>
+                      <td>
+                        {decision.outcome === "not_decided"
+                          ? label(decision.notDecidedCause)
+                          : `${label(decision.reasonCategory)}: ${decision.reason ?? ""}`}
+                      </td>
+                      <td>
+                        {decision.tags.map((tag) => (
+                          <Tag key={tag}>{label(tag)}</Tag>
+                        ))}
+                      </td>
+                      <td>
+                        <code>{short(decision.matcherVersion)}</code>
+                      </td>
+                      <td>
+                        {decision.call === null
+                          ? "none"
+                          : `${decision.call.model}; input ${count(decision.call.inputTokens)}, output ${count(
+                              decision.call.outputTokens,
+                            )}, cache writes ${count(decision.call.cacheWriteTokens)}, cache reads ${count(
+                              decision.call.cacheReadTokens,
+                            )}; ${
+                              decision.call.costUsd === null
+                                ? `open, reserve ${usd(decision.call.reservedUsd)}`
+                                : usd(decision.call.costUsd)
+                            }; ${
+                              decision.call.errorKind !== null
+                                ? label(decision.call.errorKind)
+                                : `stopped: ${decision.call.stopReason ?? "unknown"}`
+                            }`}
+                      </td>
+                      <td>
+                        <Link href={`/receipts?run=${decision.runId}`}>{decision.runId}</Link>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p>No decision yet.</p>
+          )}
+        </section>
+
+        <section>
+          <h2>Events ({count(events.length)})</h2>
+          <ul>
+            {events.map((event) => (
+              <li key={event.eventId}>
+                {utcTime(event.occurredAt)}: {label(event.eventType)}
+                {event.backlog ? " (backlog)" : ""}, run{" "}
+                <Link href={`/receipts?run=${event.runId}`}>{event.runId}</Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      </details>
     </>
   );
 }

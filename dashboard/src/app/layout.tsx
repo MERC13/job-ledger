@@ -6,13 +6,22 @@ import { utcTime } from "../rules/format";
 import { label } from "../rules/labels";
 import { BACKUP_LINE, staleBanner } from "../rules/status";
 import Link from "../ui/link";
-import "./globals.css";
+import { SavedNotice } from "../ui/saved-notice";
+import { SiteNav } from "../ui/site-nav";
+// The font is served from this site; nothing is fetched from another host.
+import "@fontsource-variable/atkinson-hyperlegible-next";
+import "../styles/tokens.css";
+import "../styles/base.css";
+import "../styles/layout.css";
+import "../styles/controls.css";
+import "../styles/ledger.css";
+import "../styles/records.css";
 
 // Every page is rendered for each request, never at build time (A87).
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
-  title: "job-ledger",
+  title: { default: "job-ledger", template: "%s, job-ledger" },
   robots: { index: false, follow: false },
 };
 
@@ -43,33 +52,25 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
   return (
     <html lang="en">
       <body>
-        <header className="top">
-          <span className="brand">job-ledger</span>
-          <nav aria-label="Pages">
-            <Link href="/">Today</Link>
-            <Link href="/listed">Simplify list</Link>
-            <Link href="/applications">Applications</Link>
-            <Link href="/decisions">Decisions</Link>
-            <Link href="/receipts">Receipts</Link>
-            <Link href="/companies">Companies</Link>
-          </nav>
+        <header className="site-header">
+          <Link href="/" className="brand">
+            job-ledger
+          </Link>
+          <SiteNav />
         </header>
-        <div className="status">
-          {status.banner !== null ? (
-            <p className="banner" role="alert">
-              {status.banner}
-            </p>
-          ) : null}
-          <p className="quiet">
-            {status.latest !== null ? <>{status.latest} </> : null}
-            {BACKUP_LINE}
+        {status.banner !== null ? (
+          <p className="banner" role="alert">
+            {status.banner}
           </p>
-        </div>
-        <main>{children}</main>
-        <footer>
+        ) : null}
+        <SavedNotice>
+          <main>{children}</main>
+        </SavedNotice>
+        <footer className="site-footer">
           <p>
-            Times are UTC. This site stores the jobs you track and their stages, and nothing else;
-            you send each application yourself. {BACKUP_LINE}
+            {status.latest !== null ? <>{status.latest} </> : null}
+            {BACKUP_LINE} Times are UTC. This site stores the jobs you track and their stages, and
+            nothing else; you send each application yourself.
           </p>
         </footer>
       </body>

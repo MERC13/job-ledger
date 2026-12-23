@@ -17,7 +17,6 @@ import {
 import {
   companyKeys,
   givesWay,
-  hasApplyDay,
   planImport,
   sameJob,
   type AddedJob,
@@ -27,7 +26,14 @@ import {
   type StoredJob,
 } from "../rules/outside";
 import { NEW_DAYS } from "../rules/priority";
-import { listEntryId, outsideJobId, TO_APPLY, type Stage, type StageChange } from "../rules/stages";
+import {
+  hasApplyDay,
+  listEntryId,
+  outsideJobId,
+  TO_APPLY,
+  type Stage,
+  type StageChange,
+} from "../rules/stages";
 import { withSnapshot, withWrite, type Query } from "./db";
 import type { ConnectionSettings } from "./settings";
 import type { DashboardSource } from "./source";
@@ -67,7 +73,6 @@ import type {
 } from "./types";
 
 export const PAGE_SIZE = 50;
-export const NOT_JUDGED_SHOWN = 100;
 /** The spending window of A48, as in budget.WINDOW. */
 export const WINDOW_DAYS = 31;
 
@@ -258,23 +263,14 @@ from job_ledger.current_outside_status s
 join job_ledger.outside_jobs j on j.outside_job_id = s.outside_job_id
 where j.posting_id is null`;
 
-const TRACKED_COLUMNS = `
-    t."postingId", t.outside, t.company, t.title, t.location, t.url, t."applyUrl", t."isOpen",
-    t.stage, t."appliedOn", t.note, t."updatedAt"`;
-
 // An import stores many jobs at one moment: among those, the latest applied to first.
-const TRACKED_ORDER = `
-order by t."updatedAt" desc, t."appliedOn" desc nulls last, t.change desc, t."postingId"`;
-
 const APPLICATIONS = `
-select ${TRACKED_COLUMNS} from (${TRACKED}) t
-where t.stage <> 'cleared' ${TRACKED_ORDER}`;
-
-// A stage just taken away counts too, so that it can be put back.
-const LAST_CHANGE = `
-select ${TRACKED_COLUMNS} from (${TRACKED}) t
-where t."updatedAt" > $1 ${TRACKED_ORDER}
-limit 1`;
+select
+    t."postingId", t.outside, t.company, t.title, t.location, t.url, t."applyUrl", t."isOpen",
+    t.stage, t."appliedOn", t.note, t."updatedAt"
+from (${TRACKED}) t
+where t.stage <> 'cleared'
+order by t."updatedAt" desc, t."appliedOn" desc nulls last, t.change desc, t."postingId"`;
 
 const POSTING_EXISTS = `select 1 as found from job_ledger.postings p where p.posting_id = $1`;
 
@@ -410,15 +406,6 @@ from job_ledger.daily_list l
 where l.list = 'passed the rules, not judged'
 group by l.not_decided_cause
 order by count(*) desc, l.not_decided_cause`;
-
-const NOT_JUDGED = `
-select ${LISTED}
-from job_ledger.daily_list l
-join job_ledger.postings p on p.posting_id = l.posting_id
-left join job_ledger.current_owner_status s on s.posting_id = l.posting_id
-where l.list = 'passed the rules, not judged'
-order by "postedAt" desc, l.posting_id
-limit ${NOT_JUDGED_SHOWN}`;
 
 // The filters of the Decisions page (A83). $1 is an ILIKE pattern whose own
 // characters are escaped with \ (params.likePattern). $9, "open postings
@@ -868,12 +855,8 @@ export class PgSource implements DashboardSource {
         TO_APPLY,
       ]);
       const stageCounts = await query<{ stage: Stage; count: number }>(STAGE_COUNTS);
-      const [lastChange] = await query<TrackedPosting>(LAST_CHANGE, [
-        new Date(now.getTime() - DAY_MS),
-      ]);
       const tracked = await query<TrackedPosting>(APPLICATIONS);
       const notJudgedCounts = await query<UndecidedCount>(NOT_JUDGED_COUNTS);
-      const notJudged = await query<ListedPosting>(NOT_JUDGED);
       const [listed] = await query<{ count: number }>(LISTED_SINCE, [
         TO_APPLY,
         null,
@@ -889,11 +872,9 @@ export class PgSource implements DashboardSource {
         matchesInProgress: leftOut?.inProgress ?? 0,
         dismissedMatches: leftOut?.dismissed ?? 0,
         stageCounts,
-        lastChange: lastChange ?? null,
         applied: tracked.filter((each) => hasApplyDay(each.stage)),
         listedThisWeek: listed?.count ?? 0,
         notJudgedCounts,
-        notJudged,
       };
     });
   }
@@ -1166,7 +1147,7 @@ export class PgSource implements DashboardSource {
     });
   }
 
-  listed(listedQuery: ListedQuery, now: Date): Promise<ListedPage> {
+  listed(listedQuery: ListedQuery): Promise<ListedPage> {
     const search = listedQuery.q === null ? null : likePattern(listedQuery.q);
     const filter = [TO_APPLY, search, listedQuery.preferredOnly];
     return this.read(async (query) => {
@@ -1178,9 +1159,6 @@ export class PgSource implements DashboardSource {
       ]);
       const [read] = await query<{ at: Date | null }>(LIST_READ_AT);
       const tracked = await query<TrackedPosting>(APPLICATIONS);
-      const [lastChange] = await query<TrackedPosting>(LAST_CHANGE, [
-        new Date(now.getTime() - DAY_MS),
-      ]);
       return {
         rows,
         total: counts
@@ -1191,7 +1169,6 @@ export class PgSource implements DashboardSource {
         counts,
         readAt: read?.at ?? null,
         applied: tracked.filter((each) => hasApplyDay(each.stage)),
-        lastChange: lastChange ?? null,
       };
     });
   }

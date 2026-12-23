@@ -63,13 +63,18 @@ describe("the source", () => {
     }
   });
 
-  it("has four client components, which import no data module", () => {
+  it("has few client components, which import no data module", () => {
     const client = SOURCES.filter((file) => /^["']use client["'];?$/m.test(file.text));
     expect(client.map((file) => file.name).sort()).toEqual([
       "src/app/error.tsx",
       "src/ui/add-job.tsx",
+      "src/ui/apply-day.tsx",
+      "src/ui/filter-list.tsx",
       "src/ui/import-form.tsx",
-      "src/ui/stage-select.tsx",
+      "src/ui/saved-notice.tsx",
+      "src/ui/site-nav.tsx",
+      "src/ui/stage-control.tsx",
+      "src/ui/use-save-stage.ts",
     ]);
     for (const file of client) {
       expect(file.text, file.name).not.toMatch(/\/data\//);

@@ -53,7 +53,7 @@ export function pointsOf(posting: Ranked, now: Date): Points {
 export const VIEWS = ["all", "new", "catch-up"] as const;
 export type View = (typeof VIEWS)[number];
 export const VIEW_LABELS: Record<View, string> = {
-  all: "All open matches",
+  all: "All",
   new: "New this week",
   "catch-up": "Catch up",
 };
@@ -74,8 +74,8 @@ export type Sort = (typeof SORTS)[number];
 export const SORT_LABELS: Record<Sort, string> = {
   best: "Best first",
   newest: "Newest",
-  experience: "Best experience",
-  chance: "Best chance",
+  experience: "Experience",
+  chance: "Chance",
 };
 
 /** The postings in the chosen order; equal ones by total, then newest, then ID. */

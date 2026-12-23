@@ -12,6 +12,7 @@ import Link from "../../ui/link";
 import { NotReady, Pager, Tag } from "../../ui/parts";
 
 export const dynamic = "force-dynamic";
+export const metadata = { title: "Decisions" };
 
 function Choice({
   name,
@@ -57,9 +58,9 @@ export default async function DecisionsPage({
       <h1>Decisions</h1>
       <p className="quiet">
         Every decision stored, newest first, including no-matches and earlier decisions that a later
-        one replaced (A83). The search looks in titles, companies, reasons and posting IDs.
-        &quot;Open postings only&quot; keeps postings still open on a board in the list, as Today
-        counts them.
+        one replaced. The search looks in titles, companies, reasons and posting IDs.
+        &quot;Open postings only&quot; keeps postings still open on a board in the list, as
+        Apply next counts them.
       </p>
       <form className="filters" method="get" action="/decisions">
         <label>

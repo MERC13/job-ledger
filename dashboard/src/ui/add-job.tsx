@@ -6,9 +6,9 @@
 import { useState, useTransition } from "react";
 
 import { addJob } from "../app/actions";
-import { ADDABLE, hasApplyDay, MAX_NOTE } from "../rules/outside";
-import { stageLabel, type SaveResult, type Stage } from "../rules/stages";
-import { localDay } from "./stage-select";
+import { ADDABLE, MAX_NOTE } from "../rules/outside";
+import { hasApplyDay, stageLabel, type SaveResult, type Stage } from "../rules/stages";
+import { localDay } from "./use-save-stage";
 
 const EMPTY = { company: "", title: "", url: "", note: "" };
 
@@ -53,6 +53,7 @@ export function AddJob() {
 
   return (
     <form
+      className="form"
       aria-busy={pending}
       onSubmit={(event) => {
         event.preventDefault();
@@ -101,8 +102,8 @@ export function AddJob() {
       <label>
         Note (optional) <input type="text" {...field("note", MAX_NOTE)} />
       </label>
-      <button type="submit" disabled={pending}>
-        {pending ? "Adding" : "Add"}
+      <button type="submit" className="main" disabled={pending}>
+        {pending ? "Adding" : "Add this job"}
       </button>
       {result !== null ? (
         <p className={result.saved ? "" : "problem"} role={result.saved ? "status" : "alert"}>

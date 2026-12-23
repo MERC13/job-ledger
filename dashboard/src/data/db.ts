@@ -93,13 +93,37 @@ function poolFor(key: string, settings: ConnectionSettings): Pool {
 
 /**
  * Runs the reads of one page in one read-only transaction, so they all see
- * the same snapshot, after checking that the login is the dashboard's role.
- * Any failure comes out as a DatabaseError or WrongRoleError.
+ * the same snapshot.
  */
-export async function withSnapshot<T>(
+export function withSnapshot<T>(
   key: string,
   settings: ConnectionSettings,
   read: (query: Query) => Promise<T>,
+): Promise<T> {
+  return inTransaction(key, settings, "isolation level repeatable read read only", read);
+}
+
+/**
+ * Runs one change. The role's transactions are read-only unless they ask to
+ * write, as this one does; its grants then allow one table's new rows (A123).
+ */
+export function withWrite<T>(
+  key: string,
+  settings: ConnectionSettings,
+  write: (query: Query) => Promise<T>,
+): Promise<T> {
+  return inTransaction(key, settings, "isolation level read committed read write", write);
+}
+
+/**
+ * One transaction, after checking that the login is the dashboard's role.
+ * Any failure comes out as a DatabaseError or WrongRoleError.
+ */
+async function inTransaction<T>(
+  key: string,
+  settings: ConnectionSettings,
+  mode: "isolation level repeatable read read only" | "isolation level read committed read write",
+  work: (query: Query) => Promise<T>,
 ): Promise<T> {
   let client: PoolClient | null = null;
   let failed = false;
@@ -120,12 +144,12 @@ export async function withSnapshot<T>(
       const result = await held.query(text, values as unknown[]);
       return result.rows as Row[];
     };
-    await query("begin isolation level repeatable read read only");
+    await query(`begin ${mode}`);
     const [who] = await query<{ user: string }>("select current_user as user");
     if (who?.user !== DASHBOARD_ROLE) {
       throw new WrongRoleError();
     }
-    const value = await read(query);
+    const value = await work(query);
     await query("commit");
     return value;
   } catch (error) {

@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import io
 import logging
+import re
 from datetime import date
 from typing import Any
 
@@ -87,6 +88,29 @@ def test_a_mark_is_the_same_only_with_the_same_detail() -> None:
         "dismissed: Too far."
     )
     assert owner.describe(owner.Status("cleared", None, None, moment)) == "unmarked"
+    # The dashboard's menu dismisses without a reason, and has stages of its own.
+    assert owner.describe(owner.Status("dismissed", None, None, moment)) == "dismissed"
+    assert owner.describe(owner.Status("oa_todo", None, None, moment)) == "OA to do"
+
+
+def test_what_each_stage_does_to_a_prep_packet_a_draft_and_a_rating() -> None:
+    every = {*owner.STAGE_LABELS, *owner.MARKED_COUNTS, "cleared"}
+    for rule in (owner.ENDS_PREP, owner.DRAFTABLE, owner.UNDECIDED_STAGES):
+        assert set(rule) < every
+    # Only "shortlisted", which the dashboard never writes, asks for a packet.
+    assert "shortlisted" not in owner.STAGE_LABELS
+    going_on = every - set(owner.ENDS_PREP) - {"shortlisted"}
+    assert going_on == {
+        "applied",
+        "oa_todo",
+        "oa_done",
+        "interview_upcoming",
+        "interview_1_done",
+        "interview_2_done",
+        "interview_3_done",
+        "offer_waiting",
+        "offer_given",
+    }
 
 
 @pytest.mark.parametrize(
@@ -387,3 +411,15 @@ def test_role_password_is_only_for_the_two_roles(capsys: pytest.CaptureFixture[s
         roles.alter_role_line("postgres", roles.scram_secret(PASSWORD))
     with pytest.raises(ValueError):
         roles.alter_role_line("job_ledger_owner", "x'; drop role postgres; --")
+
+
+def test_the_dashboard_offers_the_stages_the_code_names() -> None:
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "dashboard" / "src" / "rules" / "stages.ts"
+    text = path.read_text(encoding="utf-8")
+    body = text.split("export const STAGES = {", 1)[1].split("}", 1)[0]
+    codes = set(re.findall(r"^  ([a-z0-9_]+):", body, flags=re.MULTILINE))
+    assert codes == {*owner.STAGE_LABELS, "shortlisted", "applied", "dismissed", "cleared"}
+    listed = text.split("TO_APPLY: readonly Stage[] = [", 1)[1].split("]", 1)[0]
+    assert set(re.findall(r'"([a-z_]+)"', listed)) == set(owner.UNDECIDED_STAGES)

@@ -25,6 +25,7 @@ from job_ledger.budget import (
     APPLY_RUN_CAP_VARIABLE,
     BUDGET_VARIABLE,
     PREP_RUN_CAP_VARIABLE,
+    RATE_RUN_CAP_VARIABLE,
     RUN_CAP_VARIABLE,
     SHARE_VARIABLE,
 )
@@ -43,6 +44,7 @@ from job_ledger.drafts import draft_settings
 from job_ledger.http import ALLOWED_HOSTS
 from job_ledger.prep import prep_settings
 from job_ledger.pricing import PRICES
+from job_ledger.rating import rate_settings
 from job_ledger.second_source import URL_VARIABLE, url_from_env
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -357,6 +359,7 @@ _DECISION_VARIABLES = (
     *VARIABLE_NAMES,
     PREP_RUN_CAP_VARIABLE,
     APPLY_RUN_CAP_VARIABLE,
+    RATE_RUN_CAP_VARIABLE,
     URL_VARIABLE,
 )
 _DISCOVER = re.compile(r"\bjob_ledger\s+discover\b")
@@ -432,6 +435,7 @@ def test_the_daily_run_decides_without_verbose_output_or_names() -> None:
     assert args.decide, "the daily run does not pass --decide"
     assert args.prep, "the daily run does not pass --prep"
     assert args.miss_rate, "the daily run does not pass --miss-rate"
+    assert args.rate, "the daily run does not pass --rate"
     assert not args.dry_run
     assert not args.show_names, "--show-names puts company names in the log"
     assert not args.verbose, "--verbose prints error details that can name the database"
@@ -542,6 +546,7 @@ def test_the_names_handed_over_are_the_ones_the_code_reads() -> None:
         SHARE_VARIABLE: "5",
         PREP_RUN_CAP_VARIABLE: "0.75",
         APPLY_RUN_CAP_VARIABLE: "0.60",
+        RATE_RUN_CAP_VARIABLE: "0.40",
         URL_VARIABLE: scenario.LIST_URL,
     }
     assert url_from_env(environ) == scenario.LIST_URL
@@ -562,6 +567,9 @@ def test_the_names_handed_over_are_the_ones_the_code_reads() -> None:
     drafts = draft_settings(settings, environ)
     assert (drafts.limits.run_cap, drafts.limits.budget) == (Decimal("0.60"), Decimal("10"))
     assert (drafts.model, drafts.api_key) == (model, "test-key")
+    rate = rate_settings(settings, environ)
+    assert (rate.limits.run_cap, rate.limits.budget) == (Decimal("0.40"), Decimal("10"))
+    assert (rate.model, rate.api_key) == (model, "test-key")
 
 
 # --- The weekly backup (SPEC.md, A33 and A55 to A59) ----------------------------

@@ -7,7 +7,8 @@ name: Daily run
 # makes a prep packet for each posting the owner shortlisted, reading the addresses
 # the owner added for it (SPEC.md 2.4), drafts each application the owner
 # asked for, submitting nothing (SPEC.md 2.5), then decides the open postings:
-# the free rules first, then Claude within the spending limits (SPEC.md 6.5).
+# the free rules first, then Claude within the spending limits (SPEC.md 6.5),
+# and has Claude rate each open match the owner has not applied to (SPEC.md 2.7).
 # Then, even when that step failed, removes the description of every posting
 # no longer listed for 90 days (SPEC.md A32) and reports the database's size,
 # warning above 400 MB and failing above 450 MB of the Free plan's 500 MB.
@@ -18,7 +19,8 @@ name: Daily run
 # (each uploaded as one line of base64: build-profile prints the commands),
 # and ANTHROPIC_API_KEY. Repository variables: CLAUDE_MODEL,
 # CLAUDE_MONTHLY_BUDGET_USD, MATCH_RUN_CAP_USD, MATCH_MONTHLY_CAP_USD,
-# PREP_RUN_CAP_USD and APPLY_RUN_CAP_USD; an unset one takes its default.
+# PREP_RUN_CAP_USD, APPLY_RUN_CAP_USD and RATE_RUN_CAP_USD; an unset one takes
+# its default.
 # SECOND_SOURCE_URL is the public list's address; while it is unset, nothing is
 # compared and no revealed board is read. While PROFILE_TEXT or PREFERENCES_TOML is empty, the comparison,
 # prep, applications and decisions are skipped with a warning and the boards
@@ -54,7 +56,7 @@ jobs:
       && (github.event_name == 'workflow_dispatch' || vars.DAILY_RUN_ENABLED == 'true')
     runs-on: ubuntu-24.04
     # The owner's boards take about 4 minutes, the revealed ones at most about
-    # 13, and the steps that call Claude at most about 35.
+    # 13, and the steps that call Claude at most about 45.
     timeout-minutes: 90
     # One job at a time writes to the database: this run or a migration. Set
     # on the job, so a scheduled run that is switched off never waits here.
@@ -104,8 +106,8 @@ jobs:
         run: python -m job_ledger migrate
       - name: Read the boards
         # Then compares them with the public list, makes the prep packets, drafts
-        # the applications and decides the open postings, while the run still
-        # holds its lock.
+        # the applications, decides the open postings and rates the matches, while
+        # the run still holds its lock.
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           PROFILE_TEXT: ${{ secrets.PROFILE_TEXT }}
@@ -117,6 +119,7 @@ jobs:
           MATCH_MONTHLY_CAP_USD: ${{ vars.MATCH_MONTHLY_CAP_USD }}
           PREP_RUN_CAP_USD: ${{ vars.PREP_RUN_CAP_USD }}
           APPLY_RUN_CAP_USD: ${{ vars.APPLY_RUN_CAP_USD }}
+          RATE_RUN_CAP_USD: ${{ vars.RATE_RUN_CAP_USD }}
           SECOND_SOURCE_URL: ${{ vars.SECOND_SOURCE_URL }}
         run: >-
           python -m job_ledger discover
@@ -124,6 +127,7 @@ jobs:
           --decide
           --prep
           --draft
+          --rate
           --miss-rate
           --triggered-by "$GITHUB_EVENT_NAME"
           --report-json discovery-report.json

@@ -1,12 +1,13 @@
 // Small server components shared by the pages. Text from the database is
 // rendered as text, never as HTML, and links go only to http(s) addresses.
 
-import Link from "next/link";
 import type { ReactNode } from "react";
 
-import type { ListedPosting, OwnerStatus, Run } from "../data/types";
-import { postingPath, safeHref, utcTime } from "../rules/format";
+import type { ListedPosting, Run } from "../data/types";
+import { postingPath, safeHref, utcDate, utcTime } from "../rules/format";
 import { causeLabel, label } from "../rules/labels";
+import { stageLabel } from "../rules/stages";
+import Link from "./link";
 
 /** The message a page shows instead of data when the address is not usable. */
 export function NotReady({ state, reason }: { state: "unset" | "invalid"; reason?: string }) {
@@ -45,13 +46,6 @@ export function Tag({ children, kind = "plain" }: { children: ReactNode; kind?: 
   return <span className={`tag tag-${kind}`}>{children}</span>;
 }
 
-export function OwnerBadge({ status }: { status: OwnerStatus | null }) {
-  if (status === null || status === "cleared") {
-    return null;
-  }
-  return <Tag kind={status}>{label(status)}</Tag>;
-}
-
 export function ExternalLink({ href, children }: { href: string | null; children: ReactNode }) {
   const safe = safeHref(href);
   if (safe === null) {
@@ -71,18 +65,13 @@ export function ListedTags({ posting }: { posting: ListedPosting }) {
       {posting.preferredLocation ? <Tag kind="good">preferred location</Tag> : null}
       {posting.termNotStated ? <Tag kind="warn">term not stated</Tag> : null}
       {posting.notPubliclyListed ? <Tag kind="warn">not publicly listed</Tag> : null}
-      <OwnerBadge status={posting.ownerStatus} />
+      {posting.stage !== "cleared" ? <Tag>{stageLabel(posting.stage)}</Tag> : null}
     </>
   );
 }
 
-export function PostingTable({
-  postings,
-  showCause = false,
-}: {
-  postings: ListedPosting[];
-  showCause?: boolean;
-}) {
+/** Postings that passed the rules and are not judged yet. */
+export function PostingTable({ postings }: { postings: ListedPosting[] }) {
   return (
     <div className="scroll">
       <table>
@@ -92,8 +81,8 @@ export function PostingTable({
             <th>Title</th>
             <th>Location</th>
             <th>Tags</th>
-            <th>{showCause ? "Why not judged" : "Reason"}</th>
-            <th>First seen</th>
+            <th>Why not judged</th>
+            <th>Posted</th>
             <th>Links</th>
           </tr>
         </thead>
@@ -108,8 +97,8 @@ export function PostingTable({
               <td>
                 <ListedTags posting={posting} />
               </td>
-              <td>{showCause ? causeLabel(posting.notDecidedCause) : (posting.reason ?? "")}</td>
-              <td className="nowrap">{utcTime(posting.firstSeenAt)}</td>
+              <td>{causeLabel(posting.notDecidedCause)}</td>
+              <td className="nowrap">{utcDate(posting.postedAt)}</td>
               <td className="nowrap">
                 <ExternalLink href={posting.url}>posting</ExternalLink>{" "}
                 <ExternalLink href={posting.applyUrl}>apply</ExternalLink>

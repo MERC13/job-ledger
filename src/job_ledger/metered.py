@@ -1,6 +1,6 @@
 """Making a run's Claude calls for one purpose, within the spending limits (SPEC.md 6.5).
 
-Prep (milestone 7) and applying (milestone 8) share this: every call is
+Prep (milestone 7), applying (milestone 8) and rating share this: every call is
 checked against the limits, its row is stored before the request and
 completed after, and its cost is counted. A request the API does not answer
 is made again after a pause; the third failure in a row ends the purpose's

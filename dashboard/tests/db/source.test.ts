@@ -6,11 +6,12 @@ import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { closePool, DatabaseError, withSnapshot, WrongRoleError } from "../../src/data/db";
+import { closePool, DatabaseError, withSnapshot, withWrite, WrongRoleError } from "../../src/data/db";
 import { NOT_JUDGED_SHOWN, PAGE_SIZE, PgSource } from "../../src/data/pg-source";
 import { settingsFrom, type ConnectionSettings } from "../../src/data/settings";
 import type { DecisionQuery } from "../../src/data/types";
 import { parseDecisionQuery } from "../../src/rules/params";
+import { OFFERED, TO_APPLY } from "../../src/rules/stages";
 import { utcDay } from "../../src/rules/schedule";
 import { verdict } from "../../src/rules/verdict";
 import {
@@ -69,7 +70,9 @@ async function resettableProxy(host: string, port: number) {
 describe("the migration files", () => {
   it("are read with migrate.py's bootstrap", () => {
     expect(bootstrapSql()).toContain("create schema if not exists job_ledger;");
-    expect(migrations().map((item) => item.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    expect(migrations().map((item) => item.version)).toEqual([
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
+    ]);
   });
 });
 
@@ -286,21 +289,47 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
     expect(result.notCovered.map((company) => company.name)).toEqual(["Example Delta"]);
   });
 
-  it("lists matches in the order of A12, without the dismissed ones", async () => {
+  it("lists every open match still to apply to, whatever its age", async () => {
     const today = await source.today(NOW);
-    expect(today.matches.map((item) => [item.postingId, item.preferredLocation, item.termNotStated, item.notPubliclyListed, item.ownerStatus])).toEqual([
-      [P.robotics, true, false, false, "cleared"],
-      [P.controls, false, false, false, null],
+    expect(today.matches.map((item) => [item.postingId, item.preferredLocation, item.termNotStated, item.notPubliclyListed, item.stage])).toEqual([
+      [P.controls, false, false, false, "cleared"],
       [P.vision, false, false, false, "shortlisted"],
-      [P.firmware, false, true, true, null],
+      [P.robotics, true, false, false, "cleared"],
+      [P.firmware, false, true, true, "cleared"],
     ]);
-    expect(today.dismissedMatches).toBe(1);
-    const first = today.matches[0];
+    // The vendor's date, four months before the first read, is the posted one.
+    expect(today.matches[3]?.postedAt.toISOString()).toBe("2026-09-14T00:00:00.000Z");
+    expect([today.dismissedMatches, today.matchesInProgress]).toEqual([1, 0]);
+    expect(today.stageCounts).toEqual([
+      { stage: "dismissed", count: 1 },
+      { stage: "shortlisted", count: 1 },
+    ]);
+    expect(today.lastChange).toMatchObject({ postingId: P.vision, stage: "shortlisted", isOpen: true });
+    const first = today.matches[2];
     expect(first?.company).toBe("Example Alpha");
     expect(first?.url).toBe("https://boards.example.com/1001");
     expect(first?.applyUrl).toBe("https://boards.example.com/1001/apply");
     expect(first?.firstSeenAt.toISOString()).toBe("2027-01-10T13:30:00.000Z");
     expect(today.matches[3]?.applyUrl).toBeNull();
+  });
+
+  it("reads the latest usable rating of each match", async () => {
+    const today = await source.today(NOW);
+    const ratings = new Map(today.matches.map((item) => [item.postingId, item.rating]));
+    expect(ratings.get(P.robotics)).toEqual({
+      experience: 5,
+      experienceReason: "Experience reason 5",
+      chance: 2,
+      chanceReason: "Chance reason 2",
+      ratedAt: new Date("2027-01-15T13:40:00Z"),
+      isCurrent: true,
+    });
+    expect(ratings.get(P.vision)).toMatchObject({ experience: 3, chance: 4, isCurrent: false });
+    // An answer that could not be used is no rating.
+    expect(ratings.get(P.controls)).toBeNull();
+    expect(ratings.get(P.firmware)).toBeNull();
+    expect((await source.posting(P.robotics))?.rating).toEqual(ratings.get(P.robotics));
+    expect((await source.posting(P.controls))?.rating).toBeNull();
   });
 
   it("keeps postings that passed the rules but were not judged apart", async () => {
@@ -791,5 +820,97 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
     expect(result.gaps.map((gap) => gap.kind)).toEqual(["postings_not_decided"]);
     expect(result.notCovered.map((item) => item.name)).toEqual(["Example Eta"]);
     expect(verdict({ now, ...today, undecided: [] }).kind).toBe("complete");
+  });
+
+  // Last, because rows of owner_status are never removed.
+  describe("the stage of an application", () => {
+    const rows = async (postingId: string) =>
+      (
+        await admin.query<{ status: string; applied_on: string | null; reason: string | null }>(
+          `select status, applied_on::text, reason from job_ledger.owner_status
+           where posting_id = $1 order by owner_status_id`,
+          [postingId],
+        )
+      ).rows.map((row) => [row.status, row.applied_on, row.reason]);
+
+    it("is stored as a new row, and a repeat stores nothing", async () => {
+      const applied = { postingId: P.controls, stage: "applied", appliedOn: "2027-01-15" } as const;
+      expect(await source.setStage(applied)).toBe("saved");
+      expect(await source.setStage(applied)).toBe("unchanged");
+      expect(await source.setStage({ ...applied, appliedOn: "2027-01-14" })).toBe("saved");
+      expect(await source.setStage({ postingId: P.controls, stage: "oa_todo", appliedOn: null })).toBe("saved");
+      expect(await source.setStage({ postingId: P.controls, stage: "oa_todo", appliedOn: null })).toBe("unchanged");
+      expect(await rows(P.controls)).toEqual([
+        ["applied", "2027-01-15", null],
+        ["applied", "2027-01-14", null],
+        ["oa_todo", null, null],
+      ]);
+      const today = await source.today(NOW);
+      expect(today.matches.map((item) => item.postingId)).not.toContain(P.controls);
+      expect(today.matchesInProgress).toBe(1);
+      // A later stage keeps the day the application was sent.
+      const tracked = (await source.applications()).find((item) => item.postingId === P.controls);
+      expect(tracked).toMatchObject({ stage: "oa_todo", appliedOn: "2027-01-14", isOpen: true });
+      expect((await source.posting(P.controls))?.appliedOn).toBe("2027-01-14");
+    });
+
+    it("starts over when it is taken away", async () => {
+      expect(await source.setStage({ postingId: P.controls, stage: "cleared", appliedOn: null })).toBe("saved");
+      expect((await source.applications()).map((item) => item.postingId)).not.toContain(P.controls);
+      expect((await source.today(NOW)).matches.map((item) => item.postingId)).toContain(P.controls);
+      expect(await source.setStage({ postingId: P.controls, stage: "interested", appliedOn: null })).toBe("saved");
+      const tracked = (await source.applications()).find((item) => item.postingId === P.controls);
+      expect(tracked).toMatchObject({ stage: "interested", appliedOn: null });
+      // Nothing to take away stores nothing.
+      expect(await source.setStage({ postingId: P.firmware, stage: "cleared", appliedOn: null })).toBe("unchanged");
+      expect(await rows(P.firmware)).toEqual([]);
+    });
+
+    it("can be set for a closed posting, and not for one that is not stored", async () => {
+      expect(await source.setStage({ postingId: P.closed, stage: "rejected", appliedOn: null })).toBe("saved");
+      const tracked = (await source.applications()).find((item) => item.postingId === P.closed);
+      expect(tracked).toMatchObject({ stage: "rejected", isOpen: false });
+      expect(await source.setStage({ postingId: "' or 1=1 --", stage: "applied", appliedOn: "2027-01-15" })).toBe(
+        "unknown_posting",
+      );
+    });
+
+    it("stores every stage the menu offers, and Today keeps only what is still to apply to", async () => {
+      expect(await source.setStage({ postingId: P.controls, stage: "cleared", appliedOn: null })).toBe("saved");
+      for (const stage of OFFERED.filter((each) => each !== "cleared")) {
+        const appliedOn = stage === "applied" ? "2027-01-15" : null;
+        expect(await source.setStage({ postingId: P.controls, stage, appliedOn }), stage).toBe("saved");
+        const listed = (await source.today(NOW)).matches.some((item) => item.postingId === P.controls);
+        expect(listed, stage).toBe(TO_APPLY.includes(stage));
+      }
+      expect(TO_APPLY).not.toContain("applied");
+      expect(await source.setStage({ postingId: P.controls, stage: "cleared", appliedOn: null })).toBe("saved");
+    });
+
+    it("is all that the login can write", async () => {
+      const settings = settingsFrom(dashboardUrl);
+      if (settings.state !== "ready") {
+        throw new Error("unreachable");
+      }
+      const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        for (const statement of [
+          "update job_ledger.owner_status set status = 'interested'",
+          "delete from job_ledger.owner_status",
+          "insert into job_ledger.owner_status (posting_id, status, recorded_at) values ('x', 'interested', now())",
+          "insert into job_ledger.companies (name) values ('Example Omega')",
+          "update job_ledger.postings set title = 'x'",
+          "delete from job_ledger.ratings",
+          "create table job_ledger.extra (id int)",
+        ]) {
+          const failure = await withWrite(`${dashboardUrl}#write`, settings.connection, (query) =>
+            query(statement),
+          ).catch((error: unknown) => error);
+          expect((failure as DatabaseError).code, statement).toBe("42501");
+        }
+      } finally {
+        spy.mockRestore();
+      }
+    });
   });
 });

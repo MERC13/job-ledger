@@ -28,6 +28,7 @@ const PAGES = SOURCES.filter((file) => /^src\/app\/(.+\/)?(page|layout)\.tsx$/.t
 describe("the source", () => {
   it("has the pages", () => {
     expect(PAGES.map((file) => file.name).sort()).toEqual([
+      "src/app/applications/page.tsx",
       "src/app/companies/page.tsx",
       "src/app/decisions/page.tsx",
       "src/app/layout.tsx",
@@ -60,10 +61,33 @@ describe("the source", () => {
     }
   });
 
-  it("has one client component, the error page, which imports no data module", () => {
+  it("has two client components, which import no data module", () => {
     const client = SOURCES.filter((file) => /^["']use client["'];?$/m.test(file.text));
-    expect(client.map((file) => file.name)).toEqual(["src/app/error.tsx"]);
-    expect(client[0]?.text).not.toMatch(/from "\.\.\/data\//);
+    expect(client.map((file) => file.name).sort()).toEqual([
+      "src/app/error.tsx",
+      "src/ui/stage-select.tsx",
+    ]);
+    for (const file of client) {
+      expect(file.text, file.name).not.toMatch(/\/data\//);
+    }
+  });
+
+  it("writes in one place: one Server Function, which checks its input before the database", () => {
+    const server = SOURCES.filter((file) => /["']use server["']/.test(file.text));
+    expect(server.map((file) => file.name)).toEqual(["src/app/actions.ts"]);
+    const text = server[0]?.text ?? "";
+    expect(text.match(/^export /gm)).toHaveLength(1);
+    expect(text.indexOf("stageChangeFrom(input")).toBeGreaterThan(0);
+    expect(text.indexOf("stageChangeFrom(input")).toBeLessThan(text.indexOf("openSource()"));
+    // Only pg-source.ts writes, with one statement on one table.
+    const writes = SOURCES.flatMap((file) =>
+      [...file.text.matchAll(/\b(insert into|update|delete from|truncate) (job_ledger\.\w+)/g)].map(
+        (found) => `${file.name}: ${found[1]} ${found[2]}`,
+      ),
+    );
+    expect(writes).toEqual(["src/data/pg-source.ts: insert into job_ledger.owner_status"]);
+    const callers = SOURCES.filter((file) => /withWrite\(/.test(file.text) && file.name !== "src/data/db.ts");
+    expect(callers.map((file) => file.name)).toEqual(["src/data/pg-source.ts"]);
   });
 
   it("renders every page and the layout for each request", () => {
@@ -73,6 +97,12 @@ describe("the source", () => {
     }
     const open = SOURCES.find((file) => file.name === "src/data/open.ts");
     expect(open?.text).toMatch(/await connection\(\);/);
+  });
+
+  it("links to its own pages through ui/link.tsx, which loads none ahead of time", () => {
+    const importers = SOURCES.filter((file) => /from "next\/link"/.test(file.text));
+    expect(importers.map((file) => file.name)).toEqual(["src/ui/link.tsx"]);
+    expect(importers[0]?.text).toMatch(/<NextLink \{\.\.\.props\} prefetch=\{false\} \/>/);
   });
 
   it("never renders text from the database as HTML", () => {

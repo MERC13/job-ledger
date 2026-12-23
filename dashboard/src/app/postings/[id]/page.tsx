@@ -1,11 +1,13 @@
-import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { openSource } from "../../../data/open";
-import { LOAD_ENV, ownerCommands } from "../../../rules/commands";
 import { count, postingIdFrom, short, usd, utcDate, utcTime } from "../../../rules/format";
 import { label } from "../../../rules/labels";
-import { ExternalLink, NotReady, OwnerBadge, Tag } from "../../../ui/parts";
+import { stageLabel } from "../../../rules/stages";
+import Link from "../../../ui/link";
+import { Score } from "../../../ui/matches";
+import { ExternalLink, NotReady, Tag } from "../../../ui/parts";
+import { StageSelect } from "../../../ui/stage-select";
 
 export const dynamic = "force-dynamic";
 
@@ -26,9 +28,8 @@ export default async function PostingPage({ params }: { params: Promise<{ id: st
   if (data === null) {
     notFound();
   }
-  const { posting, decisions, events, ownerStatuses } = data;
+  const { posting, decisions, events, ownerStatuses, appliedOn, rating } = data;
   const current = decisions[0] ?? null;
-  const currentStatus = ownerStatuses[0]?.status ?? null;
 
   const fields: [string, string][] = [
     ["Posting ID", posting.postingId],
@@ -67,7 +68,6 @@ export default async function PostingPage({ params }: { params: Promise<{ id: st
           <Tag kind="warn">term not stated</Tag>
         ) : null}
         {current?.tags.includes("preferred_location") ? <Tag kind="good">preferred location</Tag> : null}
-        <OwnerBadge status={currentStatus} />
       </p>
       <p>
         <ExternalLink href={posting.url}>Open the posting</ExternalLink>{" "}
@@ -75,15 +75,31 @@ export default async function PostingPage({ params }: { params: Promise<{ id: st
       </p>
 
       <section>
-        <h2>Mark it</h2>
-        <p className="quiet">
-          This site only shows. In your own Git Bash window, in the repository folder, load
-          OWNER_DATABASE_URL from .env once, then run one of these:
-        </p>
-        <pre className="commands">
-          {[LOAD_ENV, ...ownerCommands(posting.postingId).map((item) => `# ${item.action}\n${item.command}`)].join("\n")}
-        </pre>
+        <h2>Stage</h2>
+        <StageSelect
+          postingId={posting.postingId}
+          stage={ownerStatuses[0]?.status ?? "cleared"}
+          appliedOn={appliedOn}
+          title={posting.title}
+        />
       </section>
+
+      {rating !== null ? (
+        <section>
+          <h2>Claude&apos;s estimate</h2>
+          <p>
+            Experience: <Score score={rating.experience} reason={rating.experienceReason} />
+          </p>
+          <p>
+            Your chance: <Score score={rating.chance} reason={rating.chanceReason} />
+          </p>
+          <p className="quiet">
+            Rated {utcTime(rating.ratedAt)}
+            {rating.isCurrent ? "" : ", before the posting last changed"}. An estimate from the
+            posting and your profile, never a probability.
+          </p>
+        </section>
+      ) : null}
 
       <section>
         <h2>Fields</h2>
@@ -193,12 +209,12 @@ export default async function PostingPage({ params }: { params: Promise<{ id: st
       </section>
 
       <section>
-        <h2>Your statuses ({count(ownerStatuses.length)})</h2>
+        <h2>Stage history ({count(ownerStatuses.length)})</h2>
         {ownerStatuses.length > 0 ? (
           <ul>
             {ownerStatuses.map((status) => (
               <li key={status.ownerStatusId}>
-                {utcTime(status.recordedAt)}: {label(status.status)}
+                {utcTime(status.recordedAt)}: {stageLabel(status.status)}
                 {status.appliedOn !== null ? ` on ${status.appliedOn}` : ""}
                 {status.reason !== null ? `: ${status.reason}` : ""}
               </li>

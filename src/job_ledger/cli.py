@@ -71,6 +71,7 @@ if TYPE_CHECKING:
     from job_ledger.drafts import DraftSettings, DraftSummary
     from job_ledger.forms import FormSource
     from job_ledger.prep import PrepSettings, PrepSummary
+    from job_ledger.rating import RateSettings, RatingSummary
     from job_ledger.second_source import ListClient, MissRateSummary
 
 EXIT_OK, EXIT_RUN_FAILED, EXIT_USAGE, EXIT_DATABASE, EXIT_INTERNAL = 0, 1, 2, 3, 4
@@ -164,6 +165,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="also draft each application the owner asked for since the last run, within "
         "APPLY_RUN_CAP_USD (needs --decide); nothing is ever submitted",
+    )
+    discover.add_argument(
+        "--rate",
+        action="store_true",
+        help="after the decisions, have Claude estimate the experience and the chance of an "
+        "interview for each open match, within RATE_RUN_CAP_USD (needs --decide)",
     )
     discover.add_argument(
         "--miss-rate",
@@ -922,8 +929,11 @@ def _list_marked(conn: psycopg.Connection) -> int:
         print(f"{owner.describe(row.status)} (since {owner.when(row.status.recorded_at)})")
         print(f"  {owner.name_of(row.posting)}")
     counts = Counter(row.status.status for row in rows)
-    parts = ", ".join(f"{counts[name]} {name}" for name in ("shortlisted", "applied", "dismissed"))
-    print(f"{len(rows)} posting(s) marked: {parts}")
+    parts = [f"{counts[name]} {name}" for name in owner.MARKED_COUNTS]
+    parts += [
+        f"{counts[name]} {label}" for name, label in owner.STAGE_LABELS.items() if counts[name]
+    ]
+    print(f"{len(rows)} posting(s) marked: {', '.join(parts)}")
     return EXIT_OK
 
 
@@ -981,10 +991,10 @@ def _ask_for_draft(
     # Importing the SDK set its loggers from ANTHROPIC_LOG.
     _quiet_loggers()
     status = owner.current_status(conn, posting.posting_id)
-    if status is None or status.status not in ("shortlisted", "applied"):
+    if status is None or status.status not in owner.DRAFTABLE:
         raise ConfigError(
-            "shortlist this posting first: only a shortlisted posting gets an application; "
-            "nothing was written"
+            "shortlist this posting first: only a posting marked shortlisted, interested or "
+            "applied gets an application; nothing was written"
         )
     waiting = application_view.queued_request(conn, posting.posting_id)
     if waiting is not None:
@@ -1178,7 +1188,9 @@ def _match_settings() -> tuple[MatchSettings | None, DecisionSummary | None]:
     return None, decide.DecisionSummary.skipped(reason)
 
 
-def _claude_exit(*results: PrepSummary | DraftSummary | DecisionSummary | None) -> int:
+def _claude_exit(
+    *results: PrepSummary | DraftSummary | DecisionSummary | RatingSummary | None,
+) -> int:
     """The exit code the Claude calls call for, once discovery has succeeded."""
     summaries = [each for each in results if each is not None and each.spending]
     for summary in summaries:
@@ -1221,6 +1233,8 @@ def _discover(args: argparse.Namespace) -> int:
         raise ConfigError("--prep uses the settings of --decide, so give both")
     if args.draft and not args.decide:
         raise ConfigError("--draft uses the settings of --decide, so give both")
+    if args.rate and not args.decide:
+        raise ConfigError("--rate uses the settings of --decide, so give both")
     if args.miss_rate and not args.decide:
         raise ConfigError("--miss-rate uses the settings of --decide, so give both")
     companies = read_list_text(args.companies)
@@ -1234,6 +1248,8 @@ def _discover(args: argparse.Namespace) -> int:
     prep: PrepSummary | None = None
     draft_with: DraftSettings | None = None
     drafts: DraftSummary | None = None
+    rate_with: RateSettings | None = None
+    ratings: RatingSummary | None = None
     if args.decide:
         settings, decisions = _match_settings()
     if args.prep:
@@ -1252,6 +1268,14 @@ def _discover(args: argparse.Namespace) -> int:
         else:
             assert decisions is not None and decisions.skipped_because is not None
             drafts = DraftSummary.skipped(decisions.skipped_because)
+    if args.rate:
+        from job_ledger.rating import RatingSummary, rate_settings
+
+        if settings is not None:
+            rate_with = rate_settings(settings, os.environ)
+        else:
+            assert decisions is not None and decisions.skipped_because is not None
+            ratings = RatingSummary.skipped(decisions.skipped_because)
     list_url: str | None = None
     miss_rate: MissRateSummary | None = None
     if args.miss_rate:
@@ -1313,6 +1337,19 @@ def _discover(args: argparse.Namespace) -> int:
                 now=lambda: datetime.now(UTC),
             )
 
+    def rate_matches(store: PgStore, run_id: int) -> None:
+        nonlocal ratings
+        if rate_with is not None:
+            from job_ledger.rating import run_ratings
+
+            ratings = run_ratings(
+                store=store,
+                run_id=run_id,
+                settings=rate_with,
+                transport_factory=make_transport,
+                now=lambda: datetime.now(UTC),
+            )
+
     def check_against_list(store: PgStore, run_id: int) -> None:
         nonlocal miss_rate
         if settings is not None and list_url is not None:
@@ -1329,9 +1366,16 @@ def _discover(args: argparse.Namespace) -> int:
             )
 
     def after_boards(store: PgStore, run_id: int) -> None:
-        # The few postings the owner chose go before the backlog (A94, A107).
+        # The few postings the owner chose go before the backlog (A94, A107),
+        # and the ratings go last, so that they cover the day's matches (A126).
         # A fault in one step still fails the run, after the steps that follow.
-        steps = [check_against_list, make_packets, draft_applications, decide_postings]
+        steps = [
+            check_against_list,
+            make_packets,
+            draft_applications,
+            decide_postings,
+            rate_matches,
+        ]
 
         def run_from(position: int) -> None:
             if position == len(steps):
@@ -1384,6 +1428,7 @@ def _discover(args: argparse.Namespace) -> int:
             "decisions": decisions,
             "prep": prep,
             "drafts": drafts,
+            "ratings": ratings,
             "miss_rate": miss_rate,
         }
         sys.stdout.write(report.to_text(result, **shown))
@@ -1406,7 +1451,7 @@ def _discover(args: argparse.Namespace) -> int:
             return EXIT_USAGE
         if not result.succeeded(args.max_unread_share):
             return EXIT_RUN_FAILED
-        return _claude_exit(prep, drafts, decisions)
+        return _claude_exit(prep, drafts, decisions, ratings)
 
     if args.dry_run:
         return run(None)

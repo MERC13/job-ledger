@@ -25,9 +25,10 @@ if TYPE_CHECKING:
     from job_ledger.drafts import DraftSummary
     from job_ledger.metered import CallSpending
     from job_ledger.prep import PrepSummary
+    from job_ledger.rating import RatingSummary
     from job_ledger.second_source import MissRateSummary
 
-REPORT_VERSION = 8
+REPORT_VERSION = 9
 NOT_COMPUTED = "not computed"
 # How much of a fingerprint the report shows.
 FINGERPRINT_CHARS = 12
@@ -63,12 +64,13 @@ def to_dict(
     decisions: DecisionSummary | None = None,
     prep: PrepSummary | None = None,
     drafts: DraftSummary | None = None,
+    ratings: RatingSummary | None = None,
     miss_rate: MissRateSummary | None = None,
 ) -> dict[str, Any]:
     """Return the report as plain data, ready to be written as JSON.
 
-    Without ``decisions``, ``prep``, ``drafts`` or ``miss_rate``, those are
-    reported as not computed.
+    Without ``decisions``, ``prep``, ``drafts``, ``ratings`` or ``miss_rate``,
+    those are reported as not computed.
     """
     rows = []
     for record in report.records:
@@ -139,6 +141,7 @@ def to_dict(
         "miss_rate": _miss_rate(report, miss_rate),
         "prep": _prep(report, prep),
         "applying": _applying(report, drafts),
+        "rating": _rating(report, ratings),
         "decisions": _decisions(report, decisions),
         "spending": _spending(decisions),
     }
@@ -331,8 +334,31 @@ def _applying(report: RunReport, drafts: DraftSummary | None) -> dict[str, Any]:
     }
 
 
+def _rating(report: RunReport, ratings: RatingSummary | None) -> dict[str, Any]:
+    """The ratings of the matches, as counts: never a posting, a score of one, or a reason."""
+    if ratings is None:
+        reason: str | None = (
+            "a dry run stores nothing" if report.dry_run else "--rate was not given"
+        )
+    else:
+        reason = ratings.skipped_because
+    if ratings is None or reason is not None or ratings.spending is None:
+        return {"computed": False, "skipped_because": reason}
+    return {
+        "computed": True,
+        "skipped_because": None,
+        "matches_to_rate": ratings.requests,
+        "rated": ratings.rated,
+        "not_rated": dict(ratings.not_rated),
+        "waiting": dict(ratings.waiting),
+        "experience": {str(score): count for score, count in ratings.experience.items()},
+        "chance": {str(score): count for score, count in ratings.chance.items()},
+        "spending": _call_spending("rating", ratings.spending, ratings.api_refused),
+    }
+
+
 def _call_spending(purpose: str, receipt: CallSpending, api_refused: bool) -> dict[str, Any]:
-    """What one purpose's calls cost, for prep and for applying."""
+    """What one purpose's calls cost, for prep, applying and rating."""
     return {
         "purpose": purpose,
         "model": receipt.model,
@@ -668,6 +694,32 @@ def _applying_markdown(data: dict[str, Any]) -> list[str]:
     return lines + _refused_note(applying["spending"])
 
 
+def _rating_markdown(data: dict[str, Any]) -> list[str]:
+    rating = data["rating"]
+    lines = ["### Ratings of the matches", ""]
+    if not rating["computed"]:
+        return [*lines, f"Not computed: {_cell(rating['skipped_because'])}.", ""]
+    lines += [
+        "| Rating | Value |",
+        "| --- | --- |",
+        f"| Open matches to rate | {rating['matches_to_rate']} |",
+        f"| Rated | {rating['rated']} |",
+        f"| Not rated | {_counts(rating['not_rated'])} |",
+        f"| Waiting for a later run | {_counts(rating['waiting'])} |",
+        f"| Experience, by score | {_scores(rating['experience'])} |",
+        f"| Chance of an interview, by score | {_scores(rating['chance'])} |",
+        *_call_rows(rating["spending"]),
+        "",
+    ]
+    return lines + _refused_note(rating["spending"])
+
+
+def _scores(counts: dict[str, int]) -> str:
+    """How many ratings gave each score, the highest first: ``5: 2, 4: 11``."""
+    given = [f"{score}: {counts[score]}" for score in sorted(counts, reverse=True) if counts[score]]
+    return ", ".join(given) or "none"
+
+
 def _call_rows(spending: dict[str, Any]) -> list[str]:
     stopped = spending["stopped"]
     return [
@@ -747,6 +799,7 @@ def to_markdown(
     decisions: DecisionSummary | None = None,
     prep: PrepSummary | None = None,
     drafts: DraftSummary | None = None,
+    ratings: RatingSummary | None = None,
     miss_rate: MissRateSummary | None = None,
 ) -> str:
     """Return the report as Markdown, for a GitHub Actions job summary."""
@@ -756,6 +809,7 @@ def to_markdown(
         decisions=decisions,
         prep=prep,
         drafts=drafts,
+        ratings=ratings,
         miss_rate=miss_rate,
     )
     lines = [
@@ -793,6 +847,7 @@ def to_markdown(
     lines += _prep_markdown(data)
     lines += _applying_markdown(data)
     lines += _decisions_markdown(data)
+    lines += _rating_markdown(data)
     lines += _spending_markdown(data)
     for title, items in (
         ("Errors", [f"{item['board']}: {item['reason']}" for item in data["errors"]]),
@@ -934,6 +989,17 @@ def _applying_line(data: dict[str, Any]) -> str:
     )
 
 
+def _rating_line(data: dict[str, Any]) -> str:
+    rating = data["rating"]
+    if not rating["computed"]:
+        return f"Rating:   {NOT_COMPUTED} ({rating['skipped_because']})"
+    return (
+        f"Rating:   {rating['matches_to_rate']} matches to rate, {rating['rated']} rated, "
+        f"not rated: {_counts(rating['not_rated'])}, waiting: {_counts(rating['waiting'])}; "
+        f"{_cost_line(rating['spending'])}"
+    )
+
+
 def _cost_line(spending: dict[str, Any]) -> str:
     stopped = spending["stopped"]
     return (
@@ -964,6 +1030,7 @@ def to_text(
     decisions: DecisionSummary | None = None,
     prep: PrepSummary | None = None,
     drafts: DraftSummary | None = None,
+    ratings: RatingSummary | None = None,
     miss_rate: MissRateSummary | None = None,
 ) -> str:
     """Return the totals as plain text, for the terminal."""
@@ -973,6 +1040,7 @@ def to_text(
         decisions=decisions,
         prep=prep,
         drafts=drafts,
+        ratings=ratings,
         miss_rate=miss_rate,
     )
     boards = data["boards"]
@@ -995,6 +1063,7 @@ def to_text(
         _prep_line(data),
         _applying_line(data),
         _decisions_line(data),
+        _rating_line(data),
     ]
     spending = _spending_line(data)
     if spending is not None:

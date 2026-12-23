@@ -1,8 +1,7 @@
 // How values are written on the pages (SPEC.md, A76 and A88).
 import { describe, expect, it } from "vitest";
 
-import { LOAD_ENV, ownerCommands } from "../../src/rules/commands";
-import { percent, postingIdFrom, postingPath, safeHref, shellQuote, usd, utcTime } from "../../src/rules/format";
+import { percent, postingIdFrom, postingPath, safeHref, usd, utcTime } from "../../src/rules/format";
 import { causeLabel, label } from "../../src/rules/labels";
 
 describe("percent", () => {
@@ -44,34 +43,6 @@ describe("safeHref", () => {
 
   it("refuses nothing given", () => {
     expect(safeHref(null)).toBeNull();
-  });
-});
-
-describe("shellQuote", () => {
-  it.each([
-    ["greenhouse:exampleco:123", "'greenhouse:exampleco:123'"],
-    ["has space", "'has space'"],
-    ["it's", "'it'\\''s'"],
-    ["$(rm -rf ~); `x` \"y\" \\z", "'$(rm -rf ~); `x` \"y\" \\z'"],
-    ["", "''"],
-  ])("quotes %j as one word", (word, expected) => {
-    expect(shellQuote(word)).toBe(expected);
-  });
-});
-
-describe("the owner's commands", () => {
-  it("quote the posting ID and use the tool's own commands and options", () => {
-    const commands = ownerCommands("lever:example co:a'b");
-    const id = "'lever:example co:a'\\''b'";
-    expect(LOAD_ENV).toBe("set -a; . ./.env; set +a");
-    expect(commands.map((item) => item.command)).toEqual([
-      `.venv/Scripts/python.exe -m job_ledger shortlist ${id}`,
-      `.venv/Scripts/python.exe -m job_ledger applied ${id}`,
-      `.venv/Scripts/python.exe -m job_ledger applied ${id} --on YYYY-MM-DD`,
-      `.venv/Scripts/python.exe -m job_ledger dismiss ${id} --reason 'REASON'`,
-      `.venv/Scripts/python.exe -m job_ledger unmark ${id}`,
-      `.venv/Scripts/python.exe -m job_ledger marked ${id}`,
-    ]);
   });
 });
 

@@ -793,6 +793,112 @@ def stored_application(conn: Any) -> int:
     return number
 
 
+# --- Ratings of the matches -------------------------------------------------
+
+
+def rate_settings(**environ: str) -> Any:
+    from job_ledger import rating
+
+    return rating.rate_settings(story_settings(**environ), environ)
+
+
+def rating_reply(experience: int = 4, chance: int = 3, **changes: Any) -> Any:
+    """A rating as the API would send it. ``text`` replaces the JSON answer when given."""
+    import json
+
+    from fakes import model_reply
+
+    answer = {
+        "experience_reason": "Builds the example service from the ground up.",
+        "experience": experience,
+        "chance_reason": "Asks for one language the profile shows.",
+        "chance": chance,
+    }
+    return model_reply(**{"text": json.dumps(answer), **changes})
+
+
+def rate_once(
+    store: Any,
+    claude: Any,
+    *,
+    settings: Any = None,
+    day: int = 0,
+    postings: list[Any] | None = None,
+    outcomes: Any = ("match",) * 20,
+    before: Any = None,
+    sleep: Any = lambda seconds: None,
+    **options: Any,
+) -> Any:
+    """Read the story board once, decide it with ``outcomes`` and rate the matches.
+
+    Returns the RatingSummary. ``before`` is called between the decisions and the
+    ratings: it can mark a posting.
+    """
+    from fakes import FakeClaude, model_reply
+    from job_ledger.decide import run_decisions
+    from job_ledger.rating import run_ratings
+
+    moment = PREP_NOW + timedelta(days=day)
+    summaries: list[Any] = []
+
+    def finish(run_id: int) -> None:
+        run_decisions(
+            store=store,
+            run_id=run_id,
+            settings=story_settings(),
+            transport_factory=lambda key: FakeClaude([model_reply(each) for each in outcomes]),
+            now=lambda: moment,
+        )
+        if before is not None:
+            before()
+        summaries.append(
+            run_ratings(
+                store=store,
+                run_id=run_id,
+                settings=rate_settings() if settings is None else settings,
+                transport_factory=lambda key: claude,
+                now=lambda: moment,
+                sleep=sleep,
+                **options,
+            )
+        )
+
+    if postings is None:
+        # Posted 40 days, 2 days and 10 days before the run, so 2 comes first.
+        ages = {1: 40, 2: 2, 3: 10}
+        postings = [intern(n, vendor_date=START - timedelta(days=age)) for n, age in ages.items()]
+    run_discovery(
+        [DECIDED],
+        client=CountingClient(),
+        store=store,
+        now=lambda: moment,
+        triggered_by="test",
+        code_version="test",
+        request_cap=22,
+        adapters={"greenhouse": FakeSource(boards={"storyco": postings}).adapter()},
+        read_floor=timedelta(0),
+        before_finish=finish,
+    )
+    return summaries[0]
+
+
+def rating_story(conn: Any) -> Any:
+    """Rate the matches stored so far that the owner has not applied to. Run after
+    ``mark_story``, so that every table of the schema has rows."""
+    from fakes import FakeClaude
+    from job_ledger.rating import run_ratings
+    from job_ledger.store import PgStore
+
+    (run_id,) = conn.execute("select max(run_id) from job_ledger.runs").fetchone()
+    return run_ratings(
+        store=PgStore(conn),
+        run_id=run_id,
+        settings=rate_settings(),
+        transport_factory=lambda key: FakeClaude([rating_reply(5, 4)] * 20),
+        now=lambda: START + timedelta(days=1, minutes=5),
+    )
+
+
 # --- Hand labels ------------------------------------------------------------
 
 

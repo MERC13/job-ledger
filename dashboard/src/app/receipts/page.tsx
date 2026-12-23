@@ -1,11 +1,10 @@
-import Link from "next/link";
-
 import { openSource } from "../../data/open";
 import { WINDOW_DAYS } from "../../data/pg-source";
 import type { Coverage, ReceiptsData } from "../../data/types";
 import { count, percent, short, usd, utcDate, utcTime } from "../../rules/format";
 import { label } from "../../rules/labels";
 import { first, parseRunId, type SearchParams } from "../../rules/params";
+import Link from "../../ui/link";
 import { NotReady, RunLine } from "../../ui/parts";
 
 export const dynamic = "force-dynamic";

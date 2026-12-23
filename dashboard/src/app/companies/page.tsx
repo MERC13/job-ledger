@@ -1,11 +1,10 @@
-import Link from "next/link";
-
 import { openSource } from "../../data/open";
 import type { Coverage } from "../../data/types";
 import { count } from "../../rules/format";
 import { label } from "../../rules/labels";
 import { first, parseDay, type SearchParams } from "../../rules/params";
 import { addDays } from "../../rules/schedule";
+import Link from "../../ui/link";
 import { NotReady, RunLine, Tag } from "../../ui/parts";
 
 export const dynamic = "force-dynamic";

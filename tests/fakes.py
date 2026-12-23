@@ -34,7 +34,9 @@ from job_ledger.models import (
     Posting,
     make_posting,
 )
+from job_ledger.owner import DRAFTABLE, ENDS_PREP, UNDECIDED_STAGES
 from job_ledger.prep import PacketRow, PrepRequest
+from job_ledger.rating import RatingRequest, RatingRow
 from job_ledger.retention import RemovedTexts, StorageSizes, TextCounts
 from job_ledger.rules import RuleName
 from job_ledger.store import BoardState, RemovedTextError, RunInProgress, RunLockError
@@ -228,6 +230,7 @@ class MemoryStore:
         # and the applications with the run that stored each.
         self.asked: list[tuple[int, str, tuple[str, ...] | None]] = []
         self.applications: list[tuple[int, ApplicationRow]] = []
+        self.ratings: list[tuple[int, RatingRow]] = []
         # Text retention: the text_holds view, the run lock, the database's
         # clock and the sizes it reports, and the VACUUMs run.
         self.text_holds: set[str] = set()
@@ -651,7 +654,7 @@ class MemoryStore:
         for status_id, posting_id, status in self.owner_statuses:
             if status == "shortlisted":
                 shortlists[posting_id] = status_id
-            elif status in ("dismissed", "cleared"):
+            elif status in ENDS_PREP:
                 shortlists.pop(posting_id, None)
         companies = {row["board_id"]: row["company_name"] for row in self.boards.values()}
         found = []
@@ -697,7 +700,7 @@ class MemoryStore:
         finished = {row.request_id for _, row in self.applications}
         found = []
         for request_id, posting_id, questions in sorted(latest.values()):
-            if status.get(posting_id) not in ("shortlisted", "applied"):
+            if status.get(posting_id) not in DRAFTABLE:
                 continue
             row = self.postings[posting_id]
             posting: Posting = row["posting"]
@@ -721,6 +724,45 @@ class MemoryStore:
     def record_application(self, run_id: int, application: ApplicationRow) -> int:
         self.applications.append((run_id, application))
         return len(self.applications)
+
+    # --- ratings, with the same rules as the PostgreSQL store ---------------------
+
+    def rating_requests(self, rater_version: str) -> list[RatingRequest]:
+        status = {posting_id: status for _, posting_id, status in self.owner_statuses}
+        companies = {row["board_id"]: row["company_name"] for row in self.boards.values()}
+        answered = {
+            (row.posting_id, row.content_hash)
+            for _, row in self.ratings
+            if row.rater_version == rater_version
+        }
+        current = self.current_decisions()
+        found = []
+        for posting_id in self.listed_open_ids():
+            row = self.postings[posting_id]
+            posting: Posting = row["posting"]
+            if (
+                current.get(posting_id, {}).get("outcome") != "match"
+                or status.get(posting_id, "cleared") not in UNDECIDED_STAGES
+                or (posting_id, row["content_hash"]) in answered
+            ):
+                continue
+            posted = row["first_seen_at"]
+            if posting.vendor_date is not None:
+                posted = min(posted, posting.vendor_date)
+            found.append(
+                RatingRequest(
+                    posting_id=posting_id,
+                    content_hash=row["content_hash"],
+                    company=companies[row["board_id"]],
+                    posted_at=posted,
+                    text=posting_text(posting),
+                )
+            )
+        return sorted(found, key=lambda each: (-each.posted_at.timestamp(), each.posting_id))
+
+    def record_rating(self, run_id: int, rating: RatingRow) -> int:
+        self.ratings.append((run_id, rating))
+        return len(self.ratings)
 
     # --- text retention, with the same rules as the PostgreSQL store -------------
 

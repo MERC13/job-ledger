@@ -95,6 +95,7 @@ def test_the_requests_are_the_same_in_both_stores(desk: Desk) -> None:
             ((mark, S[1], "shortlisted"), (request, S[1], None)),
             ((mark, S[2], "shortlisted"), (request, S[2], PASTED[:1]), (request, S[3], None)),
             ((request, S[1], PASTED[:1]), (mark, S[2], "dismissed"), (mark, S[3], "applied")),
+            ((mark, S[1], "interested"), (mark, S[3], "oa_todo")),
         )
         for day, steps in enumerate(days):
             draft_once(
@@ -115,6 +116,7 @@ def test_the_requests_are_the_same_in_both_stores(desk: Desk) -> None:
         [S[1]],
         [S[1], S[2]],
         [S[3], S[1]],
+        [S[1]],
     ]
 
 

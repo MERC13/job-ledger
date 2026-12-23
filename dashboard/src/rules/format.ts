@@ -59,14 +59,6 @@ export function safeHref(address: string | null): string | null {
   return parsed.href;
 }
 
-/**
- * A word for Git Bash, single-quoted: the shell takes everything inside as
- * it is, and a single quote is written as '\''.
- */
-export function shellQuote(word: string): string {
-  return `'${word.replaceAll("'", `'\\''`)}'`;
-}
-
 /** A posting's own page, with its ID encoded as one path segment. */
 export function postingPath(postingId: string): string {
   return `/postings/${encodeURIComponent(postingId)}`;

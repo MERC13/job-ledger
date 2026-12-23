@@ -2,6 +2,8 @@
 // and money stays the decimal text PostgreSQL gives, so nothing is rounded
 // before it is shown. Times are Date objects; the pages show them in UTC.
 
+import type { Stage } from "../rules/stages";
+
 export type RunStatus = "running" | "complete" | "complete_with_errors" | "failed";
 
 export type Coverage = "covered" | "partial" | "not_read" | "not_covered";
@@ -53,7 +55,16 @@ export interface UndecidedCount {
   count: number;
 }
 
-export type OwnerStatus = "shortlisted" | "applied" | "dismissed" | "cleared";
+/** Claude's estimates for a match (SPEC 2.7): from 1 to 5, never a probability. */
+export interface Rating {
+  experience: number;
+  experienceReason: string;
+  chance: number;
+  chanceReason: string;
+  ratedAt: Date;
+  /** False when the posting's content changed after it was rated. */
+  isCurrent: boolean;
+}
 
 export interface ListedPosting {
   postingId: string;
@@ -67,10 +78,35 @@ export interface ListedPosting {
   notPubliclyListed: boolean;
   notDecidedCause: string | null;
   reason: string | null;
+  /** The vendor's date or the first read, whichever is earlier. */
+  postedAt: Date;
   firstSeenAt: Date;
   decidedAt: Date;
-  ownerStatus: OwnerStatus | null;
+  /** "cleared" when the owner has set none. */
+  stage: Stage;
 }
+
+/** An open match the owner has not applied to or put aside. */
+export interface OpenMatch extends ListedPosting {
+  rating: Rating | null;
+}
+
+/** A posting with a stage, open or closed. */
+export interface TrackedPosting {
+  postingId: string;
+  company: string;
+  title: string;
+  location: string | null;
+  url: string | null;
+  applyUrl: string | null;
+  isOpen: boolean;
+  stage: Stage;
+  /** The day of the latest application since the stage was last taken away. */
+  appliedOn: string | null;
+  updatedAt: Date;
+}
+
+export type SetStageOutcome = "saved" | "unchanged" | "unknown_posting";
 
 export interface Freshness {
   /** When the newest complete (or complete with errors) run finished. */
@@ -86,9 +122,15 @@ export interface TodayData {
   previousDay: DayRun | null;
   latestRun: Run | null;
   undecided: UndecidedCount[];
-  /** Open current matches in the order of A12, without the dismissed ones. */
-  matches: ListedPosting[];
+  /** Open current matches still to apply to, the most recently posted first. */
+  matches: OpenMatch[];
+  /** Open current matches with a later stage; they are on the Applications page. */
+  matchesInProgress: number;
   dismissedMatches: number;
+  /** Every posting with a stage, by stage. */
+  stageCounts: { stage: Stage; count: number }[];
+  /** The posting whose stage was set last, if that was within a day. */
+  lastChange: TrackedPosting | null;
   /** Postings that passed the rules but were not judged: counts by cause. */
   notJudgedCounts: UndecidedCount[];
   /** The 100 newest of them. */
@@ -359,7 +401,7 @@ export interface PostingEvent {
 
 export interface OwnerStatusRow {
   ownerStatusId: string;
-  status: OwnerStatus;
+  status: Stage;
   appliedOn: string | null;
   reason: string | null;
   recordedAt: Date;
@@ -369,5 +411,9 @@ export interface PostingData {
   posting: PostingRecord;
   decisions: PostingDecision[];
   events: PostingEvent[];
+  /** Newest first. */
   ownerStatuses: OwnerStatusRow[];
+  /** As TrackedPosting.appliedOn. */
+  appliedOn: string | null;
+  rating: Rating | null;
 }

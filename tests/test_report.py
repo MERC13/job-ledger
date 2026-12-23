@@ -169,7 +169,7 @@ def test_markdown_is_a_valid_table_even_with_odd_names() -> None:
 
 def test_json_report_can_be_written_and_read_back() -> None:
     data = json.loads(json.dumps(report.to_dict(stored_report())))
-    assert data["report_version"] == 8
+    assert data["report_version"] == 9
     assert data["requests"] == {"sent": 2, "cap": 26}
     assert data["started_at"].startswith("2026-01-06T13:17:00")
 
@@ -367,7 +367,7 @@ def test_skipped_decisions_say_why() -> None:
 def test_the_worked_example_of_spec_6_5_in_every_format() -> None:
     result, summary = scenario.worked_example()
     data = report.to_dict(result, decisions=summary)
-    assert data["report_version"] == 8
+    assert data["report_version"] == 9
     decisions = data["decisions"]
     assert decisions["computed"] is True
     assert decisions["candidates"] == 7
@@ -687,6 +687,67 @@ def test_the_application_story_in_every_format() -> None:
     ) in text
     for output in (json.dumps(data), markdown, text):
         for private in ("Story Co", "storyco", "Sample Labs", "nightly", "salary", "project"):
+            assert private not in output
+
+
+# --- Ratings of the matches ----------------------------------------------------------
+
+
+def test_without_rating_the_ratings_are_not_computed() -> None:
+    from job_ledger.rating import RatingSummary
+
+    for result, ratings, reason in (
+        (stored_report(), None, "--rate was not given"),
+        (dry_report(), None, "a dry run stores nothing"),
+        (stored_report(), RatingSummary.skipped("PROFILE_TEXT is empty"), "PROFILE_TEXT is empty"),
+    ):
+        data = report.to_dict(result, ratings=ratings)
+        assert data["rating"] == {"computed": False, "skipped_because": reason}
+        markdown = report.to_markdown(result, ratings=ratings)
+        assert f"### Ratings of the matches\n\nNot computed: {reason}.\n" in markdown
+        assert f"Rating:   not computed ({reason})" in report.to_text(result, ratings=ratings)
+
+
+def test_the_ratings_in_every_format() -> None:
+    store = MemoryStore()
+    claude = FakeClaude(
+        [
+            scenario.rating_reply(5, 4),
+            scenario.rating_reply(3, 4),
+            scenario.rating_reply(text="not an answer"),
+        ]
+    )
+    summary = scenario.rate_once(store, claude)
+    cost = report.usd(
+        sum(call["cost_usd"] for call in store.api_calls.values() if call["purpose"] == "rating")
+    )
+    result = stored_report()
+    data = report.to_dict(result, ratings=summary)
+    rating = data["rating"]
+    assert (rating["matches_to_rate"], rating["rated"]) == (3, 2)
+    assert rating["not_rated"] == {"model_refused": 0, "output_cut_off": 0, "output_invalid": 1}
+    assert rating["experience"] == {"1": 0, "2": 0, "3": 1, "4": 0, "5": 1}
+    assert rating["chance"] == {"1": 0, "2": 0, "3": 0, "4": 2, "5": 0}
+    assert (rating["spending"]["purpose"], rating["spending"]["cost_usd"]) == ("rating", cost)
+    assert json.loads(json.dumps(data)) == data
+    markdown = report.to_markdown(result, ratings=summary)
+    for line in (
+        "| Open matches to rate | 3 |",
+        "| Rated | 2 |",
+        "| Not rated | output invalid 1 |",
+        "| Waiting for a later run | none |",
+        "| Experience, by score | 5: 1, 3: 1 |",
+        "| Chance of an interview, by score | 4: 2 |",
+        f"| Cost | ${cost} of a $2.00 cap |",
+    ):
+        assert f"\n{line}\n" in markdown
+    text = report.to_text(result, ratings=summary)
+    assert (
+        "Rating:   3 matches to rate, 2 rated, not rated: output invalid 1, waiting: none; "
+        f"3 calls, ${cost} of a $2.00 cap\n"
+    ) in text
+    for output in (json.dumps(data), markdown, text):
+        for private in ("Story Co", "storyco", "example service", "one language"):
             assert private not in output
 
 

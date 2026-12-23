@@ -1,7 +1,7 @@
 "use server";
 
-// The two things this site writes: the stage of an application (SPEC.md,
-// A123), and jobs from the owner's own list (A131).
+// What this site writes: the stage of an application (SPEC.md, A123), jobs
+// from the owner's own list (A131), and a job the owner types in (A137).
 //
 // A Server Function is a public address of its own, so each call is checked
 // here, whatever page it came from. Who may call it is settled before this
@@ -14,8 +14,8 @@
 import { refresh } from "next/cache";
 
 import { openSource } from "../data/open";
-import { outsideJobsFrom, type ImportResult } from "../rules/outside";
-import { stageChangeFrom, type SaveResult } from "../rules/stages";
+import { addedJobFrom, outsideJobsFrom, type ImportResult } from "../rules/outside";
+import { stageChangeFrom, stageLabel, type SaveResult } from "../rules/stages";
 
 function notSaved(message: string): SaveResult {
   return { saved: false, message };
@@ -66,4 +66,30 @@ export async function importJobs(input: unknown, save: unknown): Promise<ImportR
     refresh();
   }
   return { state: save ? "saved" : "planned", jobs: plan };
+}
+
+/** Stores a job the owner typed in, or says why not. */
+export async function addJob(input: unknown): Promise<SaveResult> {
+  const job = addedJobFrom(input, new Date());
+  if ("problem" in job) {
+    return notSaved(job.problem);
+  }
+  const opened = await openSource();
+  if (opened.state !== "ready") {
+    return notSaved("Not added: the database address is not set.");
+  }
+  let result;
+  try {
+    result = await opened.source.addJob(job);
+  } catch {
+    return notSaved("Not added: the database did not take it. Try again in a minute.");
+  }
+  if (result.state === "already") {
+    return notSaved(
+      `Not added: ${result.title} at ${result.company} is here already, as "${stageLabel(result.stage)}". ` +
+        "Change its stage below. If this is another job, say how it differs in the role, such as its place.",
+    );
+  }
+  refresh();
+  return { saved: true, message: `Added: ${job.title} at ${job.company}.` };
 }

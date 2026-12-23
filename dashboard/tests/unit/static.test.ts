@@ -33,6 +33,7 @@ describe("the source", () => {
       "src/app/companies/page.tsx",
       "src/app/decisions/page.tsx",
       "src/app/layout.tsx",
+      "src/app/listed/page.tsx",
       "src/app/page.tsx",
       "src/app/postings/[id]/page.tsx",
       "src/app/receipts/page.tsx",
@@ -62,10 +63,11 @@ describe("the source", () => {
     }
   });
 
-  it("has three client components, which import no data module", () => {
+  it("has four client components, which import no data module", () => {
     const client = SOURCES.filter((file) => /^["']use client["'];?$/m.test(file.text));
     expect(client.map((file) => file.name).sort()).toEqual([
       "src/app/error.tsx",
+      "src/ui/add-job.tsx",
       "src/ui/import-form.tsx",
       "src/ui/stage-select.tsx",
     ]);
@@ -74,7 +76,7 @@ describe("the source", () => {
     }
   });
 
-  it("writes in one place: two Server Functions, which check their input before the database", () => {
+  it("writes in one place: three Server Functions, which check their input before the database", () => {
     const server = SOURCES.filter((file) => /["']use server["']/.test(file.text));
     expect(server.map((file) => file.name)).toEqual(["src/app/actions.ts"]);
     const text = server[0]?.text ?? "";
@@ -82,8 +84,9 @@ describe("the source", () => {
     expect(functions.map((body) => /^export async function (\w+)\(/.exec(body)?.[1])).toEqual([
       "saveStage",
       "importJobs",
+      "addJob",
     ]);
-    for (const [index, check] of ["stageChangeFrom(input", "outsideJobsFrom(input"].entries()) {
+    for (const [index, check] of ["stageChangeFrom(input", "outsideJobsFrom(input", "addedJobFrom(input"].entries()) {
       const body = functions[index] ?? "";
       expect(body.indexOf(check), check).toBeGreaterThan(0);
       expect(body.indexOf(check), check).toBeLessThan(body.indexOf("openSource()"));

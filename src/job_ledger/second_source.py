@@ -7,6 +7,9 @@ posting's ID in the address alone, never by title. The list is a checker: no
 posting is stored from it, and no page it links to is requested. A board it
 reveals is read by later runs, from the board's own feed (revealed.py).
 
+The entries that suit the preferences are also kept as they are, for the owner
+to read on the site (A134): most are on systems this tool cannot read.
+
 Log lines and the run's report hold counts only, never an entry.
 """
 
@@ -33,7 +36,7 @@ from job_ledger.models import ErrorKind, FetchError
 from job_ledger.preferences import Preferences, preferences_fingerprint
 from job_ledger.revealed import reveal
 from job_ledger.robots import RobotsPolicy, product_token
-from job_ledger.rules import PostingText, first_failing_rule, rules_hash
+from job_ledger.rules import PostingText, first_failing_rule, in_preferred_area, rules_hash
 from job_ledger.text import squash
 
 log = logging.getLogger(__name__)
@@ -52,6 +55,24 @@ MAX_LOCATIONS = 50
 
 FOUND, MISSED, OUT_OF_SCOPE = "found", "missed", "out_of_scope"
 NOT_ON_BOARD, CLOSED_BEFORE = "not_on_board", "closed_before"
+
+# The list's sections, by the first word of the name each entry gives.
+_KINDS = {
+    "software": "software",
+    "ai": "data",
+    "data": "data",
+    "quant": "quant",
+    "quantitative": "quant",
+    "hardware": "hardware",
+    "product": "product",
+}
+OTHER_KIND = "other"
+# What the list calls the degree a preference names.
+_DEGREES = (
+    ("bachelor", ("bachelor", "undergraduate")),
+    ("master", ("master",)),
+    ("phd", ("phd", "ph.d", "doctor")),
+)
 
 _REGIONAL_GREENHOUSE = re.compile(r"(?:job-)?boards\.[a-z]+\.greenhouse\.io")
 _WEB = re.compile(r"https?://", re.IGNORECASE)
@@ -83,9 +104,30 @@ class Entry:
     locations: tuple[str, ...] = field(repr=False)
     listed: bool
     posted_at: datetime | None
+    # What the list says besides; empty where it says nothing.
+    category: str = ""
+    terms: tuple[str, ...] = ()
+    degrees: tuple[str, ...] = ()
 
     def in_scope(self, prefs: Preferences) -> bool:
         return in_scope(self.title, None, self.locations, prefs)
+
+    @property
+    def kind(self) -> str:
+        words = re.findall(r"[a-z]+", self.category.lower())
+        return _KINDS.get(words[0], OTHER_KIND) if words else OTHER_KIND
+
+    def suits(self, prefs: Preferences) -> bool:
+        """Whether the owner should see it: in scope, and for their season and degree.
+
+        An entry that names no season or no degree is kept, as a wrong guess
+        would hide it.
+        """
+        return (
+            self.in_scope(prefs)
+            and _names_one_of(self.terms, prefs.seasons)
+            and _names_one_of(self.degrees, _degree_words(prefs))
+        )
 
 
 @dataclass(frozen=True)
@@ -165,6 +207,18 @@ class MissRateSummary:
     @classmethod
     def skipped(cls, reason: str) -> MissRateSummary:
         return cls(skipped_because=reason)
+
+
+def _names_one_of(stated: Sequence[str], wanted: Sequence[str]) -> bool:
+    said = [
+        text.lower() for text in stated if re.sub(r"[^a-z]", "", text.lower()) not in ("", "na")
+    ]
+    return not said or not wanted or any(want.lower() in text for want in wanted for text in said)
+
+
+def _degree_words(prefs: Preferences) -> tuple[str, ...]:
+    level = str(prefs.data.get("education", {}).get("degree_level", "")).lower()
+    return tuple(listed for listed, names in _DEGREES if any(name in level for name in names))
 
 
 class ListClient(Protocol):
@@ -320,7 +374,17 @@ def _entry(item: Any) -> Entry | None:
         # What the list no longer shows is not listed, whatever else it says.
         listed=all(flags),
         posted_at=_moment(item.get("date_posted")),
+        category=_words([item.get("category")])[0],
+        terms=_words(item.get("terms")),
+        degrees=_words(item.get("degrees")),
     )
+
+
+def _words(values: Any) -> tuple[str, ...]:
+    """Short texts the list may leave out or change: anything else reads as empty."""
+    if not isinstance(values, list):
+        return ()
+    return tuple(squash(v)[:MAX_TEXT] if isinstance(v, str) else "" for v in values[:MAX_LOCATIONS])
 
 
 def _moment(seconds: Any) -> datetime | None:
@@ -496,6 +560,49 @@ def _store(conn: psycopg.Connection, run_id: int, found: PublicList, at: datetim
     conn.execute(_STORE_ENTRIES, {"entries": Jsonb(rows), "at": at, "run_id": run_id})
 
 
+_KEEP_JOBS = """
+insert into job_ledger.listed_jobs
+    (entry_id, url, company_name, title, locations, kind, preferred_location, posted_at,
+     first_listed_at, last_listed_at, last_run_id)
+select e.entry_id, e.url, e.company_name, e.title, e.locations, e.kind, e.preferred_location,
+    e.posted_at, %(at)s, %(at)s, %(run_id)s
+from jsonb_to_recordset(%(entries)s) as e (
+    entry_id text, url text, company_name text, title text, locations jsonb, kind text,
+    preferred_location boolean, posted_at timestamptz)
+on conflict (entry_id) do update
+set url = excluded.url, company_name = excluded.company_name, title = excluded.title,
+    locations = excluded.locations, kind = excluded.kind,
+    preferred_location = excluded.preferred_location, posted_at = excluded.posted_at,
+    last_listed_at = greatest(job_ledger.listed_jobs.last_listed_at, excluded.last_listed_at),
+    last_run_id = excluded.last_run_id
+"""
+
+
+def _keep(
+    conn: psycopg.Connection, run_id: int, found: PublicList, prefs: Preferences, at: datetime
+) -> int:
+    """Store the entries that suit the owner, whatever system they are on (A134)."""
+    entries = [entry for entry, _ in found.in_reach] + [*found.outside, *found.unlinked]
+    rows = [
+        {
+            "entry_id": entry.entry_id,
+            "url": entry.url,
+            "company_name": entry.company,
+            "title": entry.title,
+            "locations": list(entry.locations),
+            "kind": entry.kind,
+            "preferred_location": in_preferred_area(
+                PostingText(title=entry.title, location=None, locations=entry.locations), prefs
+            ),
+            "posted_at": entry.posted_at.isoformat() if entry.posted_at else None,
+        }
+        for entry in entries
+        if entry.suits(prefs)
+    ]
+    conn.execute(_KEEP_JOBS, {"entries": Jsonb(rows), "at": at, "run_id": run_id})
+    return len(rows)
+
+
 def _load(conn: psycopg.Connection, start: datetime) -> tuple[list[FeedJob], list[ListedJob]]:
     feed = [
         FeedJob(
@@ -572,6 +679,7 @@ def run_miss_rate(
     at = now()
     with conn.transaction():
         _store(conn, run_id, found, at)
+        kept = _keep(conn, run_id, found, prefs, at)
         row = conn.execute(_WINDOW_START, {"since": at - WINDOW, "run_id": run_id}).fetchone()
         assert row is not None
         # The database answers in its session's time zone; the report writes UTC (A76).
@@ -614,6 +722,7 @@ def run_miss_rate(
             },
         )
     log.info("miss rate: %s", dict(Counter(result.states.values())))
+    log.info("the list's jobs that suit the preferences: %d", kept)
     return MissRateSummary(
         requests_sent=client.requests_sent,
         listed=found.listed,

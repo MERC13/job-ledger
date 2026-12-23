@@ -9,7 +9,7 @@ import { saveStage } from "../app/actions";
 import { OFFERED, stageLabel, type Stage } from "../rules/stages";
 
 /** Today's date where the browser is, as the day an application was sent. */
-function localDay(): string {
+export function localDay(): string {
   const now = new Date();
   const two = (value: number) => String(value).padStart(2, "0");
   return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;

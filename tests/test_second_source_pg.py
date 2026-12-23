@@ -198,6 +198,42 @@ def test_an_entry_that_left_the_list_is_no_longer_shown_as_missed(conn: Any) -> 
     assert urls == [(on_board(21, "newco"),)]
 
 
+def test_the_jobs_that_suit_the_owner_are_kept_wherever_they_lead(conn: Any) -> None:
+    away = "https://jobs.example.com/roles/"
+    entries = [
+        list_entry(on_board(1), category="Software"),
+        list_entry(
+            f"{away}1", category="AI/ML/Data", locations=["Farville, TX", "Harbor City, CA"]
+        ),
+        list_entry(f"{away}2", locations=["Farville, TX"], date_posted=None),
+        list_entry(f"{away}3", title="Software Engineer"),
+        list_entry(f"{away}4", terms=["Fall 2026"]),
+        list_entry(f"{away}5", active=False),
+        list_entry("https://jobs.ashbyhq.com/exampleco"),
+    ]
+    compare_once(conn, [listed_intern(1)], entries)
+    kept = {row["url"]: row for row in rows(conn, "listed_jobs", "url")}
+    assert set(kept) == {on_board(1), f"{away}1", f"{away}2", "https://jobs.ashbyhq.com/exampleco"}
+    first = kept[f"{away}1"]
+    assert (first["entry_id"], first["company_name"]) == (entries[1]["id"], "Listed Co")
+    assert (first["title"], first["kind"]) == ("Software Engineering Intern", "data")
+    assert first["locations"] == ["Farville, TX", "Harbor City, CA"]
+    assert first["posted_at"].timestamp() == 1_790_000_000
+    assert (kept[on_board(1)]["kind"], kept[f"{away}2"]["kind"]) == ("software", "other")
+    assert (first["preferred_location"], kept[f"{away}2"]["preferred_location"]) == (True, False)
+    assert kept[f"{away}2"]["posted_at"] is None
+
+    # The next run updates what is still listed, and leaves the rest at the run that saw it last.
+    renamed = list_entry(f"{away}1", title="Data Intern", category="Quant")
+    compare_once(conn, [listed_intern(1)], [renamed], days=1)
+    kept = {row["url"]: row for row in rows(conn, "listed_jobs", "url")}
+    again = kept[f"{away}1"]
+    assert (len(kept), again["title"], again["kind"]) == (4, "Data Intern", "quant")
+    assert again["first_listed_at"] == first["first_listed_at"]
+    assert again["last_listed_at"] == first["last_listed_at"] + timedelta(days=1)
+    assert again["last_run_id"] > kept[f"{away}2"]["last_run_id"] == first["last_run_id"]
+
+
 def test_a_failure_while_comparing_stores_nothing(
     conn: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -210,6 +246,7 @@ def test_a_failure_while_comparing_stores_nothing(
     with pytest.raises(RuntimeError):
         scenario.miss_story(conn)
     assert rows(conn, ENTRIES, "entry_id") == [] == rows(conn, SNAPSHOTS, "run_id")
+    assert rows(conn, "listed_jobs", "entry_id") == []
     assert scalar(conn, "select status from job_ledger.runs") == "failed"
 
 

@@ -11,8 +11,9 @@ import { NOT_JUDGED_SHOWN, PAGE_SIZE, PgSource } from "../../src/data/pg-source"
 import { settingsFrom, type ConnectionSettings } from "../../src/data/settings";
 import type { DecisionQuery } from "../../src/data/types";
 import { parseDecisionQuery } from "../../src/rules/params";
-import type { OutsideJob } from "../../src/rules/outside";
-import { OFFERED, TO_APPLY } from "../../src/rules/stages";
+import { parseListedQuery } from "../../src/rules/listed";
+import type { AddedJob, OutsideJob } from "../../src/rules/outside";
+import { OFFERED, TO_APPLY, type Stage } from "../../src/rules/stages";
 import { utcDay } from "../../src/rules/schedule";
 import { verdict } from "../../src/rules/verdict";
 import {
@@ -72,7 +73,7 @@ describe("the migration files", () => {
   it("are read with migrate.py's bootstrap", () => {
     expect(bootstrapSql()).toContain("create schema if not exists job_ledger;");
     expect(migrations().map((item) => item.version)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
     ]);
   });
 });
@@ -911,6 +912,9 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
           "delete from job_ledger.ratings",
           "update job_ledger.outside_jobs set title = 'x'",
           "delete from job_ledger.outside_jobs",
+          "update job_ledger.listed_jobs set title = 'x'",
+          "insert into job_ledger.listed_jobs (entry_id) values ('x')",
+          "delete from job_ledger.listed_jobs",
           "insert into job_ledger.outside_jobs (source, source_key, company, title, added_at) values ('simplify', 'k', 'c', 't', now())",
           "update job_ledger.outside_status set status = 'cleared'",
           "delete from job_ledger.outside_status",
@@ -1064,6 +1068,260 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
       expect(plan[0]?.posting?.postingId).toBe(P.controls);
       expect(await find("Controls Intern, 50% travel")).toMatchObject({ stage: "oa_done" });
       expect(await source.setStage({ postingId: P.controls, stage: "cleared", appliedOn: null })).toBe("saved");
+    });
+  });
+
+  // Last too: it stores jobs and stages.
+  describe("the public list's jobs", () => {
+    const query = (params: Record<string, string> = {}) => parseListedQuery(params);
+    const id = (n: number) => `55555555-aaaa-4bbb-8ccc-00000000000${n}`;
+    const entry = async (n: number, changes: Record<string, unknown> = {}) => {
+      const row = {
+        entry_id: id(n),
+        url: `https://jobs.example.com/${n}?utm_source=list`,
+        company_name: "Example Sigma",
+        title: `Listed role ${n}`,
+        locations: JSON.stringify(["Example City"]),
+        kind: "software",
+        preferred_location: false,
+        posted_at: `2027-01-0${n}T00:00:00Z`,
+        first_listed_at: "2027-01-10T13:00:00Z",
+        last_listed_at: "2027-01-15T13:35:00Z",
+        last_run_id: seeded.runs.today,
+        ...changes,
+      };
+      const names = Object.keys(row);
+      await admin.query(
+        `insert into job_ledger.listed_jobs (${names.join(", ")}) values (${names.map((_, at) => `$${at + 1}`).join(", ")})`,
+        Object.values(row),
+      );
+    };
+    /** The miss rate's row for an entry on a system this tool reads. */
+    const reached = (n: number, postingId: string | null) =>
+      admin.query(
+        `insert into job_ledger.second_source_entries
+           (entry_id, url, company_name, title, locations, ats, region, external_id,
+            first_listed_at, last_listed_at, last_run_id, posting_id)
+         values ($1, 'https://jobs.example.com/x', 'Example Sigma', 'x', '[]', 'greenhouse', 'global', $1,
+                 '2027-01-10T13:00:00Z', '2027-01-15T13:35:00Z', $2, $3)`,
+        [id(n), seeded.runs.today, postingId],
+      );
+    const titles = async (params: Record<string, string> = {}) =>
+      (await source.listed(query(params), NOW)).rows.map((row) => row.title);
+    const change = (n: number, stage: Stage, appliedOn: string | null = null) =>
+      source.setStage({ postingId: `listed:${id(n)}`, stage, appliedOn });
+
+    it("are empty before the first read", async () => {
+      expect(await source.listed(query(), NOW)).toMatchObject({ rows: [], total: 0, counts: [], readAt: null });
+      expect((await source.today(NOW)).listedThisWeek).toBe(0);
+    });
+
+    it("are the ones of the newest read that are still to apply to, the newest first", async () => {
+      await entry(1);
+      await entry(2, { kind: "data", preferred_location: true, locations: JSON.stringify(["Example Bay, CA", "Farville"]) });
+      await entry(3, { kind: "quant" });
+      // No date of its own: the day it was first seen on the list.
+      await entry(4, { posted_at: null, company_name: "Example 100% Tau" });
+      await entry(5, { last_run_id: seeded.runs.yesterday });
+      // Held as postings: not judged yet, judged, and closed by its board while waiting.
+      await entry(6);
+      await reached(6, P.testEngineer);
+      await entry(7);
+      await reached(7, P.changed);
+      await entry(8);
+      await reached(8, P.closedWaiting);
+      await entry(9);
+      await reached(9, null);
+
+      const page = await source.listed(query(), NOW);
+      expect(page.rows.map((row) => row.title)).toEqual([
+        "Listed role 4",
+        "Listed role 9",
+        "Listed role 6",
+        "Listed role 2",
+        "Listed role 1",
+      ]);
+      expect(page.rows.map((row) => [row.postingId, row.held])).toEqual([
+        [`listed:${id(4)}`, false],
+        [`listed:${id(9)}`, false],
+        [P.testEngineer, true],
+        [`listed:${id(2)}`, false],
+        [`listed:${id(1)}`, false],
+      ]);
+      expect(page.rows[3]).toEqual({
+        postingId: `listed:${id(2)}`,
+        held: false,
+        company: "Example Sigma",
+        title: "Listed role 2",
+        locations: ["Example Bay, CA", "Farville"],
+        url: "https://jobs.example.com/2?utm_source=list",
+        kind: "data",
+        preferredLocation: true,
+        postedAt: new Date("2027-01-02T00:00:00Z"),
+        stage: "cleared",
+      });
+      expect(page.rows[0]?.postedAt).toEqual(new Date("2027-01-10T13:00:00Z"));
+      expect([page.total, page.page, page.readAt]).toEqual([5, 1, new Date("2027-01-15T13:35:00Z")]);
+      expect(Object.fromEntries(page.counts.map((each) => [each.kind, each.count]))).toEqual({
+        software: 4,
+        data: 1,
+        quant: 1,
+      });
+      // Within a week of the 15th: roles 4 and 9.
+      expect((await source.today(NOW)).listedThisWeek).toBe(2);
+    });
+
+    it("are found by section, place and search", async () => {
+      expect(await titles({ section: "quant" })).toEqual(["Listed role 3"]);
+      expect(await titles({ section: "all" })).toHaveLength(6);
+      expect(await titles({ preferred: "1" })).toEqual(["Listed role 2"]);
+      expect(await titles({ q: "example bay" })).toEqual(["Listed role 2"]);
+      expect(await titles({ q: "100%" })).toEqual(["Listed role 4"]);
+      expect(await titles({ q: "ROLE 1" })).toEqual(["Listed role 1"]);
+      expect(await titles({ q: "' or 1=1 --" })).toEqual([]);
+      const preferred = await source.listed(query({ section: "all", preferred: "1" }), NOW);
+      expect([preferred.total, preferred.counts]).toEqual([1, [{ kind: "data", count: 1 }]]);
+    });
+
+    it("come 50 to a page", async () => {
+      await admin.query(
+        `insert into job_ledger.listed_jobs
+         select 'many-' || lpad(i::text, 3, '0'), 'https://jobs.example.com/many', 'Example Upsilon', 'Many ' || i, '[]',
+                'hardware', false, '2027-01-01T00:00:00Z', '2027-01-10T13:00:00Z', '2027-01-15T13:35:00Z', $1
+         from generate_series(1, 51) as i`,
+        [seeded.runs.today],
+      );
+      const first = await source.listed(query({ section: "hardware" }), NOW);
+      const second = await source.listed(query({ section: "hardware", page: "2" }), NOW);
+      expect([first.rows.length, first.total, second.total]).toEqual([50, 51, 51]);
+      expect(second.rows.map((row) => row.title)).toEqual(["Many 51"]);
+      await admin.query("delete from job_ledger.listed_jobs where entry_id like 'many-%'");
+    });
+
+    it("become tracked jobs with a stage, under the key of Simplify's own tracker", async () => {
+      // Nothing to take away stores nothing.
+      expect(await change(1, "cleared")).toBe("unchanged");
+      expect((await admin.query("select 1 from job_ledger.outside_jobs where source_key like $1", [`%${id(1)}`])).rowCount).toBe(0);
+      expect(await change(1, "interested")).toBe("saved");
+      expect(await change(1, "interested")).toBe("unchanged");
+      // Still to apply to, so still on the list.
+      const listed = (await source.listed(query(), NOW)).rows.find((row) => row.title === "Listed role 1");
+      expect(listed).toMatchObject({ postingId: `listed:${id(1)}`, stage: "interested" });
+      expect(await change(1, "applied", "2027-01-15")).toBe("saved");
+      expect(await titles()).not.toContain("Listed role 1");
+      const tracked = (await source.applications()).filter((item) => item.title === "Listed role 1");
+      expect(tracked).toHaveLength(1);
+      expect(tracked[0]).toMatchObject({
+        outside: true,
+        company: "Example Sigma",
+        location: "Example City",
+        url: "https://jobs.example.com/1",
+        stage: "applied",
+        appliedOn: "2027-01-15",
+      });
+      expect((await source.listed(query(), NOW)).applied.map((item) => item.title)).toContain("Listed role 1");
+
+      // The same job in Simplify's export is known by its ID.
+      const exported = {
+        key: `https://simplify.jobs/jobs/click/${id(1)}`,
+        company: "Example Sigma",
+        title: "Another name for it",
+        location: null,
+        url: null,
+        stage: "applied",
+        appliedOn: "2027-01-15",
+      } as const;
+      expect((await source.planJobs([exported]))[0]?.change).toBe("none");
+
+      // Taken away, it is on the list again.
+      expect(await change(1, "cleared")).toBe("saved");
+      expect(await titles()).toContain("Listed role 1");
+      expect(await source.setStage({ postingId: "listed:no-such-entry", stage: "applied", appliedOn: "2027-01-15" })).toBe(
+        "unknown_posting",
+      );
+    });
+
+    it("take their stage along when the tool finds the posting later", async () => {
+      const before = await source.today(NOW);
+      expect(before.matches.map((item) => item.postingId)).toContain(P.robotics);
+      expect(await change(9, "applied", "2027-01-15")).toBe("saved");
+      await admin.query("update job_ledger.second_source_entries set posting_id = $1 where entry_id = $2", [P.robotics, id(9)]);
+      const after = await source.today(NOW);
+      expect(after.matches.map((item) => item.postingId)).not.toContain(P.robotics);
+      expect(after.matches).toHaveLength(before.matches.length - 1);
+      expect([after.matchesInProgress, after.dismissedMatches]).toEqual([before.matchesInProgress + 1, before.dismissedMatches]);
+      expect(await change(9, "dismissed")).toBe("saved");
+      const dismissed = await source.today(NOW);
+      expect([dismissed.matchesInProgress, dismissed.dismissedMatches]).toEqual([
+        before.matchesInProgress,
+        before.dismissedMatches + 1,
+      ]);
+      expect(await change(9, "cleared")).toBe("saved");
+      expect((await source.today(NOW)).matches).toHaveLength(before.matches.length);
+      // Judged a match, so it is on Today and no longer on the list.
+      expect(await titles()).not.toContain("Listed role 9");
+    });
+  });
+
+  describe("a job typed in", () => {
+    const typed = (changes: Partial<AddedJob> = {}): AddedJob => ({
+      key: "https://jobs.example.com/typed",
+      company: "Example Omega",
+      title: "Typed Intern",
+      location: null,
+      url: "https://jobs.example.com/typed",
+      stage: "interested",
+      appliedOn: null,
+      note: "From a friend",
+      ...changes,
+    });
+    const find = async (title: string) => (await source.applications()).find((item) => item.title === title);
+
+    it("is stored with its note, once", async () => {
+      expect(await source.addJob(typed())).toEqual({ state: "added" });
+      const found = await find("Typed Intern");
+      expect(found).toMatchObject({
+        outside: true,
+        company: "Example Omega",
+        url: "https://jobs.example.com/typed",
+        stage: "interested",
+        appliedOn: null,
+        note: "From a friend",
+      });
+      const already = { state: "already", company: "Example Omega", title: "Typed Intern", stage: "interested" };
+      // The same link, or the same role at the same company.
+      expect(await source.addJob(typed({ title: "Other name" }))).toEqual(already);
+      expect(await source.addJob(typed({ key: "k", url: null, company: "Example Omega, Inc.", title: "typed intern" }))).toEqual(already);
+
+      // Taken off the page, it can be added again, on the row it has.
+      expect(await source.setStage({ postingId: found?.postingId ?? "", stage: "cleared", appliedOn: null })).toBe("saved");
+      expect(await source.addJob(typed({ stage: "applied", appliedOn: "2027-01-12" }))).toEqual({ state: "added" });
+      expect(await find("Typed Intern")).toMatchObject({ postingId: found?.postingId, stage: "applied", appliedOn: "2027-01-12" });
+    });
+
+    it("keeps the day it was applied to under a later stage", async () => {
+      const job = typed({ key: "Example Omega | OA Intern", url: null, title: "OA Intern", note: null, stage: "oa_todo", appliedOn: "2027-01-03" });
+      expect(await source.addJob(job)).toEqual({ state: "added" });
+      expect(await find("OA Intern")).toMatchObject({ stage: "oa_todo", appliedOn: "2027-01-03", url: null, note: null });
+    });
+
+    it("is tracked as the posting when this tool holds it", async () => {
+      expect((await source.today(NOW)).matches.map((item) => item.postingId)).toContain(P.robotics);
+      const job = typed({ key: "c", url: null, company: "Example Alpha", title: "Robotics Internship (Summer 2027)", stage: "applied", appliedOn: "2027-01-14" });
+      expect(await source.addJob(job)).toEqual({ state: "added" });
+      expect(await find("Robotics Internship (Summer 2027)")).toBeUndefined();
+      expect(await find("Robotics Intern")).toMatchObject({
+        postingId: P.robotics,
+        outside: false,
+        stage: "applied",
+        appliedOn: "2027-01-14",
+        note: "From a friend",
+      });
+      expect((await source.today(NOW)).matches.map((item) => item.postingId)).not.toContain(P.robotics);
+      // The posting has a stage now, so the same role is here already.
+      const again = typed({ key: "d", url: null, company: "Example Alpha", title: "Robotics Intern, 2027" });
+      expect(await source.addJob(again)).toMatchObject({ state: "added" });
+      expect(await source.addJob({ ...again, key: "e", title: "Robotics Intern" })).toMatchObject({ state: "already", stage: "applied" });
     });
   });
 });

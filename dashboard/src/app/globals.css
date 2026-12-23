@@ -321,3 +321,30 @@ details summary {
   cursor: pointer;
   margin: 0.5rem 0;
 }
+
+.add-job form {
+  display: grid;
+  gap: 0.5rem;
+  max-width: 32rem;
+  margin: 0.5rem 0 1rem;
+}
+
+.add-job label {
+  display: grid;
+  gap: 0.15rem;
+}
+
+.add-job input,
+.add-job select {
+  width: 100%;
+  font: inherit;
+  padding: 0.3rem 0.4rem;
+  color: var(--text);
+  background: var(--back);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+
+.add-job button {
+  justify-self: start;
+}

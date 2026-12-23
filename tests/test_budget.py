@@ -16,11 +16,13 @@ from job_ledger.budget import (
     MAX_BUDGET,
     MONTHLY_BUDGET_REACHED,
     PREP_RUN_CAP_VARIABLE,
+    RATE_RUN_CAP_VARIABLE,
     WINDOW,
     Ledger,
     Limits,
     limits_from_env,
     prep_run_cap_from_env,
+    rate_run_cap_from_env,
 )
 from job_ledger.claude import Usage
 from job_ledger.config import ConfigError
@@ -177,6 +179,14 @@ def test_the_budget_binds_at_35() -> None:
     ledger = Ledger(limits(), window_all=Decimal("34.90"), window_matching=Decimal("10"))
     # 34.90 + 0.115 = 35.015 > 35
     assert ledger.refusal(Decimal("0.115")) == MONTHLY_BUDGET_REACHED
+
+
+def test_rating_has_its_own_cap() -> None:
+    assert rate_run_cap_from_env({}) == Decimal("2.00")
+    assert rate_run_cap_from_env({RATE_RUN_CAP_VARIABLE: "0.50"}) == Decimal("0.50")
+    for bad in ("1.005", "-1", "two", "1000"):
+        with pytest.raises(ConfigError, match=RATE_RUN_CAP_VARIABLE):
+            rate_run_cap_from_env({RATE_RUN_CAP_VARIABLE: bad})
 
 
 def test_prep_has_its_own_cap_and_no_share() -> None:

@@ -479,6 +479,8 @@ def test_migrate_applies_once_then_has_nothing_to_do(
         "applied 0009_labels\n"
         "applied 0010_miss_rate\n"
         "applied 0011_revealed_boards\n"
+        "applied 0012_application_stages\n"
+        "applied 0013_ratings\n"
     )
     assert cli.main(["migrate"]) == cli.EXIT_OK
     assert capsys.readouterr().out == "nothing to apply: the database is up to date\n"
@@ -490,7 +492,7 @@ def test_discover_before_migrate_stops_before_any_request(
 ) -> None:
     assert cli.main(["discover", "--companies", str(companies)]) == cli.EXIT_DATABASE
     assert (
-        "11 migration(s) behind the code: run the migrate command first" in capsys.readouterr().err
+        "13 migration(s) behind the code: run the migrate command first" in capsys.readouterr().err
     )
     assert wire.requests == []
 
@@ -690,7 +692,7 @@ def test_decide_judges_the_open_postings_and_reports_the_spending(
     assert memory_db.keys == [KEY]
     assert len(memory_db.claude.create_calls) == 3
     data = json.loads(report_path.read_text(encoding="utf-8"))
-    assert data["report_version"] == 8
+    assert data["report_version"] == 9
     assert data["decisions"]["computed"] is True
     assert data["decisions"]["candidates"] == 3
     assert data["decisions"]["model"] == {"match": 2, "no_match": 1}
@@ -966,6 +968,65 @@ def test_a_refusal_while_drafting_sets_the_exit_code(
     monkeypatch.setattr(cli, "READ_FLOOR", timedelta(0))
     memory_db.claude.replies = [ApiFailure(ApiFailureKind.NO_API_CREDIT, http_status=402)]
     assert decide(companies, "--draft") == cli.EXIT_API_REFUSED
+
+
+# --- discover --rate ---------------------------------------------------------------
+
+
+def test_the_ratings_come_last_and_are_reported_as_counts(
+    companies: Path,
+    memory_db: MemoryDatabase,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    secret = json.dumps(
+        {
+            "experience_reason": "SENTINEL-WHY builds a service.",
+            "experience": 5,
+            "chance_reason": "SENTINEL-WHY asks for one language.",
+            "chance": 2,
+        }
+    )
+    matched = [model_reply("match"), model_reply("match"), model_reply("no_match")]
+    memory_db.claude.replies = [*matched, *[scenario.rating_reply(text=secret)] * 2]
+    report_path, summary_path = tmp_path / "report.json", tmp_path / "summary.md"
+    arguments = ["--report-json", str(report_path), "--summary-file", str(summary_path)]
+    # The matches of this very run are rated: the ratings follow the decisions.
+    assert decide(companies, "--rate", *arguments) == cli.EXIT_OK
+    assert len(memory_db.store.ratings) == 2
+    written = capsys.readouterr()
+    report_text = report_path.read_text(encoding="utf-8")
+    data = json.loads(report_text)["rating"]
+    assert (data["computed"], data["matches_to_rate"], data["rated"]) == (True, 2, 2)
+    assert data["spending"]["run_cap_usd"] == "2.00"
+    assert "Rating:   2 matches to rate, 2 rated" in written.out
+    everything = report_text + summary_path.read_text(encoding="utf-8") + written.out + written.err
+    for private in ("SENTINEL", *memory_db.store.postings):
+        assert private not in everything
+
+
+def test_rate_needs_decide_and_a_cap_that_can_be_read(
+    companies: Path,
+    wire: Wire,
+    memory_db: MemoryDatabase,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main(["discover", "--companies", str(companies), "--rate"]) == cli.EXIT_USAGE
+    assert "--rate uses the settings of --decide" in capsys.readouterr().err
+    monkeypatch.setenv("RATE_RUN_CAP_USD", "lots")
+    assert decide(companies, "--rate") == cli.EXIT_USAGE
+    assert "RATE_RUN_CAP_USD" in capsys.readouterr().err
+    assert wire.requests == []
+
+
+def test_a_refusal_while_rating_sets_the_exit_code(
+    companies: Path, memory_db: MemoryDatabase
+) -> None:
+    refused = ApiFailure(ApiFailureKind.NO_API_CREDIT, http_status=402)
+    memory_db.claude.replies = [*[model_reply("match")] * 3, refused]
+    assert decide(companies, "--rate") == cli.EXIT_API_REFUSED
+    assert len(memory_db.store.decisions) == 3
 
 
 # --- discover --miss-rate ---------------------------------------------------------

@@ -232,6 +232,15 @@ def test_nothing_is_read_or_sent_without_a_request() -> None:
     assert (summary.requests, claude.calls, forms.built) == (0, [], 0)
 
 
+def test_a_request_counts_while_interested_and_not_once_the_stage_moves_on() -> None:
+    store = asked(1, 2, 3)
+    store.mark(ID[1], "oa_todo")
+    store.mark(ID[2], "interested")
+    store.mark(ID[3], "rejected")
+    draft_once(store, FakeClaude(answers()))
+    assert only(store).posting_id == ID[2]
+
+
 def test_a_request_counts_only_while_the_posting_is_shortlisted_or_applied() -> None:
     store = asked(1, 2, 3)
     store.mark(ID[1], "dismissed")

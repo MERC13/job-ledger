@@ -17,6 +17,7 @@ import scenario
 from fakes import EXAMPLE_USAGE, START, FakeClaude, MemoryStore, model_reply
 from job_ledger import packet, prep
 from job_ledger.claude import ApiFailure, ApiFailureKind, Citation, Usage
+from job_ledger.owner import ENDS_PREP, STAGE_LABELS
 from job_ledger.prep import PacketRow, PrepSummary
 from job_ledger.pricing import reserve_usd
 from scenario import (
@@ -216,6 +217,21 @@ def test_nothing_is_fetched_or_sent_without_a_shortlisted_posting() -> None:
     claude, reader = FakeClaude(), FakeReader()
     summary = prep_once(store, claude, reader)
     assert (summary.requests, summary.made, claude.calls, reader.built) == (0, 0, [], [])
+
+
+def test_the_stages_of_the_dashboard_never_ask_for_a_packet() -> None:
+    for status in STAGE_LABELS:
+        store = MemoryStore()
+        store.mark(ID[1], status)
+        assert prep_once(store, FakeClaude()).requests == 0, status
+
+
+def test_a_shortlist_counts_until_the_application_is_over() -> None:
+    for status in STAGE_LABELS:
+        store = marked(1)
+        store.mark(ID[1], status)
+        summary = prep_once(store, FakeClaude(answers()))
+        assert summary.requests == (0 if status in ENDS_PREP else 1), status
 
 
 def test_a_finished_packet_is_not_made_again_until_something_changes() -> None:

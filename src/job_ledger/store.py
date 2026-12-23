@@ -23,6 +23,7 @@ from psycopg.types.json import Jsonb
 from job_ledger.boards import Validator
 from job_ledger.config import ConfigError
 from job_ledger.models import BoardConfig, BoardRecord, Outcome, Posting
+from job_ledger.owner import DRAFTABLE, ENDS_PREP, UNDECIDED_STAGES
 from job_ledger.rules import PostingText
 from job_ledger.sync import StoredPosting, SyncPlan
 
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
     from job_ledger.drafts import ApplicationRequest, ApplicationRow
     from job_ledger.matcher import MatcherVersion
     from job_ledger.prep import PacketRow, PrepRequest
+    from job_ledger.rating import RatingRequest, RatingRow
     from job_ledger.retention import RemovedTexts, StorageSizes, TextCounts
 
 # An arbitrary constant: only one discovery run writes at a time.
@@ -532,8 +534,9 @@ group by d.not_decided_cause
 
 # --- Prep packets (milestone 7) ------------------------------------------------
 
-# The postings the owner shortlisted and has not dismissed or unmarked since,
-# the oldest shortlist first (A93). Marking one applied keeps its request.
+# The postings the owner shortlisted and has not given one of
+# owner.ENDS_PREP since, the oldest shortlist first (A93, A124). Marking one
+# applied, or a later stage of its application, keeps its request.
 # With each come the owner's addresses and the requests its packets answer.
 _PREP_REQUESTS = """
 with shortlists as (
@@ -565,7 +568,7 @@ where not exists (
     select 1 from job_ledger.owner_status later
     where later.posting_id = w.posting_id
         and later.owner_status_id > w.shortlist_id
-        and later.status in ('dismissed', 'cleared')
+        and later.status = any(%s::text[])
 )
 order by w.shortlist_id
 """
@@ -609,8 +612,8 @@ values (
 
 # --- Applications (milestone 8) ------------------------------------------------
 
-# Each posting's latest request, while the posting is shortlisted or applied,
-# the oldest first (A100). An earlier request that a later one replaced is
+# Each posting's latest request, while its status is one of owner.DRAFTABLE,
+# the oldest first (A100, A124). An earlier request that a later one replaced is
 # never answered.
 _APPLICATION_REQUESTS = """
 select r.request_id, p.posting_id, p.content_hash, b.ats, b.token, p.external_id,
@@ -628,7 +631,7 @@ from (
 join job_ledger.current_owner_status s on s.posting_id = r.posting_id
 join job_ledger.postings p on p.posting_id = r.posting_id
 join job_ledger.boards b on b.board_id = p.board_id
-where s.status in ('shortlisted', 'applied')
+where s.status = any(%s::text[])
 order by r.request_id
 """
 
@@ -653,6 +656,44 @@ values (
     %(application_id)s, %(position)s, %(label)s, %(required)s, %(field_type)s, %(options)s,
     %(category)s, %(outcome)s, %(sentences)s
 )
+"""
+
+
+# --- Ratings of the matches ------------------------------------------------------
+
+# The open matches the owner has not applied to or put aside, without an
+# answer from this rater for their present content; the most recently posted
+# first (A126). The vendor's date can be later than the first read, for a
+# posting that was edited, so the earlier of the two counts.
+_RATING_REQUESTS = """
+select p.posting_id, p.content_hash, b.company_name, least(p.vendor_date, p.first_seen_at),
+    p.title, p.employment_type, p.description_text, p.location, p.locations, p.workplace_type
+from job_ledger.open_postings p
+join job_ledger.boards b on b.board_id = p.board_id
+join job_ledger.current_decisions d on d.posting_id = p.posting_id
+left join job_ledger.current_owner_status s on s.posting_id = p.posting_id
+where d.outcome = 'match'
+    and coalesce(s.status, 'cleared') = any(%(stages)s::text[])
+    and not exists (
+        select 1 from job_ledger.ratings r
+        where r.posting_id = p.posting_id
+            and r.content_hash = p.content_hash
+            and r.rater_version = %(version)s
+    )
+order by least(p.vendor_date, p.first_seen_at) desc, p.posting_id collate "C"
+"""
+
+_INSERT_RATING = """
+insert into job_ledger.ratings (
+    posting_id, run_id, rated_at, content_hash, rater_version, model,
+    experience, experience_reason, chance, chance_reason, not_rated_cause, api_call_id
+)
+values (
+    %(posting_id)s, %(run_id)s, %(rated_at)s, %(content_hash)s, %(rater_version)s, %(model)s,
+    %(experience)s, %(experience_reason)s, %(chance)s, %(chance_reason)s, %(not_rated_cause)s,
+    %(api_call_id)s
+)
+returning rating_id
 """
 
 
@@ -1117,7 +1158,7 @@ class PgStore:
                 owner_urls=tuple(row[13]),
                 finished=frozenset((int(shortlist), *rest) for shortlist, *rest in row[14]),
             )
-            for row in self._conn.execute(_PREP_REQUESTS).fetchall()
+            for row in self._conn.execute(_PREP_REQUESTS, (list(ENDS_PREP),)).fetchall()
         ]
 
     def record_packet(self, run_id: int, packet: PacketRow) -> int:
@@ -1177,7 +1218,7 @@ class PgStore:
                 pasted=None if row[13] is None else tuple(row[13]),
                 is_finished=row[14],
             )
-            for row in self._conn.execute(_APPLICATION_REQUESTS).fetchall()
+            for row in self._conn.execute(_APPLICATION_REQUESTS, (list(DRAFTABLE),)).fetchall()
         ]
 
     def record_application(self, run_id: int, application: ApplicationRow) -> int:
@@ -1232,6 +1273,47 @@ class PgStore:
                 ],
             )
         return application_id
+
+    # --- ratings of the matches -----------------------------------------------------
+
+    def rating_requests(self, rater_version: str) -> list[RatingRequest]:
+        from job_ledger.rating import RatingRequest
+
+        return [
+            RatingRequest(
+                posting_id=row[0],
+                content_hash=row[1],
+                company=row[2],
+                posted_at=row[3],
+                text=PostingText(
+                    title=row[4],
+                    employment_type=row[5],
+                    description=row[6],
+                    location=row[7],
+                    locations=tuple(row[8]),
+                    workplace_type=row[9],
+                ),
+            )
+            for row in self._conn.execute(
+                _RATING_REQUESTS, {"version": rater_version, "stages": list(UNDECIDED_STAGES)}
+            ).fetchall()
+        ]
+
+    def record_rating(self, run_id: int, rating: RatingRow) -> int:
+        scores = rating.scores
+        row = self._conn.execute(
+            _INSERT_RATING,
+            {
+                **_fields(rating),
+                "run_id": run_id,
+                "experience": scores.experience if scores else None,
+                "experience_reason": scores.experience_reason if scores else None,
+                "chance": scores.chance if scores else None,
+                "chance_reason": scores.chance_reason if scores else None,
+            },
+        ).fetchone()
+        assert row is not None
+        return int(row[0])
 
     # --- text retention (storage milestone) -------------------------------------
 

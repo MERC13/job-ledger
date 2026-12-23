@@ -87,6 +87,29 @@ def test_a_mark_is_the_same_only_with_the_same_detail() -> None:
         "dismissed: Too far."
     )
     assert owner.describe(owner.Status("cleared", None, None, moment)) == "unmarked"
+    # The dashboard's menu dismisses without a reason, and has stages of its own.
+    assert owner.describe(owner.Status("dismissed", None, None, moment)) == "dismissed"
+    assert owner.describe(owner.Status("oa_todo", None, None, moment)) == "OA to do"
+
+
+def test_what_each_stage_does_to_a_prep_packet_a_draft_and_a_rating() -> None:
+    every = {*owner.STAGE_LABELS, *owner.MARKED_COUNTS, "cleared"}
+    for rule in (owner.ENDS_PREP, owner.DRAFTABLE, owner.UNDECIDED_STAGES):
+        assert set(rule) < every
+    # Only "shortlisted", which the dashboard never writes, asks for a packet.
+    assert "shortlisted" not in owner.STAGE_LABELS
+    going_on = every - set(owner.ENDS_PREP) - {"shortlisted"}
+    assert going_on == {
+        "applied",
+        "oa_todo",
+        "oa_done",
+        "interview_upcoming",
+        "interview_1_done",
+        "interview_2_done",
+        "interview_3_done",
+        "offer_waiting",
+        "offer_given",
+    }
 
 
 @pytest.mark.parametrize(

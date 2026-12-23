@@ -112,6 +112,11 @@ def test_the_requests_are_the_same_in_both_stores(desk: Desk) -> None:
             [("mark", 3, "applied"), ("add", 1, GONE_URL), ("mark", 2, "applied")],
             [("mark", 1, "dismissed"), ("mark", 3, "shortlisted")],
             [("mark", 1, "shortlisted"), ("mark", 3, "cleared")],
+            # Stages set on the dashboard: an interview keeps a request, and
+            # "interested" and "rejected" end it.
+            [("mark", 1, "interview_upcoming"), ("mark", 2, "oa_todo")],
+            [("mark", 1, "rejected"), ("mark", 3, "shortlisted")],
+            [("mark", 3, "interested")],
         ]
         seen = []
         for day, step in enumerate(steps):
@@ -132,13 +137,23 @@ def test_the_requests_are_the_same_in_both_stores(desk: Desk) -> None:
     memory = MemoryStore()
     expected = script(memory, memory)
     assert script(desk.store, desk) == expected
-    assert [[S_number(each) for each in day] for day in expected] == [[3, 1], [3, 1], [3], [1], [1]]
+    assert [[S_number(each) for each in day] for day in expected] == [
+        [3, 1],
+        [3, 1],
+        [3],
+        [1],
+        [1],
+        [3],
+        [],
+        [],
+    ]
     assert [each.is_finished for day in expected for each in day] == [
         *(False, False),
         *(True, False),
         False,
-        # The new shortlist asks for a new packet, which the last run made.
+        # The new shortlist asks for a new packet, which that run made.
         *(False, True),
+        False,
     ]
 
 

@@ -33,12 +33,12 @@ from job_ledger.applying.questions import (
     UPLOAD,
     WORK_AUTHORIZATION,
 )
+from job_ledger.claude.pricing import usd
 from job_ledger.errors import ConfigError
 from job_ledger.matching.preferences import Preferences
 from job_ledger.owner.owner import Posting, name_of, when
 from job_ledger.owner.packet_view import _line
 from job_ledger.owner.tailor import Tailored
-from job_ledger.report import usd
 
 RESUME_FILE, PDF_FILE, ANSWERS_FILE = "resume.yaml", "resume.pdf", "answers.md"
 FILES = (RESUME_FILE, PDF_FILE, ANSWERS_FILE)

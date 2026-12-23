@@ -27,7 +27,6 @@ from fakes import (
     MemoryStore,
     model_reply,
 )
-from job_ledger import report
 from job_ledger.claude.budget import month_start
 from job_ledger.claude.messages import ApiFailure, ApiFailureKind, ModelReply, ModelRequest, Usage
 from job_ledger.discovery.discovery import run_discovery
@@ -37,6 +36,7 @@ from job_ledger.matching.decide import NOT_DECIDED_CAUSES, DecisionSummary, run_
 from job_ledger.matching.matcher import MAX_DESCRIPTION_CHARS, PREFERRED_LOCATION
 from job_ledger.matching.settings import MatchSettings, settings_from_env
 from job_ledger.models import Posting
+from job_ledger.report import report
 
 ID = scenario.STORY_ID
 intern = scenario.intern

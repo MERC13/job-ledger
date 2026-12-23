@@ -26,7 +26,7 @@ from job_ledger.matching.profile import build_profile, profile_fingerprint
 from job_ledger.matching.rating import rater_version
 from job_ledger.owner.labels import rubric_fingerprint
 from job_ledger.prep.packet import prep_version, sources_key
-from job_ledger.revealed import store_rule
+from job_ledger.public_list.revealed import store_rule
 from test_profile import resume
 
 MODEL = "claude-opus-5-5"

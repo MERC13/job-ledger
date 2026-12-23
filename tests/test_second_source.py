@@ -15,18 +15,15 @@ from job_ledger import cli
 from job_ledger.boards.links import LinkError
 from job_ledger.errors import ConfigError
 from job_ledger.models import ErrorKind, FetchError
-from job_ledger.second_source import (
+from job_ledger.public_list.compare import FeedJob, ListedJob, compare
+from job_ledger.public_list.entries import (
     LIST_HOST,
     MAX_TEXT,
-    FeedJob,
-    ListedJob,
     PostingLink,
-    compare,
     parse_list,
     posting_from_link,
-    read_list,
-    url_from_env,
 )
+from job_ledger.public_list.second_source import read_list, url_from_env
 from job_ledger.web.http import PoliteClient, RobotsFile
 from scenario import LIST_URL, FakeList, list_entry, on_board
 

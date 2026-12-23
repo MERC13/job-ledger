@@ -6,7 +6,7 @@ import random
 
 import pytest
 
-from job_ledger.estimate import MIN_OVERLAP, estimate
+from job_ledger.public_list.estimate import MIN_OVERLAP, estimate
 
 
 def test_the_worked_example_of_spec_6_2() -> None:

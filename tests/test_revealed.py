@@ -12,7 +12,6 @@ from typing import Any
 import pytest
 
 from fakes import START, CountingClient, FakeSource, MemoryStore, board, posting
-from job_ledger import report
 from job_ledger.boards.company_list import listed_keys
 from job_ledger.discovery.discovery import run_discovery
 from job_ledger.discovery.results import RunReport
@@ -20,7 +19,8 @@ from job_ledger.discovery.state import Sweep
 from job_ledger.errors import ConfigError
 from job_ledger.matching.preferences import parse_preferences
 from job_ledger.models import BoardConfig, ErrorKind, FetchError, Outcome, Posting
-from job_ledger.revealed import _spread, store_rule
+from job_ledger.public_list.revealed import _spread, store_rule
+from job_ledger.report import report
 from scenario import STORY_PREFERENCES, story_settings
 
 OWN = board("greenhouse", "ownco", company="Own Co", index=1)
@@ -94,7 +94,7 @@ def test_the_rule_changes_with_the_preferences_and_the_word_lists(
     wider = STORY_PREFERENCES.replace("[roles]", '[roles]\ntitle_words = ["analyst"]')
     assert wider != STORY_PREFERENCES
     assert store_rule(parse_preferences(wider)).fingerprint != first
-    monkeypatch.setattr("job_ledger.revealed.rules_hash", lambda: "other word lists")
+    monkeypatch.setattr("job_ledger.public_list.revealed.rules_hash", lambda: "other word lists")
     assert store_rule(prefs).fingerprint != first
 
 

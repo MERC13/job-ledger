@@ -10,13 +10,13 @@ import psycopg
 import pytest
 
 from fakes import CountingClient, FakeSource, posting
-from job_ledger import revealed
 from job_ledger.boards.links import BoardLink
 from job_ledger.discovery.discovery import run_discovery
 from job_ledger.discovery.results import RunReport
 from job_ledger.migrate import migrate
 from job_ledger.models import BoardConfig, ErrorKind, FetchError
-from job_ledger.second_source import MissRateSummary, run_miss_rate
+from job_ledger.public_list import revealed
+from job_ledger.public_list.second_source import MissRateSummary, run_miss_rate
 from job_ledger.storage.store import PgStore
 from scenario import (
     LIST_START,

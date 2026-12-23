@@ -1007,7 +1007,7 @@ def compare_once(
     conn: Any, postings: Any, content: Any, *, days: float = 0, boards: Any = (LISTED,), **more: Any
 ) -> Any:
     """Read the board, then compare it with the list, as the daily run does. Returns the summary."""
-    from job_ledger.second_source import run_miss_rate
+    from job_ledger.public_list.second_source import run_miss_rate
     from job_ledger.storage.store import PgStore
 
     moment = LIST_START + timedelta(days=days)

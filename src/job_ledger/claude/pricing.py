@@ -139,3 +139,9 @@ def cost_usd(model: str, usage: Usage) -> Decimal:
     if usage.inference_geo not in _STANDARD_REGIONS:
         total *= REGIONAL_MULTIPLIER
     return round_up(total / _MILLION)
+
+
+def usd(amount: Decimal) -> str:
+    """An amount in dollars, with two to six decimal places: ``0.1392``, ``35.00``."""
+    whole, _, places = f"{amount.quantize(Decimal('0.000001')):f}".partition(".")
+    return f"{whole}.{places.rstrip('0').ljust(2, '0')}"

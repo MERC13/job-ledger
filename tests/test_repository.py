@@ -44,7 +44,7 @@ from job_ledger.matching.settings import (
     settings_from_env,
 )
 from job_ledger.prep.prep import prep_settings
-from job_ledger.second_source import URL_VARIABLE, url_from_env
+from job_ledger.public_list.second_source import URL_VARIABLE, url_from_env
 from job_ledger.web.http import ALLOWED_HOSTS
 
 ROOT = Path(__file__).resolve().parents[1]

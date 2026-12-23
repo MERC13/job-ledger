@@ -27,7 +27,6 @@ from fakes import (
     model_reply,
     posting,
 )
-from job_ledger import report
 from job_ledger.boards import READ_VERSION, Validator
 from job_ledger.claude.budget import SpendTotals
 from job_ledger.claude.messages import Usage
@@ -44,6 +43,7 @@ from job_ledger.migrate import (
     pending_migrations,
 )
 from job_ledger.models import BoardConfig, BoardRecord, ErrorKind, FetchError, Outcome
+from job_ledger.report import report
 from job_ledger.storage import decisions
 from job_ledger.storage.connection import RunInProgress, RunLockError
 from job_ledger.storage.store import PgStore

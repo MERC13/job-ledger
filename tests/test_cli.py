@@ -24,9 +24,9 @@ from job_ledger.applying.questions import make_question
 from job_ledger.boards.company_list import load_boards
 from job_ledger.claude.messages import ApiFailure, ApiFailureKind
 from job_ledger.discovery.state import Sweep
-from job_ledger.estimate import estimate
 from job_ledger.models import BoardConfig
-from job_ledger.second_source import MissRateSummary
+from job_ledger.public_list.estimate import estimate
+from job_ledger.public_list.second_source import MissRateSummary
 from job_ledger.storage.connection import RUN_LOCK_KEY
 from job_ledger.web.http import DEFAULT_USER_AGENT, Limits, PoliteClient
 
@@ -1070,8 +1070,8 @@ def test_the_list_is_checked_after_the_boards_and_before_any_claude_call(
         return a_miss_rate()
 
     monkeypatch.setenv("SECOND_SOURCE_URL", scenario.LIST_URL)
-    monkeypatch.setattr("job_ledger.second_source.run_miss_rate", check)
-    monkeypatch.setattr("job_ledger.revealed.boards_to_read", no_revealed_board)
+    monkeypatch.setattr("job_ledger.public_list.second_source.run_miss_rate", check)
+    monkeypatch.setattr("job_ledger.public_list.revealed.boards_to_read", no_revealed_board)
     monkeypatch.setattr(MemoryStore, "connection", "the run's connection", raising=False)
     memory_db.claude.replies = [model_reply("match")] * 3
     report_path, summary_path = tmp_path / "report.json", tmp_path / "summary.md"
@@ -1108,8 +1108,10 @@ def test_the_revealed_boards_are_read_after_the_owners_and_judged(
         return Sweep((found,), lambda posting: False, gone=2, over_limit=3)
 
     monkeypatch.setenv("SECOND_SOURCE_URL", scenario.LIST_URL)
-    monkeypatch.setattr("job_ledger.second_source.run_miss_rate", lambda **given: a_miss_rate())
-    monkeypatch.setattr("job_ledger.revealed.boards_to_read", sweep)
+    monkeypatch.setattr(
+        "job_ledger.public_list.second_source.run_miss_rate", lambda **given: a_miss_rate()
+    )
+    monkeypatch.setattr("job_ledger.public_list.revealed.boards_to_read", sweep)
     monkeypatch.setattr(MemoryStore, "connection", "the run's connection", raising=False)
     memory_db.claude.replies = [model_reply("match")] * 3
     report_path = tmp_path / "report.json"
@@ -1194,8 +1196,8 @@ def test_a_fault_while_comparing_fails_the_run_after_the_decisions(
         raise RuntimeError("invented")
 
     monkeypatch.setenv("SECOND_SOURCE_URL", scenario.LIST_URL)
-    monkeypatch.setattr("job_ledger.second_source.run_miss_rate", fail)
-    monkeypatch.setattr("job_ledger.revealed.boards_to_read", no_revealed_board)
+    monkeypatch.setattr("job_ledger.public_list.second_source.run_miss_rate", fail)
+    monkeypatch.setattr("job_ledger.public_list.revealed.boards_to_read", no_revealed_board)
     monkeypatch.setattr(MemoryStore, "connection", None, raising=False)
     memory_db.claude.replies = [model_reply("match")] * 3
     assert decide(companies, "--miss-rate", "--prep", "--draft") == cli.EXIT_INTERNAL

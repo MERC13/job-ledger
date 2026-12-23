@@ -43,7 +43,7 @@ from typing import TYPE_CHECKING, Any
 
 import psycopg
 
-from job_ledger import __version__, report, stages
+from job_ledger import __version__, stages
 from job_ledger.applying.questions import read_pasted
 from job_ledger.boards import ADAPTERS
 from job_ledger.boards.company_list import listed_keys, parse_list_text, read_list_text
@@ -68,6 +68,8 @@ from job_ledger.models import BoardConfig, BoardRecord
 from job_ledger.owner import labels, owner
 from job_ledger.prep import sources
 from job_ledger.prep.sources import PageReader, check_source_url
+from job_ledger.report import report
+from job_ledger.report.boards import board_line
 from job_ledger.storage.connection import RunLockError
 from job_ledger.storage.decisions import RemovedTextError
 from job_ledger.storage.store import PgStore
@@ -83,7 +85,7 @@ if TYPE_CHECKING:
     from job_ledger.matching.rating import RateSettings, RatingSummary
     from job_ledger.matching.settings import MatchSettings
     from job_ledger.prep.prep import PrepSettings, PrepSummary
-    from job_ledger.second_source import ListClient, MissRateSummary
+    from job_ledger.public_list.second_source import ListClient, MissRateSummary
 
 EXIT_OK, EXIT_RUN_FAILED, EXIT_USAGE, EXIT_DATABASE, EXIT_INTERNAL = 0, 1, 2, 3, 4
 EXIT_API_REFUSED = 5
@@ -553,7 +555,7 @@ def make_forms(*, user_agent: str) -> FormSource:
 
 def make_list_client(*, user_agent: str) -> ListClient:
     """The client the public list is read with (SPEC.md A18). Tests replace this with a fake one."""
-    from job_ledger.second_source import LIST_HOST
+    from job_ledger.public_list.entries import LIST_HOST
 
     return PoliteClient(user_agent=user_agent, allowed_hosts=frozenset({LIST_HOST}))
 
@@ -1293,7 +1295,7 @@ def _discover(args: argparse.Namespace) -> int:
     list_url: str | None = None
     miss_rate: MissRateSummary | None = None
     if args.miss_rate:
-        from job_ledger.second_source import URL_VARIABLE, MissRateSummary, url_from_env
+        from job_ledger.public_list.second_source import URL_VARIABLE, MissRateSummary, url_from_env
 
         list_url = url_from_env(os.environ)
         if settings is None:
@@ -1307,7 +1309,7 @@ def _discover(args: argparse.Namespace) -> int:
     def progress(record: BoardRecord) -> None:
         nonlocal position
         position += 1
-        line = report.board_line(record, position, total, show_names=args.show_names)
+        line = board_line(record, position, total, show_names=args.show_names)
         print(line, file=sys.stderr, flush=True)
 
     def decide_postings(store: PgStore, run_id: int) -> None:
@@ -1367,7 +1369,7 @@ def _discover(args: argparse.Namespace) -> int:
     def check_against_list(store: PgStore, run_id: int) -> None:
         nonlocal miss_rate
         if settings is not None and list_url is not None:
-            from job_ledger.second_source import run_miss_rate
+            from job_ledger.public_list.second_source import run_miss_rate
 
             miss_rate = run_miss_rate(
                 conn=store.connection,
@@ -1411,7 +1413,7 @@ def _discover(args: argparse.Namespace) -> int:
             # Called after the last board, while the run still holds its lock.
             hook = functools.partial(after_boards, store)
             if list_url is not None:
-                from job_ledger.revealed import boards_to_read
+                from job_ledger.public_list.revealed import boards_to_read
 
                 sweep = boards_to_read(
                     store.connection,

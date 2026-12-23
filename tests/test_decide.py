@@ -350,17 +350,65 @@ def test_an_unset_budget_needs_no_key() -> None:
 
 def test_the_matching_share_stops_matching_before_the_budget_does() -> None:
     desk = Desk(interns(1, 2))
-    seed_call(desk.store, "24.90")
+    seed_call(desk.store, "16.58")
     seed_call(desk.store, "0.05", purpose="prep")
     claude = FakeClaude()
     summary = desk.run(story_settings(), claude)
-    # 24.95 + 0.115 is within the $35 budget; 24.90 + 0.115 is over the $25 share.
+    # 16.63 + 0.115 is within the $35 budget. Both postings were there on the first
+    # read, so they may use $16.67 of the $25 share, and 16.58 + 0.115 is over it.
     assert len(claude.count_calls) == 1 and claude.create_calls == []
     assert [desk.outcome(n)[1] for n in (1, 2)] == ["matching_share_reached"] * 2
     receipt = summary.spending
     assert receipt is not None
-    assert (receipt.window_total, receipt.window_matching) == (Decimal("24.95"), Decimal("24.90"))
+    assert (receipt.window_total, receipt.window_matching) == (Decimal("16.63"), Decimal("16.58"))
     assert receipt.window_calls == 2
+    assert (receipt.share, receipt.kept_for_new) == (Decimal("25"), Decimal("8.33"))
+
+
+def test_new_postings_are_judged_when_the_backlog_has_used_its_part() -> None:
+    desk = Desk(interns(1, 2))
+    seed_call(desk.store, "16.60")
+    claude = FakeClaude()
+    desk.run(story_settings(), claude)
+    # 16.60 + 0.08 is over $16.67 already, so not even the tokens are counted.
+    assert claude.calls == []
+    assert [desk.outcome(n)[1] for n in (1, 2)] == ["matching_share_reached"] * 2
+    # 3 and 4 are new the next day: they may use the third that was kept.
+    desk.set_postings(interns(1, 2, 3, 4))
+    claude = FakeClaude([model_reply(), model_reply("no_match", "level")])
+    summary = desk.run(story_settings(), claude)
+    assert len(claude.create_calls) == 2
+    assert {desk.outcome(n)[0] for n in (3, 4)} == {"match", "no_match"}
+    assert [desk.outcome(n)[1] for n in (1, 2)] == ["matching_share_reached"] * 2
+    assert summary.spending is not None
+    assert summary.spending.stopped == "matching_share_reached"
+
+
+def test_the_whole_share_binds_new_postings_too() -> None:
+    desk = Desk(interns(1))
+    seed_call(desk.store, "24.90")
+    desk.run(story_settings(), FakeClaude())
+    desk.set_postings(interns(1, 2))
+    claude = FakeClaude()
+    desk.run(story_settings(), claude)
+    # 24.90 + 0.08 fits, so the tokens are counted; 24.90 + 0.115 does not.
+    assert len(claude.count_calls) == 1 and claude.create_calls == []
+    assert desk.outcome(2) == ("not_decided", "matching_share_reached")
+
+
+def test_a_new_posting_that_was_not_judged_stays_new() -> None:
+    desk = Desk(interns(1))
+    seed_call(desk.store, "16.60")
+    desk.run(story_settings(), FakeClaude())
+    desk.set_postings(interns(1, 2))
+    down = [ApiFailure(ApiFailureKind.UNAVAILABLE, http_status=529)]
+    desk.run(story_settings(), FakeClaude(down))
+    assert desk.outcome(2) == ("not_decided", "api_unavailable")
+    # The day after, no event names it, and it still may use what is kept.
+    claude = FakeClaude([model_reply()])
+    desk.run(story_settings(), claude)
+    assert desk.outcome(2) == ("match", "model")
+    assert desk.outcome(1) == ("not_decided", "matching_share_reached")
 
 
 def test_the_budget_is_checked_before_the_share() -> None:
@@ -383,14 +431,15 @@ def test_spending_older_than_31_days_no_longer_counts() -> None:
 
 def test_a_second_run_started_by_hand_sees_the_first_runs_spending() -> None:
     desk = Desk(interns(1, 2))
-    budget = story_settings(CLAUDE_MONTHLY_BUDGET_USD="0.12")
+    budget = story_settings(CLAUDE_MONTHLY_BUDGET_USD="0.18")
     first = FakeClaude([model_reply()])
     desk.run(budget, first)
     assert desk.outcome(1) == ("match", "model")
-    assert desk.outcome(2) == ("not_decided", "monthly_budget_reached")
+    assert desk.outcome(2) == ("not_decided", "matching_share_reached")
     second = FakeClaude()
     summary = desk.run(budget, second, triggered_by="manual")
-    # 0.0342 already spent: a second reserve of 0.115 would cross $0.12.
+    # 0.0342 already spent: a second reserve of 0.115 would cross $0.12, the two
+    # thirds of $0.18 that a waiting posting may use.
     assert second.create_calls == []
     assert summary.spending is not None
     assert summary.spending.window_total == Decimal("0.0342")

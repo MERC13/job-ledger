@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from job_ledger.prep import PrepSummary
     from job_ledger.second_source import MissRateSummary
 
-REPORT_VERSION = 7
+REPORT_VERSION = 8
 NOT_COMPUTED = "not computed"
 # How much of a fingerprint the report shows.
 FINGERPRINT_CHARS = 12
@@ -414,6 +414,7 @@ def _spending(decisions: DecisionSummary | None) -> dict[str, Any] | None:
             "matching_usd": usd(receipt.window_matching),
             "share_usd": usd(receipt.share),
             "share_clamped": receipt.share_clamped,
+            "kept_for_new_usd": usd(receipt.kept_for_new),
             "note": SHARE_CLAMPED_NOTE if receipt.share_clamped else None,
         },
         "month_to_date": {
@@ -722,7 +723,8 @@ def _spending_markdown(data: dict[str, Any]) -> list[str]:
         f"| Over their reserve | {spending['reserve_exceeded']} |",
         f"| Calls stopped | {_cause(stopped) if stopped else 'no'} |",
         f"| Last 31 days | ${window['total_usd']} of the ${window['budget_usd']} budget; "
-        f"matching ${window['matching_usd']} of the ${window['share_usd']} share; "
+        f"matching ${window['matching_usd']} of the ${window['share_usd']} share, "
+        f"${window['kept_for_new_usd']} of it kept for new postings; "
         f"{window['calls']} calls since {_moment(window['from'])} |",
         f"| Month to date | ${month['total_usd']} since {_moment(month['from'])}; {MONTH_NOTE} |",
         "",
@@ -950,7 +952,8 @@ def _spending_line(data: dict[str, Any]) -> str | None:
         f"Spending: {spending['calls']} calls, ${spending['cost_usd']} of a "
         f"${spending['run_cap_usd']} cap; last 31 days ${window['total_usd']} of "
         f"${window['budget_usd']} (matching ${window['matching_usd']} of "
-        f"${window['share_usd']})" + (f"; calls stopped: {_cause(stopped)}" if stopped else "")
+        f"${window['share_usd']}, ${window['kept_for_new_usd']} of it kept for new postings)"
+        + (f"; calls stopped: {_cause(stopped)}" if stopped else "")
     )
 
 

@@ -380,8 +380,9 @@ on conflict (matcher_version) do nothing
 """
 
 # The open postings that need a decision (plan 3.5), in the order they are
-# decided: an event in this run first, then the rest, then postings whose
-# last answer from the model failed under the same version and content. Within
+# decided: an event in this run first, with postings a run found new that nobody
+# has judged yet (A122); then the rest; then postings whose last answer from the
+# model failed under the same version and content. Within
 # each, the boards of the owner's list come before revealed ones (A119), and
 # the newest first; a backlog posting counts from the vendor's date when it
 # is earlier. Staleness comes from events, never from comparing fingerprints.
@@ -420,6 +421,7 @@ candidates as (
                 and d.matcher_version = %(version)s
                 and coalesce(ev.last_edit_id, 0) <= d.seen_event_id
                 then 3
+            when not ev.backlog and coalesce(d.outcome, 'not_decided') = 'not_decided' then 1
             else 2
         end as priority,
         case

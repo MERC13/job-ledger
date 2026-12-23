@@ -146,6 +146,33 @@ def test_the_share_binds_before_the_budget() -> None:
     assert ledger.refusal(reserve) == MATCHING_SHARE_REACHED
 
 
+def test_a_third_of_the_share_is_kept_from_postings_that_waited() -> None:
+    assert limits().kept_for_new == Decimal("8.33")
+    used = Decimal("16.50")
+    ledger = Ledger(limits(run_cap="10"), window_all=used, window_matching=used)
+    # 25 - 8.33 = 16.67 is what waiting postings may reach.
+    assert ledger.refusal(Decimal("0.17"), waiting=True) is None
+    assert ledger.refusal(Decimal("0.170001"), waiting=True) == MATCHING_SHARE_REACHED
+    # A new posting may use all of it.
+    assert ledger.refusal(Decimal("0.170001")) is None
+    ledger.add(Decimal("8.30"))
+    assert ledger.refusal(Decimal("0.20")) is None
+    assert ledger.refusal(Decimal("0.200001")) == MATCHING_SHARE_REACHED
+
+
+@pytest.mark.parametrize(
+    ("budget", "share", "kept"),
+    [("35", "10", "3.33"), ("10", "25", "3.33"), ("35", "0.02", "0.00"), ("0", "25", "0.00")],
+)
+def test_what_is_kept_follows_the_share_applied(budget: str, share: str, kept: str) -> None:
+    assert limits(budget=budget, share=share).kept_for_new == Decimal(kept)
+
+
+def test_what_is_kept_counts_for_matching_only() -> None:
+    prep = Ledger(limits(), window_all=Decimal(20), window_matching=Decimal(20), matching=False)
+    assert prep.refusal(Decimal("0.5"), waiting=True) is None
+
+
 def test_the_budget_binds_at_35() -> None:
     ledger = Ledger(limits(), window_all=Decimal("34.90"), window_matching=Decimal("10"))
     # 34.90 + 0.115 = 35.015 > 35

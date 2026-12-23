@@ -169,7 +169,7 @@ def test_markdown_is_a_valid_table_even_with_odd_names() -> None:
 
 def test_json_report_can_be_written_and_read_back() -> None:
     data = json.loads(json.dumps(report.to_dict(stored_report())))
-    assert data["report_version"] == 7
+    assert data["report_version"] == 8
     assert data["requests"] == {"sent": 2, "cap": 26}
     assert data["started_at"].startswith("2026-01-06T13:17:00")
 
@@ -367,7 +367,7 @@ def test_skipped_decisions_say_why() -> None:
 def test_the_worked_example_of_spec_6_5_in_every_format() -> None:
     result, summary = scenario.worked_example()
     data = report.to_dict(result, decisions=summary)
-    assert data["report_version"] == 7
+    assert data["report_version"] == 8
     decisions = data["decisions"]
     assert decisions["computed"] is True
     assert decisions["candidates"] == 7
@@ -395,6 +395,7 @@ def test_the_worked_example_of_spec_6_5_in_every_format() -> None:
     assert spending["stopped"] == "cap_reached"
     assert spending["window_31_days"]["budget_usd"] == "35.00"
     assert spending["window_31_days"]["share_usd"] == "25.00"
+    assert spending["window_31_days"]["kept_for_new_usd"] == "8.33"
     assert spending["window_31_days"]["note"] is None
     assert spending["month_to_date"]["from"] == "2026-01-01T00:00:00+00:00"
     assert json.loads(json.dumps(data)) == data
@@ -411,6 +412,8 @@ def test_the_worked_example_of_spec_6_5_in_every_format() -> None:
         "| Cost | $0.1392 of a $0.20 cap |",
         "| Deferred by the cap | 4 |",
         "| Calls stopped | cap reached |",
+        "| Last 31 days | $0.1392 of the $35.00 budget; matching $0.1392 of the $25.00 share, "
+        "$8.33 of it kept for new postings; 3 calls since 2025-12-05 13:17 UTC |",
         "| Month to date | $0.1392 since 2026-01-01 00:00 UTC; compare with the Console's "
         "spend limit |",
     ):
@@ -424,7 +427,8 @@ def test_the_worked_example_of_spec_6_5_in_every_format() -> None:
     ) in text
     assert (
         "Spending: 3 calls, $0.1392 of a $0.20 cap; last 31 days $0.1392 of $35.00"
-        " (matching $0.1392 of $25.00); calls stopped: cap reached"
+        " (matching $0.1392 of $25.00, $8.33 of it kept for new postings);"
+        " calls stopped: cap reached"
     ) in text
 
 

@@ -368,7 +368,10 @@ def test_the_matching_share_stops_matching_before_the_budget_does() -> None:
 def test_new_postings_are_judged_when_the_backlog_has_used_its_part() -> None:
     desk = Desk(interns(1, 2))
     seed_call(desk.store, "16.60")
-    desk.run(story_settings(), FakeClaude())
+    claude = FakeClaude()
+    desk.run(story_settings(), claude)
+    # 16.60 + 0.08 is over $16.67 already, so not even the tokens are counted.
+    assert claude.calls == []
     assert [desk.outcome(n)[1] for n in (1, 2)] == ["matching_share_reached"] * 2
     # 3 and 4 are new the next day: they may use the third that was kept.
     desk.set_postings(interns(1, 2, 3, 4))

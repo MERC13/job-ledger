@@ -32,7 +32,7 @@ pytestmark = pytest.mark.postgres
 IMAGE = "postgres:17@sha256:" + "cd" * 32
 # Every migration this code holds is applied before the dump.
 APPLIED = f"migrations: {len(load_migrations())} applied, each checksum matches the code"
-APPEND_ONLY = "append-only triggers: in place on 19 of 19 tables"
+APPEND_ONLY = "append-only triggers: in place on 20 of 20 tables"
 TABLES = {
     "schema_migrations",
     "boards",
@@ -59,6 +59,7 @@ TABLES = {
     "second_source_entries",
     "miss_rate_snapshots",
     "ratings",
+    "rough_ratings",
     "outside_jobs",
     "outside_status",
     "listed_jobs",
@@ -67,6 +68,7 @@ SEQUENCES = {
     "outside_jobs_outside_job_id_seq",
     "outside_status_outside_status_id_seq",
     "ratings_rating_id_seq",
+    "rough_ratings_rough_rating_id_seq",
     "api_calls_api_call_id_seq",
     "application_approvals_approval_id_seq",
     "application_packets_application_id_seq",
@@ -112,6 +114,7 @@ def story(pg_conn: Any) -> Iterator[Any]:
     scenario.rating_story(pg_conn)
     scenario.outside_story(pg_conn)
     scenario.miss_story(pg_conn)
+    scenario.rough_story(pg_conn)
     yield pg_conn
     pg_conn.execute(f"drop schema if exists {SAVED} cascade")
 
@@ -241,6 +244,7 @@ def test_the_facts_cover_every_table_and_sequence(story: Any) -> None:
             "posting_events_event_id_seq": ("posting_events", "event_id"),
             "prep_packets_packet_id_seq": ("prep_packets", "packet_id"),
             "ratings_rating_id_seq": ("ratings", "rating_id"),
+            "rough_ratings_rough_rating_id_seq": ("rough_ratings", "rough_rating_id"),
             "runs_run_id_seq": ("runs", "run_id"),
             "sources_source_id_seq": ("sources", "source_id"),
         }[name]
@@ -511,21 +515,21 @@ def test_a_faithful_restore_matches_line_by_line(story: Any, url: str, tmp_path:
             "drop trigger decisions_no_truncate on job_ledger.decisions",
             [
                 "decisions: {n} rows at dump, {n} restored, triggers differ",
-                "append-only triggers: in place on 18 of 19 tables",
+                "append-only triggers: in place on 19 of 20 tables",
             ],
         ),
         (
             "alter table job_ledger.posting_events disable trigger posting_events_append_only",
             [
                 "posting_events: {n} rows at dump, {n} restored, triggers differ",
-                "append-only triggers: in place on 18 of 19 tables",
+                "append-only triggers: in place on 19 of 20 tables",
             ],
         ),
         (
             "alter table job_ledger.decisions disable trigger decisions_no_truncate",
             [
                 "decisions: {n} rows at dump, {n} restored, triggers differ",
-                "append-only triggers: in place on 18 of 19 tables",
+                "append-only triggers: in place on 19 of 20 tables",
             ],
         ),
         (

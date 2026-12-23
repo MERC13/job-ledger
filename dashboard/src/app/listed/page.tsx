@@ -2,23 +2,22 @@ import Form from "next/form";
 
 import { openSource } from "../../data/open";
 import type { ListedJob, PublicListPage } from "../../data/public-list";
-import { agoText, count, postingPath, shortDay } from "../../rules/format";
-import { address } from "../../rules/outside";
+import { agoText, count, shortDay } from "../../rules/format";
 import { MAX_QUERY_LENGTH, type SearchParams } from "../../rules/params";
 import { ageText } from "../../rules/priority";
 import {
   KINDS,
+  LIKELY_KINDS,
   listedHref,
   parseListedQuery,
-  placesText,
   SECTIONS,
   type ListedQuery,
 } from "../../rules/public-list";
 import { appliedAt } from "../../rules/same-job";
-import { AppliedHere, JobEntry } from "../../ui/job-entry";
+import { AppliedHere } from "../../ui/job-entry";
+import { ListedEntry } from "../../ui/job-list";
 import Link from "../../ui/link";
 import { NotReady, Pager, Tag } from "../../ui/parts";
-import { StageControl } from "../../ui/stage-control";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Simplify list" };
@@ -46,18 +45,41 @@ function Sections({ query, data }: { query: ListedQuery; data: PublicListPage })
   );
 }
 
+/** One choice of two, such as all places or the preferred ones. */
+function Choice({
+  name,
+  query,
+  choices,
+}: {
+  name: string;
+  query: ListedQuery;
+  choices: { title: string; change: Partial<ListedQuery>; chosen: boolean }[];
+}) {
+  return (
+    <nav className="tabs" aria-label={name}>
+      {choices.map(({ title, change, chosen }) => (
+        <Link
+          key={title}
+          href={listedHref({ ...query, ...change })}
+          aria-current={chosen ? "true" : undefined}
+        >
+          {title}
+        </Link>
+      ))}
+    </nav>
+  );
+}
+
 function Filters({ query }: { query: ListedQuery }) {
-  const places = [
-    { title: "All places", preferredOnly: false },
-    { title: "Preferred places", preferredOnly: true },
-  ];
+  const { preferredOnly, restOnly } = query;
   return (
     <div className="toolbar">
       <Form className="search" action="/listed" prefetch={false}>
         {query.section !== "main" ? (
           <input type="hidden" name="section" value={query.section} />
         ) : null}
-        {query.preferredOnly ? <input type="hidden" name="preferred" value="1" /> : null}
+        {preferredOnly ? <input type="hidden" name="preferred" value="1" /> : null}
+        {restOnly ? <input type="hidden" name="rest" value="1" /> : null}
         <input
           key={query.q}
           type="search"
@@ -70,17 +92,22 @@ function Filters({ query }: { query: ListedQuery }) {
         <button type="submit">Search</button>
         {query.q !== null ? <Link href={listedHref({ ...query, q: null })}>Clear</Link> : null}
       </Form>
-      <nav className="tabs" aria-label="Which places">
-        {places.map((each) => (
-          <Link
-            key={each.title}
-            href={listedHref({ ...query, preferredOnly: each.preferredOnly })}
-            aria-current={each.preferredOnly === query.preferredOnly ? "true" : undefined}
-          >
-            {each.title}
-          </Link>
-        ))}
-      </nav>
+      <Choice
+        name="Which places"
+        query={query}
+        choices={[
+          { title: "All places", change: { preferredOnly: false }, chosen: !preferredOnly },
+          { title: "Preferred places", change: { preferredOnly: true }, chosen: preferredOnly },
+        ]}
+      />
+      <Choice
+        name="On Apply next or not"
+        query={query}
+        choices={[
+          { title: "All jobs", change: { restOnly: false }, chosen: !restOnly },
+          { title: "Not on Apply next", change: { restOnly: true }, chosen: restOnly },
+        ]}
+      />
     </div>
   );
 }
@@ -89,30 +116,11 @@ function Jobs({ data, query, now }: { data: PublicListPage; query: ListedQuery; 
   const at = appliedAt(data.applied);
   const entry = (job: ListedJob) => (
     <li key={job.postingId} className="entry">
-      <JobEntry
+      <ListedEntry
+        job={job}
         margin={<span title={shortDay(job.postedAt, now)}>{ageText(job.postedAt, now)}</span>}
-        title={job.title}
-        href={job.held ? postingPath(job.postingId) : null}
-        company={job.company}
-        place={placesText(job.locations)}
-        allPlaces={job.locations.join("; ")}
-        tags={
-          <>
-            {job.preferredLocation ? <Tag kind="good">preferred place</Tag> : null}
-            {query.kinds.length > 1 ? <Tag>{KINDS[job.kind]}</Tag> : null}
-          </>
-        }
+        tags={query.kinds.length > 1 ? <Tag>{KINDS[job.kind]}</Tag> : null}
         notes={<AppliedHere applications={at(job.company)} now={now} />}
-        apply={{ href: address(job.url), text: "Apply", main: true }}
-        controls={
-          <StageControl
-            postingId={job.postingId}
-            stage={job.stage}
-            appliedOn={null}
-            title={job.title}
-            company={job.company}
-          />
-        }
       />
     </li>
   );
@@ -145,7 +153,8 @@ export default async function ListedPage({
       <h1>Simplify list</h1>
       <p>
         Internships from Simplify&apos;s GitHub list that suit your season, degree and country, the
-        newest first. Read {agoText(data.readAt, now)}.
+        newest first. They are on <Link href="/">Apply next</Link> too, apart from those that do
+        not look like your kinds of role. Read {agoText(data.readAt, now)}.
       </p>
       <Sections query={query} data={data} />
       <Filters query={query} />
@@ -162,11 +171,16 @@ export default async function ListedPage({
         hrefFor={(target) => listedHref(query, target)}
       />
       <details>
-        <summary>What is left out</summary>
+        <summary>What is left out, and what a rough score is</summary>
         <p>
-          Jobs you applied to or put aside, and jobs this tool judged itself, which are on{" "}
-          <Link href="/">Apply next</Link> when they match. Claude has not read the jobs here, so
-          they have no scores.
+          Left out: jobs you applied to or put aside, and jobs this tool judged itself, which are on
+          Apply next when they match.
+        </p>
+        <p>
+          Nobody has read the postings here. A rough score is Claude&apos;s estimate from the
+          company, the title and the list&apos;s section alone. A job not scored yet is on Apply
+          next only when it is in {LIKELY_KINDS.map((kind) => KINDS[kind]).join("; ")}. Apply next
+          shows a role once, however often it is here.
         </p>
       </details>
     </>

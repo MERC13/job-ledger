@@ -20,6 +20,11 @@ from job_ledger.text import squash
 
 # The list is a file in a public GitHub repository, read from this host alone.
 LIST_HOST = "raw.githubusercontent.com"
+# What the address of a job in Simplify's own tracker starts with: it ends in
+# the list's ID of the job. The site stores a job tracked from the list under
+# this address, so it is also TRACKER_LINK in
+# dashboard/src/rules/public-list.ts, and a test compares the two.
+TRACKER_LINK = "https://simplify.jobs/jobs/click/"
 # A list with more unreadable entries than this has changed its format.
 MAX_MALFORMED_SHARE = 0.1
 # Longer texts in an entry are cut, and a longer address makes it unreadable.
@@ -38,6 +43,10 @@ _KINDS = {
     "product": "product",
 }
 OTHER_KIND = "other"
+# Every section: a role that the list files under several counts as the first of
+# them. The main ones hold most of the owner's kinds of role (A140).
+SECTIONS = ("software", "data", "quant", "hardware", "product", OTHER_KIND)
+MAIN_SECTIONS = SECTIONS[:3]
 # What the list calls the degree a preference names.
 _DEGREES = (
     ("bachelor", ("bachelor", "undergraduate")),

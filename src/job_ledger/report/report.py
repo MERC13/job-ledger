@@ -6,9 +6,9 @@ real company list is private and reports reach logs. Decisions and the
 spending receipt (SPEC.md 6.5) are counts and amounts too: never a decision's
 reason, a posting ID, the profile or the preferences. So are the prep packets
 (6.4): never a claim, a quote, a source's address or a suggestion. So are the
-applications (6.6): never a question, an answer or a resume line. So is the
-miss rate (6.2): never an entry of the public list, nor the name of a board
-that the list revealed.
+applications (6.6): never a question, an answer or a resume line. So are the
+miss rate (6.2) and the rough scores (2.8): never an entry of the public list,
+nor the name of a board that the list revealed.
 """
 
 from __future__ import annotations
@@ -39,6 +39,9 @@ from job_ledger.report.claude_steps import (
     rating_data,
     rating_line,
     rating_markdown,
+    rough_data,
+    rough_line,
+    rough_markdown,
 )
 from job_ledger.report.decisions import (
     decisions_data,
@@ -55,10 +58,11 @@ if TYPE_CHECKING:
     from job_ledger.applying.drafts import DraftSummary
     from job_ledger.matching.decide import DecisionSummary
     from job_ledger.matching.rating import RatingSummary
+    from job_ledger.matching.rough import RoughSummary
     from job_ledger.prep.prep import PrepSummary
     from job_ledger.public_list.second_source import MissRateSummary
 
-REPORT_VERSION = 9
+REPORT_VERSION = 10
 
 
 def to_dict(
@@ -69,12 +73,13 @@ def to_dict(
     prep: PrepSummary | None = None,
     drafts: DraftSummary | None = None,
     ratings: RatingSummary | None = None,
+    roughs: RoughSummary | None = None,
     miss_rate: MissRateSummary | None = None,
 ) -> dict[str, Any]:
     """Return the report as plain data, ready to be written as JSON.
 
-    Without ``decisions``, ``prep``, ``drafts``, ``ratings`` or ``miss_rate``,
-    those are reported as not computed.
+    Without ``decisions``, ``prep``, ``drafts``, ``ratings``, ``roughs`` or
+    ``miss_rate``, those are reported as not computed.
     """
     rows = []
     for record in report.records:
@@ -146,6 +151,7 @@ def to_dict(
         "prep": prep_data(report, prep),
         "applying": applying_data(report, drafts),
         "rating": rating_data(report, ratings),
+        "rough": rough_data(report, roughs),
         "decisions": decisions_data(report, decisions),
         "spending": spending_data(decisions),
     }
@@ -180,6 +186,7 @@ def to_markdown(
     prep: PrepSummary | None = None,
     drafts: DraftSummary | None = None,
     ratings: RatingSummary | None = None,
+    roughs: RoughSummary | None = None,
     miss_rate: MissRateSummary | None = None,
 ) -> str:
     """Return the report as Markdown, for a GitHub Actions job summary."""
@@ -190,6 +197,7 @@ def to_markdown(
         prep=prep,
         drafts=drafts,
         ratings=ratings,
+        roughs=roughs,
         miss_rate=miss_rate,
     )
     lines = [
@@ -234,6 +242,7 @@ def to_markdown(
     lines += applying_markdown(data)
     lines += decisions_markdown(data)
     lines += rating_markdown(data)
+    lines += rough_markdown(data)
     lines += spending_markdown(data)
     for title, items in (
         ("Errors", [f"{item['board']}: {item['reason']}" for item in data["errors"]]),
@@ -280,6 +289,7 @@ def to_text(
     prep: PrepSummary | None = None,
     drafts: DraftSummary | None = None,
     ratings: RatingSummary | None = None,
+    roughs: RoughSummary | None = None,
     miss_rate: MissRateSummary | None = None,
 ) -> str:
     """Return the totals as plain text, for the terminal."""
@@ -290,6 +300,7 @@ def to_text(
         prep=prep,
         drafts=drafts,
         ratings=ratings,
+        roughs=roughs,
         miss_rate=miss_rate,
     )
     boards = data["boards"]
@@ -313,6 +324,7 @@ def to_text(
         applying_line(data),
         decisions_line(data),
         rating_line(data),
+        rough_line(data),
     ]
     spending = spending_line(data)
     if spending is not None:

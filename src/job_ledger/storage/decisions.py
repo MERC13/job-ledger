@@ -62,9 +62,11 @@ where v.model = this.model
 # decided: an event in this run first, with postings a run found new that nobody
 # has judged yet (A122); then the rest; then postings whose last answer from the
 # model failed under a version that judges alike and the same content. Within
-# each, the boards of the owner's list come before revealed ones (A119), and the
-# newest first; a backlog posting counts from the vendor's date when it is
-# earlier. An edited posting is known by its events, never by comparing
+# each, the postings that the public list's newest read names come first (A143):
+# the dashboard already shows them by a guess from the title, and a decision
+# replaces it. Then the boards of the owner's list come before revealed ones
+# (A119), and the newest first; a backlog posting counts from the vendor's date
+# when it is earlier. An edited posting is known by its events, never by comparing
 # fingerprints. The C collation makes the order the same as Python's.
 _CANDIDATES = f"""
 with alike as ({JUDGES_ALIKE}),
@@ -90,6 +92,13 @@ events as (
     where e.posting_id in (select posting_id from job_ledger.open_postings)
     group by e.posting_id
 ),
+on_public_list as (
+    select e.posting_id
+    from job_ledger.listed_jobs j
+    join job_ledger.second_source_entries e on e.entry_id = j.entry_id
+    where j.last_run_id = (select max(newest.last_run_id) from job_ledger.listed_jobs newest)
+        and e.posting_id is not null
+),
 candidates as (
     select
         p.posting_id,
@@ -108,6 +117,7 @@ candidates as (
             when ev.backlog then least(p.vendor_date, p.first_seen_at)
             else p.first_seen_at
         end as recency,
+        p.posting_id in (select posting_id from on_public_list) as on_public_list,
         b.origin = 'public_list' as revealed,
         d.outcome,
         d.not_decided_cause,
@@ -127,7 +137,8 @@ select
     posting_id, last_event_id, priority, outcome, not_decided_cause, judged_alike,
     content_hash, seen_event_id
 from candidates
-order by priority, revealed, recency desc nulls last, posting_id collate "C"
+order by
+    priority, on_public_list desc, revealed, recency desc nulls last, posting_id collate "C"
 """
 
 # The text of a batch of candidates, fetched as they are decided, so a long

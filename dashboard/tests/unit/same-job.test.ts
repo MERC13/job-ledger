@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { OutsideJob } from "../../src/rules/outside";
-import { appliedAt, companyKeys, givesWay, planImport, titleKey } from "../../src/rules/same-job";
+import { appliedAt, companyKeys, givesWay, planImport, roleKeys, sameJob, titleKey } from "../../src/rules/same-job";
 import { changeLabel } from "../../src/rules/simplify";
 import { candidate, job } from "./jobs";
 
@@ -14,6 +14,20 @@ describe("the same company and role", () => {
     expect(titleKey("Intern, Software Engineer - '27")).toBe(titleKey("Software Engineer Intern"));
     expect(titleKey("Software Engineer Intern, iOS")).not.toBe(titleKey("Software Engineer Intern"));
     expect(titleKey("C++ Engineer")).not.toBe(titleKey("C Engineer"));
+  });
+
+  it("have a key in common, one for each name of the company", () => {
+    expect(roleKeys({ company: "Example One / Two", title: "Robotics Intern, C++" })).toEqual([
+      "exampleonetwo|robotics intern c++",
+      "exampleone|robotics intern c++",
+      "two|robotics intern c++",
+    ]);
+    const one = { company: "Example One / Two", title: "Robotics Intern", url: null };
+    expect(sameJob(one, { company: "Two, Inc.", title: "ROBOTICS - Intern", url: null })).toBe(true);
+    expect(sameJob(one, { company: "Two, Inc.", title: "Robotics Intern, Arms", url: null })).toBe(false);
+    expect(sameJob(one, { company: "Three", title: "Robotics Intern", url: null })).toBe(false);
+    const link = "https://jobs.example.com/1";
+    expect(sameJob({ ...one, url: link }, { company: "Three", title: "Other", url: link })).toBe(true);
   });
 
   it("list the owner's applications to a company, the latest first", () => {

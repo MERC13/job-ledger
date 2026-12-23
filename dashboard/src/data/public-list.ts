@@ -1,10 +1,11 @@
-// The public list's jobs that are still to apply to (SPEC.md, A134 to A136).
+// The public list's jobs that are still to apply to (SPEC.md, A134 to A136),
+// with their rough scores (A141), for their own page and for Apply next (A140).
 import "server-only";
 
 import { likePattern } from "../rules/params";
 import {
   JOBS_PER_PAGE,
-  MAIN_KINDS,
+  LIKELY_KINDS,
   TRACKER_LINK,
   type Kind,
   type ListedQuery,
@@ -12,6 +13,17 @@ import {
 import { hasApplyDay, TO_APPLY, type Stage } from "../rules/stages";
 import { readApplications, type TrackedPosting } from "./applications";
 import type { Query } from "./db";
+
+/** Claude's estimate from a job's company, title and section alone: nobody read the posting (A141). */
+export interface RoughScore {
+  /** Whether the title is one of the owner's kinds of role. */
+  fits: boolean;
+  /** From 1 to 5, as in a match's rating. */
+  experience: number;
+  chance: number;
+  /** One sentence for both. */
+  reason: string;
+}
 
 /** A job of the public list that is still to apply to (A134 to A136). */
 export interface ListedJob {
@@ -28,6 +40,16 @@ export interface ListedJob {
   /** The list's own date, or the day this tool first saw it there. */
   postedAt: Date;
   stage: Stage;
+  /** Null until a daily run scores it. */
+  rough: RoughScore | null;
+}
+
+/** The list's jobs that Apply next leaves out (A140). */
+export interface LeftOnList {
+  /** Scored as another kind of role than the owner's. */
+  otherRoles: number;
+  /** Not scored yet, in a section that seldom has the owner's kinds of role. */
+  notScored: number;
 }
 
 export interface PublicListPage {
@@ -35,7 +57,7 @@ export interface PublicListPage {
   total: number;
   page: number;
   pageSize: number;
-  /** The jobs of each section that the search and the place let through. */
+  /** The jobs of each section that the search and the other filters let through. */
   counts: { kind: Kind; count: number }[];
   /** When the list was last read; null before the first time. */
   readAt: Date | null;
@@ -44,16 +66,21 @@ export interface PublicListPage {
 }
 
 // The public list's jobs still to apply to (A135), as its newest read has them.
-// A job this tool holds as a posting is left out once it is judged, as Today or
-// Decisions has it then, and once its own board has closed it. $1 is the stages
-// still to apply to, $2 a search as in DECISION_FILTER.
+// A job this tool holds as a posting is left out once it is judged, as Apply
+// next or Decisions has it then, and once its own board has closed it. A rough
+// score belongs to a company and a title, as the list writes them. $1 is the
+// stages still to apply to, $2 a search as in DECISION_FILTER, $3 the sections
+// whose jobs are on Apply next before they have a score.
 const LISTED_JOBS = `
 from (
     select
-        j.*, h.posting_id,
+        j.*, h.posting_id, r.fits, r.experience, r.chance, r.reason,
+        coalesce(r.fits, j.kind = any($3::text[])) as on_apply_next,
         coalesce(j.posted_at, j.first_listed_at) as posted,
         coalesce(case when h.posting_id is null then o.status else s.status end, 'cleared') as stage
     from job_ledger.listed_jobs j
+    left join job_ledger.current_rough_ratings r
+        on r.company_name = j.company_name and r.title = j.title
     left join job_ledger.second_source_entries e on e.entry_id = j.entry_id
     left join job_ledger.outside_jobs k
         on k.source = 'simplify' and k.source_key = '${TRACKER_LINK}' || j.entry_id
@@ -72,24 +99,39 @@ from (
             or j.locations::text ilike $2 escape '\\')
 ) j`;
 
+const LISTED_JOB = `
+    coalesce(j.posting_id, 'listed:' || j.entry_id) as "postingId",
+    j.posting_id is not null as held, j.company_name as company, j.title, j.locations, j.url,
+    j.kind, j.preferred_location as "preferredLocation", j.posted as "postedAt", j.stage,
+    case when j.fits is not null then jsonb_build_object(
+        'fits', j.fits, 'experience', j.experience, 'chance', j.chance, 'reason', j.reason)
+    end as rough`;
+
+// The page's own filters: $4 preferred places only, $5 what is not on Apply next.
+const LISTED_FILTER = `
+where (not $4::boolean or j.preferred_location) and (not $5::boolean or not j.on_apply_next)`;
+
 const LISTED_COUNTS = `
-select j.kind, count(*)::int as count ${LISTED_JOBS}
-where not $3::boolean or j.preferred_location
+select j.kind, count(*)::int as count ${LISTED_JOBS} ${LISTED_FILTER}
 group by j.kind`;
 
 const LISTED_PAGE = `
-select
-    coalesce(j.posting_id, 'listed:' || j.entry_id) as "postingId",
-    j.posting_id is not null as held, j.company_name as company, j.title, j.locations, j.url,
-    j.kind, j.preferred_location as "preferredLocation", j.posted as "postedAt", j.stage
-${LISTED_JOBS}
-where (not $3::boolean or j.preferred_location) and j.kind = any($4::text[])
+select ${LISTED_JOB} ${LISTED_JOBS} ${LISTED_FILTER} and j.kind = any($6::text[])
 order by j.posted desc, j.entry_id
-limit ${JOBS_PER_PAGE} offset $5`;
+limit ${JOBS_PER_PAGE} offset $7`;
 
-const LISTED_SINCE = `
-select count(*)::int as count ${LISTED_JOBS}
-where j.kind = any($3::text[]) and j.posted >= $4`;
+// Apply next orders them (rules/priority.ts); this order is only a fixed one.
+const FOR_APPLY_NEXT = `
+select ${LISTED_JOB} ${LISTED_JOBS}
+where j.on_apply_next
+order by j.posted desc, j.entry_id`;
+
+const LEFT_ON_LIST = `
+select
+    (count(*) filter (where j.fits is not null))::int as "otherRoles",
+    (count(*) filter (where j.fits is null))::int as "notScored"
+${LISTED_JOBS}
+where not j.on_apply_next`;
 
 const LIST_READ_AT = `select max(last_listed_at) as at from job_ledger.listed_jobs`;
 
@@ -98,7 +140,8 @@ export async function readPublicList(
   listedQuery: ListedQuery,
 ): Promise<PublicListPage> {
   const search = listedQuery.q === null ? null : likePattern(listedQuery.q);
-  const filter = [TO_APPLY, search, listedQuery.preferredOnly];
+  const { preferredOnly, restOnly } = listedQuery;
+  const filter = [TO_APPLY, search, LIKELY_KINDS, preferredOnly, restOnly];
   const counts = await query<{ kind: Kind; count: number }>(LISTED_COUNTS, filter);
   const rows = await query<ListedJob>(LISTED_PAGE, [
     ...filter,
@@ -120,8 +163,12 @@ export async function readPublicList(
   };
 }
 
-/** The software and AI/ML jobs posted since a moment, for Today. */
-export async function countListedSince(query: Query, since: Date): Promise<number> {
-  const [row] = await query<{ count: number }>(LISTED_SINCE, [TO_APPLY, null, MAIN_KINDS, since]);
-  return row?.count ?? 0;
+/** The list's jobs for Apply next, and how many stay on the list only. */
+export async function readForApplyNext(
+  query: Query,
+): Promise<{ listed: ListedJob[]; leftOnList: LeftOnList }> {
+  const all = [TO_APPLY, null, LIKELY_KINDS];
+  const listed = await query<ListedJob>(FOR_APPLY_NEXT, all);
+  const [left] = await query<LeftOnList>(LEFT_ON_LIST, all);
+  return { listed, leftOnList: left ?? { otherRoles: 0, notScored: 0 } };
 }

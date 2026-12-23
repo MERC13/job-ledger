@@ -9,9 +9,10 @@ reserve, its most possible cost:
    A posting that waited from an earlier run may use only two thirds of it: the last
    third is kept for the postings runs find new (A122).
 
-Prep (milestone 7), applying (milestone 8) and rating the matches have their own run
-caps, ``PREP_RUN_CAP_USD``, ``APPLY_RUN_CAP_USD`` and ``RATE_RUN_CAP_USD``, and draw on
-the same budget; the matching share does not apply to them (A22, A38, A128).
+Prep (milestone 7), applying (milestone 8), rating the matches and scoring the public
+list's jobs have their own run caps, ``PREP_RUN_CAP_USD``, ``APPLY_RUN_CAP_USD``,
+``RATE_RUN_CAP_USD`` and ``ROUGH_RUN_CAP_USD``, and draw on the same budget; the matching
+share does not apply to them (A22, A38, A128, A142).
 
 The 31-day totals are read once, at the start of the run, under the run
 lock; the run's own spending is added as it goes.
@@ -48,6 +49,9 @@ APPLY_RUN_CAP_VARIABLE = "APPLY_RUN_CAP_USD"
 DEFAULT_APPLY_RUN_CAP = Decimal("1.00")
 RATE_RUN_CAP_VARIABLE = "RATE_RUN_CAP_USD"
 DEFAULT_RATE_RUN_CAP = Decimal("2.00")
+ROUGH_RUN_CAP_VARIABLE = "ROUGH_RUN_CAP_USD"
+# The first run scores the whole list, later ones only what is new on it.
+DEFAULT_ROUGH_RUN_CAP = Decimal("5.00")
 
 _DOLLARS = re.compile(r"\d+(?:\.\d+)?")
 
@@ -101,6 +105,11 @@ def rate_run_cap_from_env(environ: Mapping[str, str]) -> Decimal:
     return _dollars(environ, RATE_RUN_CAP_VARIABLE, DEFAULT_RATE_RUN_CAP, places=2)
 
 
+def rough_run_cap_from_env(environ: Mapping[str, str]) -> Decimal:
+    """What one run may spend on scoring the public list's jobs: $5.00 when unset (A142)."""
+    return _dollars(environ, ROUGH_RUN_CAP_VARIABLE, DEFAULT_ROUGH_RUN_CAP, places=2)
+
+
 def _dollars(
     environ: Mapping[str, str],
     name: str,
@@ -131,7 +140,7 @@ class Ledger:
     window_all: Decimal
     window_matching: Decimal
     run_spent: Decimal = Decimal(0)
-    # False for prep, applying and rating: only matching has a share of the budget.
+    # False for every other purpose: only matching has a share of the budget.
     matching: bool = True
 
     def refusal(self, reserve: Decimal, *, waiting: bool = False) -> str | None:

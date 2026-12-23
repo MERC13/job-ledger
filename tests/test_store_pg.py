@@ -22,6 +22,7 @@ from fakes import (
     CountingClient,
     FakeClaude,
     FakeSource,
+    ListJob,
     MemoryStore,
     board,
     model_reply,
@@ -76,6 +77,7 @@ TABLES = {
     "second_source_entries",
     "miss_rate_snapshots",
     "ratings",
+    "rough_ratings",
     "outside_jobs",
     "outside_status",
     "listed_jobs",
@@ -90,6 +92,7 @@ VIEWS = {
     "current_owner_status",
     "missed_postings",
     "current_ratings",
+    "current_rough_ratings",
     "current_outside_status",
 }
 MIGRATIONS = [
@@ -109,6 +112,7 @@ MIGRATIONS = [
     "0014_outside_jobs",
     "0015_listed_jobs",
     "0016_owner_reads_versions",
+    "0017_rough_ratings",
 ]
 # Every function the migrations make; none may be run by an API role.
 FUNCTIONS = ("reject_change()", "check_text_removal()", "grant_app_roles()")
@@ -1499,6 +1503,69 @@ def test_both_stores_agree_on_a_longer_story(pg_conn: Any) -> None:
         " on d.posting_id = p.posting_id where d.posting_id is null",
     )
     assert missing == 0
+
+
+def _listed_story(store: Any) -> list[list[tuple[str, int]]]:
+    """Three days without a decision: each day's queue, as posting numbers with priorities."""
+    days: list[list[tuple[str, int]]] = []
+
+    def run_day(day: int, numbers: Any, listed: Any) -> None:
+        moment = START + timedelta(days=day)
+
+        def hook(run_id: int) -> None:
+            # What the list's step stores, just before the decisions.
+            jobs = [ListJob(f"entry-{n}", posting_id=scenario.STORY_ID[n]) for n in listed]
+            # A job that no posting stands for changes nothing.
+            store.keep_list(run_id, [*jobs, ListJob("entry-none")] if listed else [], moment)
+            queue = store.decision_candidates(run_id, "version")
+            days.append([(each.posting_id.rsplit(":", 1)[1], each.priority) for each in queue])
+
+        # The higher its number, the newer a posting is.
+        postings = [scenario.intern(n, vendor_date=START - timedelta(days=40 - n)) for n in numbers]
+        run_discovery(
+            [scenario.DECIDED],
+            client=CountingClient(),
+            store=store,
+            now=lambda: moment,
+            triggered_by="test",
+            code_version="test",
+            request_cap=22,
+            adapters={"greenhouse": FakeSource(boards={"storyco": postings}).adapter()},
+            read_floor=timedelta(0),
+            before_finish=hook,
+        )
+
+    run_day(0, (1, 2, 3, 4), (1, 3))
+    # New ones come before the backlog, listed or not; within each, the listed first.
+    run_day(1, (1, 2, 3, 4, 5, 6), (2, 5))
+    # The list could not be read: its newest read still counts, and the older one never.
+    run_day(2, (1, 2, 3, 4, 5, 6), ())
+    return days
+
+
+def test_what_the_list_names_is_judged_first_among_its_equals(pg_conn: Any) -> None:
+    # SPEC.md, A143: so that few of the list's jobs need a rough score.
+    migrate(pg_conn)
+    in_database = _listed_story(scenario.store_with_list(pg_conn))
+    assert in_database == _listed_story(MemoryStore())
+    first, second, third = in_database
+    ids = {scenario.STORY_ID[n].rsplit(":", 1)[1]: n for n in range(1, 7)}
+    # The first read of a board is a backlog. Without the list the newest goes first.
+    assert [(ids[number], priority) for number, priority in first] == [
+        (3, 2),
+        (1, 2),
+        (4, 2),
+        (2, 2),
+    ]
+    assert [(ids[number], priority) for number, priority in second] == [
+        (5, 1),
+        (6, 1),
+        (2, 2),
+        (4, 2),
+        (3, 2),
+        (1, 2),
+    ]
+    assert third == second
 
 
 def _seed_spending(store: Any, run_id: int) -> None:

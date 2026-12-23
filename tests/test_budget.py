@@ -14,12 +14,14 @@ from job_ledger.claude.budget import (
     MAX_BUDGET,
     PREP_RUN_CAP_VARIABLE,
     RATE_RUN_CAP_VARIABLE,
+    ROUGH_RUN_CAP_VARIABLE,
     WINDOW,
     Ledger,
     Limits,
     limits_from_env,
     prep_run_cap_from_env,
     rate_run_cap_from_env,
+    rough_run_cap_from_env,
 )
 from job_ledger.claude.causes import CAP_REACHED, MATCHING_SHARE_REACHED, MONTHLY_BUDGET_REACHED
 from job_ledger.claude.messages import Usage
@@ -185,6 +187,16 @@ def test_rating_has_its_own_cap() -> None:
     for bad in ("1.005", "-1", "two", "1000"):
         with pytest.raises(ConfigError, match=RATE_RUN_CAP_VARIABLE):
             rate_run_cap_from_env({RATE_RUN_CAP_VARIABLE: bad})
+
+
+def test_the_rough_scores_have_their_own_cap() -> None:
+    assert rough_run_cap_from_env({}) == Decimal("5.00")
+    assert rough_run_cap_from_env({ROUGH_RUN_CAP_VARIABLE: "0.50"}) == Decimal("0.50")
+    # 0 leaves every job without a score, and the site then shows its default.
+    assert rough_run_cap_from_env({ROUGH_RUN_CAP_VARIABLE: "0"}) == Decimal("0")
+    for bad in ("1.005", "-1", "five", "1000"):
+        with pytest.raises(ConfigError, match=ROUGH_RUN_CAP_VARIABLE):
+            rough_run_cap_from_env({ROUGH_RUN_CAP_VARIABLE: bad})
 
 
 def test_prep_has_its_own_cap_and_no_share() -> None:

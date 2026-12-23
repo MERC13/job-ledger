@@ -19,7 +19,7 @@ from job_ledger.cli import wiring
 from job_ledger.cli.exits import EXIT_API_REFUSED, EXIT_INTERNAL, EXIT_OK
 from job_ledger.cli.shared import annotate, quiet_loggers
 from job_ledger.discovery.state import Sweep
-from job_ledger.matching import decide, rating
+from job_ledger.matching import decide, rating, rough
 from job_ledger.matching.settings import MatchSettings, empty_secrets, settings_from_env
 from job_ledger.prep import prep
 from job_ledger.public_list import revealed, second_source
@@ -39,6 +39,7 @@ class Steps:
     prep_settings: prep.PrepSettings | None = None
     draft_settings: drafts.DraftSettings | None = None
     rate_settings: rating.RateSettings | None = None
+    rough_settings: rating.RateSettings | None = None
     list_url: str | None = None
 
     miss_rate: second_source.MissRateSummary | None = None
@@ -46,11 +47,15 @@ class Steps:
     applications: drafts.DraftSummary | None = None
     decisions: decide.DecisionSummary | None = None
     ratings: rating.RatingSummary | None = None
+    roughs: rough.RoughSummary | None = None
 
     def run_all(self, store: PgStore, run_id: int) -> None:
         """Called after the last board, while the run still holds its lock."""
         # The few postings the owner chose go before the backlog (A94, A107),
-        # and the ratings go last, so that they cover the day's matches (A126).
+        # and the ratings follow it, so that they cover the day's matches (A126).
+        # The rough scores go last: a job the run has just judged needs none, and
+        # a guess from a title is the first thing to go without when the month's
+        # budget runs out (A142).
         # A fault in one step still fails the run, after the steps that follow.
         steps = [
             self._check_against_list,
@@ -58,6 +63,7 @@ class Steps:
             self._draft_applications,
             self._decide_postings,
             self._rate_matches,
+            self._score_listed_jobs,
         ]
 
         def run_from(position: int) -> None:
@@ -128,6 +134,18 @@ class Steps:
                 now=_now,
             )
 
+    def _score_listed_jobs(self, store: PgStore, run_id: int) -> None:
+        # The jobs of the newest read that is stored: when the list could not be
+        # read today, those still waiting from an earlier day are scored.
+        if self.rough_settings is not None:
+            self.roughs = rough.run_roughs(
+                store=store,
+                run_id=run_id,
+                settings=self.rough_settings,
+                transport_factory=wiring.make_transport,
+                now=_now,
+            )
+
     def revealed_boards(self, store: PgStore, listed: Any) -> Sweep | None:
         """The boards that the public list named in earlier runs, or None without the list."""
         if self.settings is None or self.list_url is None:
@@ -141,12 +159,13 @@ class Steps:
             "prep": self.packets,
             "drafts": self.applications,
             "ratings": self.ratings,
+            "roughs": self.roughs,
             "miss_rate": self.miss_rate,
         }
 
     def exit_code(self) -> int:
         """The exit code the Claude calls call for, once discovery has succeeded."""
-        results = (self.packets, self.applications, self.decisions, self.ratings)
+        results = (self.packets, self.applications, self.decisions, self.ratings, self.roughs)
         summaries = [each for each in results if each is not None and each.spending]
         for summary in summaries:
             if summary.request_rejected and summary.spending is not None:
@@ -207,10 +226,15 @@ def prepare(args: argparse.Namespace, user_agent: str) -> Steps:
             steps.ratings = rating.RatingSummary.skipped(skipped)
     if args.miss_rate:
         steps.list_url = second_source.url_from_env(os.environ)
-        if settings is None:
+        if settings is not None and steps.list_url is None:
+            skipped = f"{second_source.URL_VARIABLE} is not set"
+        if skipped:
             steps.miss_rate = second_source.MissRateSummary.skipped(skipped)
-        elif steps.list_url is None:
-            steps.miss_rate = second_source.MissRateSummary.skipped(
-                f"{second_source.URL_VARIABLE} is not set"
-            )
+    if args.rough:
+        # Only with --miss-rate: without an address the list is switched off, and
+        # so are the scores of the jobs it named before.
+        if settings is not None and steps.list_url is not None:
+            steps.rough_settings = rough.rough_settings(settings, os.environ)
+        else:
+            steps.roughs = rough.RoughSummary.skipped(skipped)
     return steps

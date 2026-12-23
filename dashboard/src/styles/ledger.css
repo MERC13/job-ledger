@@ -130,6 +130,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* One reason for both scores, on a line of its own. */
+.scores dt + .why {
+  grid-column: 2 / -1;
+}
+
 /* The stage of a job: the usual next steps, and the menu with every stage. */
 .stage {
   display: flex;

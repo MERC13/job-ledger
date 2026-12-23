@@ -80,9 +80,8 @@ export default async function ApplicationsPage() {
         </>
       ) : (
         <p>
-          Nothing yet. Choose a stage next to a job on <Link href="/">Apply next</Link> or the{" "}
-          <Link href="/listed">Simplify list</Link>, add one here, or import the jobs you track in
-          Simplify.
+          Nothing yet. Choose a stage next to a job on <Link href="/">Apply next</Link>, add one
+          here, or import the jobs you track in Simplify.
         </p>
       )}
     </>

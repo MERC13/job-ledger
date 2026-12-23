@@ -24,6 +24,8 @@ const LABELS: Record<string, string> = {
   not_a_student_role: "not a student role",
   title_outside_roles: "title outside the roles",
   outside_country: "outside the country",
+  // What Claude is called for; the other purposes read well as they are.
+  rough_rating: "rough scores",
   // Board outcomes and error kinds (section 6.1).
   ok: "checked",
   ok_empty: "checked, empty",

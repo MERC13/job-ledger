@@ -9,14 +9,18 @@ import pytest
 
 import scenario
 from fakes import CountingClient, FakeClaude, FakeSource, MemoryStore, board, model_reply, posting
-from job_ledger import report
 from job_ledger.boards import Adapter, FetchResult, Validator
-from job_ledger.claude import ApiFailure, ApiFailureKind
-from job_ledger.decide import DecisionSummary
-from job_ledger.discovery import RunReport, run_discovery
-from job_ledger.estimate import estimate
+from job_ledger.claude import pricing
+from job_ledger.claude.messages import ApiFailure, ApiFailureKind
+from job_ledger.discovery.discovery import run_discovery
+from job_ledger.discovery.results import RunReport
+from job_ledger.matching.decide import DecisionSummary
 from job_ledger.models import BoardConfig, ErrorKind, FetchError
-from job_ledger.second_source import MissRateSummary
+from job_ledger.public_list.estimate import estimate
+from job_ledger.public_list.second_source import MissRateSummary
+from job_ledger.report import report
+from job_ledger.report.boards import board_line
+from job_ledger.report.decisions import SHARE_CLAMPED_NOTE
 
 SECRETS = ("Example Co", "Missing Co", "Sample Co", "exampleco", "nosuchboard", "sampleco")
 
@@ -82,7 +86,7 @@ def test_names_are_hidden_unless_asked_for() -> None:
         json.dumps(report.to_dict(result)),
         report.to_markdown(result),
         report.to_text(result),
-        *(report.board_line(record, 1, 3) for record in result.records),
+        *(board_line(record, 1, 3) for record in result.records),
     ]
     for output in outputs:
         for secret in SECRETS:
@@ -97,7 +101,7 @@ def test_names_are_shown_when_asked_for() -> None:
     assert data["board_results"][0]["board"] == "Example Co (greenhouse:exampleco)"
     assert data["not_covered"] == ["Sample Co (workday:sampleco)"]
     assert "Missing Co (greenhouse:nosuchboard)" in report.to_markdown(result, show_names=True)
-    assert "Example Co" in report.board_line(result.records[0], 1, 3, show_names=True)
+    assert "Example Co" in board_line(result.records[0], 1, 3, show_names=True)
 
 
 def test_errors_warnings_and_uncovered_boards_are_listed() -> None:
@@ -177,13 +181,13 @@ def test_json_report_can_be_written_and_read_back() -> None:
 def test_progress_lines() -> None:
     result = stored_report()
     ok, missing, unsupported = result.records
-    assert report.board_line(ok, 1, 3) == (
+    assert board_line(ok, 1, 3) == (
         "[1/3] greenhouse #1: ok, 3 postings (1 new, 0 backlog, 1 changed, 1 closed, 0 reopened)"
     )
-    assert report.board_line(missing, 2, 3) == (
+    assert board_line(missing, 2, 3) == (
         "[2/3] greenhouse #2: not_found, not_found: no board exists at this address"
     )
-    assert report.board_line(unsupported, 3, 3) == (
+    assert board_line(unsupported, 3, 3) == (
         "[3/3] workday #3: unsupported, this system is not read yet"
     )
 
@@ -210,7 +214,7 @@ def test_a_system_name_outside_the_public_list_is_shown_as_other() -> None:
         json.dumps(hidden)
         + report.to_markdown(result)
         + report.to_text(result)
-        + report.board_line(result.records[0], 1, 1)
+        + board_line(result.records[0], 1, 1)
     )
     assert "secret" not in everything.lower()
     shown = report.to_dict(result, show_names=True)
@@ -238,12 +242,12 @@ def test_the_vendors_name_for_a_company_is_shown_only_with_names() -> None:
         json.dumps(report.to_dict(result))
         + report.to_markdown(result)
         + report.to_text(result)
-        + report.board_line(result.records[0], 1, 1)
+        + board_line(result.records[0], 1, 1)
     )
     assert "Vendor Named" not in hidden
     shown = report.to_dict(result, show_names=True)
     assert shown["board_results"][0]["vendor_company_name"] == "Vendor Named Co"
-    assert "Vendor Named Co" in report.board_line(result.records[0], 1, 1, show_names=True)
+    assert "Vendor Named Co" in board_line(result.records[0], 1, 1, show_names=True)
 
 
 def floor_report() -> RunReport:
@@ -283,14 +287,14 @@ def floor_report() -> RunReport:
 def test_unchanged_recent_and_held_back_boards_are_reported() -> None:
     result = floor_report()
     first, second, third = result.records
-    assert report.board_line(first, 1, 3) == (
+    assert board_line(first, 1, 3) == (
         "[1/3] greenhouse #1: ok, 1 postings, unchanged since the last read (HTTP 304)"
     )
-    assert report.board_line(second, 2, 3) == (
+    assert board_line(second, 2, 3) == (
         "[2/3] greenhouse #2: recent, read 1.0 hours ago, and that read stands; "
         "a board is requested at most once every 6 hours"
     )
-    assert report.board_line(third, 3, 3) == (
+    assert board_line(third, 3, 3) == (
         "[3/3] greenhouse #3: skipped, too_soon: not requested: its last request, "
         "1.0 hours ago, did not end in a complete read, and a board is requested at "
         "most once every 6 hours"
@@ -442,7 +446,7 @@ def test_a_clamped_share_and_a_refused_call_are_explained() -> None:
     assert data["spending"]["api_refused"] is True
     assert data["decisions"]["not_decided"]["no_api_credit"] == 1
     markdown = report.to_markdown(result, decisions=summary)
-    assert f"\n{report.SHARE_CLAMPED_NOTE}.\n" in markdown
+    assert f"\n{SHARE_CLAMPED_NOTE}.\n" in markdown
     assert "\nThe Claude API refused calls, so the run exits 5.\n" in markdown
     assert "| Not decided: no API credit | 1 |" in markdown
     assert "| Calls stopped | no API credit |" in markdown
@@ -462,7 +466,7 @@ def test_a_clamped_share_and_a_refused_call_are_explained() -> None:
     ],
 )
 def test_money_is_shown_with_two_to_six_places(amount: str, shown: str) -> None:
-    assert report.usd(Decimal(amount)) == shown
+    assert pricing.usd(Decimal(amount)) == shown
 
 
 # --- Prep packets (SPEC.md 6.4) ----------------------------------------------------
@@ -547,7 +551,7 @@ def test_no_share_is_shown_without_enough_data(m: int, words: str) -> None:
 
 
 def test_without_prep_the_packets_are_not_computed() -> None:
-    from job_ledger.prep import PrepSummary
+    from job_ledger.prep.prep import PrepSummary
 
     for result, prep, reason in (
         (stored_report(), None, "--prep was not given"),
@@ -565,7 +569,7 @@ def test_the_prep_story_in_every_format() -> None:
     store = MemoryStore()
     summary = scenario.prep_story(store, store.mark, store.add_source)
     ((_, packet),) = store.packets
-    cost = report.usd(packet.cost)
+    cost = pricing.usd(packet.cost)
     result = stored_report()
     data = report.to_dict(result, prep=summary)
     prep = data["prep"]
@@ -630,7 +634,7 @@ def test_a_refused_prep_call_is_explained() -> None:
 
 
 def test_without_drafting_the_applications_are_not_computed() -> None:
-    from job_ledger.drafts import DraftSummary
+    from job_ledger.applying.drafts import DraftSummary
 
     for result, drafts, reason in (
         (stored_report(), None, "--draft was not given"),
@@ -648,7 +652,7 @@ def test_the_application_story_in_every_format() -> None:
     store = MemoryStore()
     summary = scenario.application_story(store, store.mark, store.ask)
     ((_, application),) = store.applications
-    cost = report.usd(application.cost)
+    cost = pricing.usd(application.cost)
     result = stored_report()
     data = report.to_dict(result, drafts=summary)
     applying = data["applying"]
@@ -694,7 +698,7 @@ def test_the_application_story_in_every_format() -> None:
 
 
 def test_without_rating_the_ratings_are_not_computed() -> None:
-    from job_ledger.rating import RatingSummary
+    from job_ledger.matching.rating import RatingSummary
 
     for result, ratings, reason in (
         (stored_report(), None, "--rate was not given"),
@@ -718,7 +722,7 @@ def test_the_ratings_in_every_format() -> None:
         ]
     )
     summary = scenario.rate_once(store, claude)
-    cost = report.usd(
+    cost = pricing.usd(
         sum(call["cost_usd"] for call in store.api_calls.values() if call["purpose"] == "rating")
     )
     result = stored_report()

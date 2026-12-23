@@ -8,13 +8,13 @@ import psycopg
 import pytest
 from psycopg import conninfo
 
-from job_ledger import store
+from job_ledger import database
 from job_ledger.migrate import Migration, MigrationError, check_sequence, load_migrations
 
 
 @pytest.fixture
 def connections(monkeypatch: pytest.MonkeyPatch) -> list[tuple[dict[str, Any], dict[str, Any]]]:
-    """Capture what ``store.connect`` would pass to psycopg, without connecting."""
+    """Capture what ``database.connect`` would pass to psycopg, without connecting."""
     made: list[tuple[dict[str, Any], dict[str, Any]]] = []
 
     def fake_connect(info: str = "", **options: Any) -> object:
@@ -29,7 +29,7 @@ def connections(monkeypatch: pytest.MonkeyPatch) -> list[tuple[dict[str, Any], d
 
 
 def test_a_remote_database_must_use_tls(connections: list[Any]) -> None:
-    store.connect("postgresql://owner:pw@db.example.net:5432/ledger")
+    database.connect("postgresql://owner:pw@db.example.net:5432/ledger")
     params, options = connections[0]
     assert params["sslmode"] == "require"
     assert params["application_name"] == "job-ledger"
@@ -46,19 +46,19 @@ def test_a_remote_database_must_use_tls(connections: list[Any]) -> None:
     ],
 )
 def test_a_local_database_is_left_alone(url: str, connections: list[Any]) -> None:
-    store.connect(url)
+    database.connect(url)
     assert "sslmode" not in connections[0][0]
 
 
 def test_a_stricter_tls_setting_is_kept(
     connections: list[Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    store.connect("postgresql://owner:pw@db.example.net/ledger?sslmode=verify-full")
+    database.connect("postgresql://owner:pw@db.example.net/ledger?sslmode=verify-full")
     assert connections[0][0]["sslmode"] == "verify-full"
     # Set in the environment, it is libpq's to apply: an explicit "require"
     # would override it.
     monkeypatch.setenv("PGSSLMODE", "verify-full")
-    store.connect("postgresql://owner:pw@db.example.net/ledger")
+    database.connect("postgresql://owner:pw@db.example.net/ledger")
     assert "sslmode" not in connections[1][0]
 
 
@@ -79,12 +79,12 @@ def test_a_remote_host_from_anywhere_libpq_looks_needs_tls(
 ) -> None:
     for name, value in environment.items():
         monkeypatch.setenv(name, value)
-    store.connect(url)
+    database.connect(url)
     assert connections[0][0]["sslmode"] == "require"
 
 
 def test_local_names_are_matched_whatever_their_case(connections: list[Any]) -> None:
-    store.connect("postgresql://postgres:postgres@LocalHost/job_ledger_test")
+    database.connect("postgresql://postgres:postgres@LocalHost/job_ledger_test")
     assert "sslmode" not in connections[0][0]
 
 
@@ -100,8 +100,8 @@ def test_local_names_are_matched_whatever_their_case(connections: list[Any]) -> 
 def test_a_broken_address_is_refused_without_repeating_it(
     url: str, message: str, connections: list[Any]
 ) -> None:
-    with pytest.raises(store.DatabaseUrlError, match=message) as caught:
-        store.connect(url)
+    with pytest.raises(database.DatabaseUrlError, match=message) as caught:
+        database.connect(url)
     for part in ("hunt", "er2", "db.example", "owner"):
         assert part not in str(caught.value)
     # No chained parser error, whose message would quote the address, is shown.
@@ -111,7 +111,7 @@ def test_a_broken_address_is_refused_without_repeating_it(
 
 
 def test_prepared_statements_are_off_for_poolers(connections: list[Any]) -> None:
-    store.connect("postgresql://owner:pw@pooler.example.net:5432/postgres")
+    database.connect("postgresql://owner:pw@pooler.example.net:5432/postgres")
     assert connections[0][1]["prepare_threshold"] is None
 
 

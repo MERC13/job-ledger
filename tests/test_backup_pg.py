@@ -19,16 +19,20 @@ import pytest
 from psycopg import sql
 
 import scenario
-from job_ledger import backup, cli
-from job_ledger.backup import BackupError, Counts, Facts
+from job_ledger import cli
+from job_ledger.cli import wiring
+from job_ledger.database import connect
+from job_ledger.maintenance import backup
+from job_ledger.maintenance.backup import BackupError, Counts, Facts
 from job_ledger.migrate import load_migrations, migrate
-from job_ledger.store import PgStore, connect
+from job_ledger.storage.store import PgStore
 
 pytestmark = pytest.mark.postgres
 
 IMAGE = "postgres:17@sha256:" + "cd" * 32
 # Every migration this code holds is applied before the dump.
 APPLIED = f"migrations: {len(load_migrations())} applied, each checksum matches the code"
+APPEND_ONLY = "append-only triggers: in place on 19 of 19 tables"
 TABLES = {
     "schema_migrations",
     "boards",
@@ -324,7 +328,8 @@ def test_the_dump_counts_what_pg_dump_reads_even_when_a_row_arrives_meanwhile(
     assert hidden
     assert not [a for a in dump_args if "postgresql://" in a or any(v in a for v in hidden)]
     assert outcome.lines[0] == (
-        f"counts taken in the dump's own snapshot: 28 tables, {counts.facts.rows} rows, 21 sequences"
+        f"counts taken in the dump's own snapshot: {len(TABLES)} tables, "
+        f"{counts.facts.rows} rows, {len(SEQUENCES)} sequences"
     )
     assert outcome.warnings == []
 
@@ -414,7 +419,7 @@ def test_the_dump_command_prints_names_and_numbers_only(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setenv("DATABASE_URL", url)
-    monkeypatch.setattr(cli, "_tools", lambda image: FakeTools(url))
+    monkeypatch.setattr(wiring, "make_backup_tools", lambda image: FakeTools(url))
     summary = tmp_path / "summary.md"
     out = tmp_path / "backup"
     args = ["--image", IMAGE, "--out", str(out), "--summary-file", str(summary)]
@@ -478,8 +483,8 @@ def test_a_faithful_restore_matches_line_by_line(story: Any, url: str, tmp_path:
     assert outcome.lines[-1] == "result: the backup restores, and it matches what was dumped"
     rows = counts.facts.tables["postings"].rows
     assert f"postings: {rows} rows at dump, {rows} restored, same" in outcome.lines
-    assert "row-level security: on for 28 of 28 tables" in outcome.lines
-    assert "append-only triggers: in place on 19 of 19 tables" in outcome.lines
+    assert f"row-level security: on for {len(TABLES)} of {len(TABLES)} tables" in outcome.lines
+    assert APPEND_ONLY in outcome.lines
     assert APPLIED in outcome.lines
     assert len(outcome.lines) == len(TABLES) + len(SEQUENCES) + 4
 
@@ -499,7 +504,7 @@ def test_a_faithful_restore_matches_line_by_line(story: Any, url: str, tmp_path:
             "alter table job_ledger.postings disable row level security",
             [
                 "postings: {n} rows at dump, {n} restored, row-level security differs",
-                "row-level security: on for 27 of 28 tables",
+                f"row-level security: on for {len(TABLES) - 1} of {len(TABLES)} tables",
             ],
         ),
         (
@@ -570,7 +575,7 @@ def _is_ok_line(line: str) -> bool:
     return (
         line.endswith(", same")
         or re.fullmatch(r"row-level security: on for (\d+) of \1 tables", line) is not None
-        or line == "append-only triggers: in place on 19 of 19 tables"
+        or line == APPEND_ONLY
         or line.startswith(APPLIED)
     )
 
@@ -607,7 +612,9 @@ def test_the_check_command_exits_1_on_a_difference_and_writes_the_summary(
 ) -> None:
     _saved(story, tmp_path)
     damage = "delete from job_ledger.board_fetches"
-    monkeypatch.setattr(cli, "_tools", lambda image: FakeTools(url, restore=_restorer(url, damage)))
+    monkeypatch.setattr(
+        wiring, "make_backup_tools", lambda image: FakeTools(url, restore=_restorer(url, damage))
+    )
     monkeypatch.setenv("RESTORE_DATABASE_URL", url)
     summary = tmp_path / "summary.md"
     args = ["--dir", str(tmp_path), "--image", IMAGE, "--summary-file", str(summary)]
@@ -623,7 +630,9 @@ def test_the_check_command_passes_a_faithful_restore(
     story: Any, url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _saved(story, tmp_path)
-    monkeypatch.setattr(cli, "_tools", lambda image: FakeTools(url, restore=_restorer(url)))
+    monkeypatch.setattr(
+        wiring, "make_backup_tools", lambda image: FakeTools(url, restore=_restorer(url))
+    )
     monkeypatch.setenv("RESTORE_DATABASE_URL", url)
     assert cli.main(["backup-check", "--dir", str(tmp_path), "--image", IMAGE]) == cli.EXIT_OK
 

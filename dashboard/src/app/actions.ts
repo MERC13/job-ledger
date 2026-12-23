@@ -14,7 +14,8 @@
 import { refresh } from "next/cache";
 
 import { openSource } from "../data/open";
-import { addedJobFrom, outsideJobsFrom, type ImportResult } from "../rules/outside";
+import { addedJobFrom } from "../rules/outside";
+import { outsideJobsFrom, type ImportResult } from "../rules/simplify";
 import {
   stageChangeFrom,
   stageLabel,

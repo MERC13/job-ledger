@@ -9,8 +9,8 @@ import pytest
 
 from fakes import NOT_MODIFIED, ScriptedClient, board, not_found
 from job_ledger.boards import ADAPTERS, READ_VERSION, Validator, ashby, greenhouse, lever
-from job_ledger.http import Page
 from job_ledger.models import ErrorKind, FetchError
+from job_ledger.web.http import Page
 
 GREENHOUSE_URL = "https://boards-api.greenhouse.io/v1/boards/exampleco/jobs"
 LEVER_URL = "https://api.lever.co/v0/postings/exampleco"
@@ -568,7 +568,7 @@ def test_ashby_malformed_response_fails_the_whole_read(response: Any) -> None:
 
 
 def test_every_adapter_reads_from_an_allowed_host() -> None:
-    from job_ledger.http import ALLOWED_HOSTS
+    from job_ledger.web.http import ALLOWED_HOSTS
 
     hosts = {
         ADAPTERS["greenhouse"].api_host(board("greenhouse")),

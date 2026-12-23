@@ -20,8 +20,8 @@ import pytest
 import yaml
 
 import scenario
-from job_ledger import backup
-from job_ledger.budget import (
+from job_ledger.applying.drafts import draft_settings
+from job_ledger.claude.budget import (
     APPLY_RUN_CAP_VARIABLE,
     BUDGET_VARIABLE,
     PREP_RUN_CAP_VARIABLE,
@@ -29,9 +29,12 @@ from job_ledger.budget import (
     RUN_CAP_VARIABLE,
     SHARE_VARIABLE,
 )
-from job_ledger.claude import API_KEY_NAME
+from job_ledger.claude.messages import API_KEY_NAME
+from job_ledger.claude.pricing import PRICES
 from job_ledger.cli import build_parser
-from job_ledger.decide import (
+from job_ledger.maintenance import backup
+from job_ledger.matching.rating import rate_settings
+from job_ledger.matching.settings import (
     DEFAULT_MODEL,
     MODEL_VARIABLE,
     PREFERENCES_SECRET,
@@ -40,12 +43,9 @@ from job_ledger.decide import (
     VARIABLE_NAMES,
     settings_from_env,
 )
-from job_ledger.drafts import draft_settings
-from job_ledger.http import ALLOWED_HOSTS
-from job_ledger.prep import prep_settings
-from job_ledger.pricing import PRICES
-from job_ledger.rating import rate_settings
-from job_ledger.second_source import URL_VARIABLE, url_from_env
+from job_ledger.prep.prep import prep_settings
+from job_ledger.public_list.second_source import URL_VARIABLE, url_from_env
+from job_ledger.web.http import ALLOWED_HOSTS
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -754,14 +754,32 @@ def test_the_round_trip_uses_no_secret_and_only_throwaway_local_databases() -> N
     # It runs on the pull requests that change what it tries ("on" reads as True in YAML).
     paths = data[True]["pull_request"]["paths"]
     for path in (
-        "src/job_ledger/backup.py",
+        "src/job_ledger/maintenance/backup.py",
         "src/job_ledger/migrations/**",
         # The seed writes the owner's statuses through it.
-        "src/job_ledger/owner.py",
+        "src/job_ledger/owner/owner.py",
         ".github/workflows/backup.yml",
         ".github/workflows/backup-round-trip.yml",
     ):
         assert path in paths
+
+
+def test_every_path_a_workflow_waits_for_exists(tracked: list[Path]) -> None:
+    # GitHub reports nothing when a filter names a moved file: the workflow
+    # just stops running for it.
+    names = [path.relative_to(ROOT).as_posix() for path in tracked]
+    checked = 0
+    for workflow in workflows():
+        events = _load(workflow)[True]
+        for event in events.values() if isinstance(events, dict) else ():
+            for pattern in (event or {}).get("paths", ()) if isinstance(event, dict) else ():
+                folder = pattern.removesuffix("**")
+                assert any(
+                    name.startswith(folder) if folder != pattern else name == pattern
+                    for name in names
+                ), f"{workflow.name}: {pattern}"
+                checked += 1
+    assert checked > 20
 
 
 # --- The dashboard (milestone 4) ---------------------------------------------------------
@@ -855,3 +873,24 @@ def test_the_dashboard_pins_exact_versions_in_a_committed_lockfile() -> None:
         assert lock["packages"][f"node_modules/{name}"]["version"] == version, name
     npmrc = (_DASHBOARD / ".npmrc").read_text(encoding="utf-8").splitlines()
     assert "save-exact=true" in npmrc
+
+
+def test_the_architecture_guide_names_every_folder_and_nothing_that_is_gone(
+    tracked: list[Path],
+) -> None:
+    text = (ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
+    named = set(re.findall(r"`([^`\s]+)`", text))
+    paths = {path.relative_to(ROOT).as_posix() for path in tracked if path.exists()}
+    package = "src/job_ledger/"
+    inside = {path.removeprefix(package) for path in paths if path.startswith(package)}
+    folders = {f"{path.split('/')[0]}/" for path in inside if "/" in path}
+    files = {path for path in inside if "/" not in path} - {"__init__.py"}
+    site = {f"{path.rsplit('/', 1)[0]}/" for path in paths if path.startswith("dashboard/src/")}
+    site = {"/".join(folder.split("/")[:3]) + "/" for folder in site}
+    workflows = {Path(path).name for path in paths if path.startswith(".github/workflows/")}
+    assert sorted((folders | files | site | workflows) - named) == []
+    # Whatever reads like a file or a folder is one.
+    places = [ROOT, ROOT / package, ROOT / ".github" / "workflows", ROOT / "dashboard/src/app"]
+    told = [name for name in named if re.search(r"/$|\.(?:py|ts|toml|yml|sql|md)$", name)]
+    gone = [name for name in told if not any((place / name).exists() for place in places)]
+    assert sorted(gone) == []

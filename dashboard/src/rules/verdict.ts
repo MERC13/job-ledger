@@ -1,7 +1,10 @@
 // Today's verdict (SPEC.md 2.6, A76 to A79): a pure function of the clock and
 // what the database holds, so every branch is tested with a fixed clock.
 
-import type { BoardProblem, CompanyCoverage, DayRun, Run, UndecidedCount } from "../data/types";
+import type { BoardProblem, CompanyCoverage, DayRun } from "../data/coverage";
+import type { Run } from "../data/runs";
+import type { UndecidedCount } from "../data/today";
+import { utcTime } from "./format";
 import { addDays, cutoffAt, utcDay } from "./schedule";
 
 export type VerdictKind = "complete" | "complete_with_gaps" | "no_complete_run";
@@ -133,10 +136,6 @@ function noRun(day: string, isToday: boolean, lastComplete: DayRun | null): Verd
   };
 }
 
-function hhmm(at: Date): string {
-  return `${at.toISOString().slice(0, 10)} ${at.toISOString().slice(11, 16)} UTC`;
-}
-
 const STATUS_WORDS: Record<Run["status"], string> = {
   running: "is still running",
   complete: "finished complete",
@@ -174,10 +173,10 @@ export function verdict(input: VerdictInput): Verdict {
   const latest = input.latestRun;
   if (latest !== null && (result.run === null || latest.runId !== result.run.runId)) {
     if (latest.status === "running") {
-      result.notes.push(`A run started ${hhmm(latest.startedAt)} and is still running.`);
+      result.notes.push(`A run started ${utcTime(latest.startedAt)} and is still running.`);
     } else if (result.run === null || latest.startedAt.getTime() > result.run.startedAt.getTime()) {
       result.notes.push(
-        `The latest run started ${hhmm(latest.startedAt)} and ${STATUS_WORDS[latest.status]}.`,
+        `The latest run started ${utcTime(latest.startedAt)} and ${STATUS_WORDS[latest.status]}.`,
       );
     }
   }

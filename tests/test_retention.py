@@ -12,9 +12,12 @@ from typing import Any
 import pytest
 
 from fakes import FakeSource, MemoryStore
-from job_ledger import cli, retention
+from job_ledger import cli
 from job_ledger.boards import Validator
-from job_ledger.retention import (
+from job_ledger.cli import database as cli_database
+from job_ledger.cli import wiring
+from job_ledger.maintenance import retention
+from job_ledger.maintenance.retention import (
     MB,
     PRUNE_CAP,
     TEXT_KEPT_FOR,
@@ -22,7 +25,8 @@ from job_ledger.retention import (
     StorageSizes,
     prune_text,
 )
-from job_ledger.store import RemovedTextError, RunInProgress
+from job_ledger.storage.connection import RunInProgress
+from job_ledger.storage.decisions import RemovedTextError
 from retention_story import (
     DROP,
     GONE,
@@ -334,9 +338,9 @@ def memory_cli(monkeypatch: pytest.MonkeyPatch) -> MemoryStore:
     store.now = day(91)
     monkeypatch.setenv("DATABASE_URL", "postgresql://localhost/unused_test")
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
-    monkeypatch.setattr(cli, "connect", lambda url: contextlib.nullcontext(object()))
-    monkeypatch.setattr(cli, "pending_migrations", lambda conn: [])
-    monkeypatch.setattr(cli, "PgStore", lambda conn: store)
+    monkeypatch.setattr(wiring, "connect", lambda url: contextlib.nullcontext(object()))
+    monkeypatch.setattr(wiring, "pending_migrations", lambda conn: [])
+    monkeypatch.setattr(wiring, "PgStore", lambda conn: store)
     return store
 
 
@@ -428,7 +432,7 @@ def test_the_command_stops_when_another_run_holds_the_lock(
 def test_the_command_refuses_a_database_behind_the_code(
     memory_cli: MemoryStore, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(cli, "pending_migrations", lambda conn: ["0005_text_retention"])
+    monkeypatch.setattr(wiring, "pending_migrations", lambda conn: ["0005_text_retention"])
     assert prune_command() == cli.EXIT_DATABASE
     assert "1 migration(s) behind the code" in capsys.readouterr().err
     assert not any(row["text_cleared_at"] for row in memory_cli.postings.values())
@@ -509,7 +513,7 @@ def test_a_removed_description_that_reaches_a_decision_is_a_fault(
     def fault(args: Any) -> int:
         raise RemovedTextError
 
-    monkeypatch.setattr(cli, "_prune_text", fault)
+    monkeypatch.setattr(cli_database, "_prune_text", fault)
     assert prune_command() == cli.EXIT_INTERNAL
     assert "has had its description removed (SPEC.md A32)" in capsys.readouterr().err
 

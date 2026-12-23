@@ -10,16 +10,11 @@ import pytest
 import scenario
 from fakes import START, CountingClient, FakeSource, MemoryStore, board, not_found, posting
 from job_ledger.boards import Adapter, Validator
-from job_ledger.discovery import (
-    MAX_CRAWL_DELAY_S,
-    PAUSE_AFTER,
-    READ_FLOOR,
-    RunReport,
-    company_coverage,
-    run_discovery,
-)
-from job_ledger.http import RobotsFile
+from job_ledger.discovery.discovery import PAUSE_AFTER, READ_FLOOR, run_discovery
+from job_ledger.discovery.results import RunReport, company_coverage
 from job_ledger.models import BoardConfig, BoardRecord, ErrorKind, FetchError, Outcome
+from job_ledger.web.host_rules import MAX_CRAWL_DELAY_S
+from job_ledger.web.http import RobotsFile
 
 
 def run(

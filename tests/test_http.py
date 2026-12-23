@@ -9,7 +9,8 @@ import httpx
 import pytest
 
 from fakes import FakeTime
-from job_ledger.http import (
+from job_ledger.models import ErrorKind, FetchError
+from job_ledger.web.http import (
     ALLOWED_HOSTS,
     DEFAULT_USER_AGENT,
     DOCUMENT_ACCEPT,
@@ -23,8 +24,7 @@ from job_ledger.http import (
     request_cap_for,
     usable_etag,
 )
-from job_ledger.models import ErrorKind, FetchError
-from job_ledger.robots import parse_robots
+from job_ledger.web.robots import parse_robots
 
 URL = "https://boards-api.greenhouse.io/v1/boards/exampleco/jobs"
 OTHER_HOST_URL = "https://api.ashbyhq.com/posting-api/job-board/exampleco"

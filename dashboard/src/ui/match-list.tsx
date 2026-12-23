@@ -1,10 +1,12 @@
 // The matches to apply to: the score in the margin, Claude's two estimates
 // with their reasons, and the controls that track the job.
 
-import type { OpenMatch, Rating, TrackedPosting } from "../data/types";
+import type { TrackedPosting } from "../data/applications";
+import type { Rating } from "../data/ratings";
+import type { OpenMatch } from "../data/today";
 import { postingPath, shortDay } from "../rules/format";
-import { appliedAt } from "../rules/outside";
 import { ageText, pointsOf } from "../rules/priority";
+import { appliedAt } from "../rules/same-job";
 import { AppliedHere, JobEntry } from "./job-entry";
 import { JobTags } from "./parts";
 import { StageControl } from "./stage-control";

@@ -6,8 +6,8 @@ import json
 
 import pytest
 
-from job_ledger.preferences import Preferences, parse_preferences
-from job_ledger.rules import (
+from job_ledger.matching.preferences import Preferences, parse_preferences
+from job_ledger.matching.rules import (
     PostingText,
     RuleName,
     country_of,

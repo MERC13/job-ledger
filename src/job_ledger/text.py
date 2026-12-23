@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import html
 import json
 import re
 import unicodedata
 from html.parser import HTMLParser
+from pathlib import Path
+
+from job_ledger.errors import ConfigError
 
 # Bump when the fingerprint's inputs or cleaning rules change. Stored
 # fingerprints carry the version, so a bump is not mistaken for an edit.
@@ -147,3 +151,19 @@ def meta_hash(*values: object) -> str:
 def hash_version(fingerprint: str) -> str:
     """Return the version prefix of a stored fingerprint."""
     return fingerprint.partition(":")[0]
+
+
+def read_text_file(path: str | Path, what: str) -> str:
+    """Return a UTF-8 text file's content, without a byte-order mark."""
+    try:
+        raw = Path(path).read_bytes()
+    except FileNotFoundError:
+        raise ConfigError(f"the {what} file does not exist: {path}") from None
+    except OSError:
+        raise ConfigError(f"the {what} file could not be read: {path}") from None
+    if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        raise ConfigError(f"the {what} file is saved as UTF-16: save it as UTF-8")
+    try:
+        return raw.removeprefix(codecs.BOM_UTF8).decode("utf-8")
+    except UnicodeDecodeError:
+        raise ConfigError(f"the {what} file is not UTF-8 text") from None

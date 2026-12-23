@@ -1,7 +1,9 @@
 // The verdict rules of SPEC.md 2.6 and A76 to A79, with a fixed clock.
 import { describe, expect, it } from "vitest";
 
-import type { BoardProblem, CompanyCoverage, DayRun, Run, UndecidedCount } from "../../src/data/types";
+import type { BoardProblem, CompanyCoverage, DayRun } from "../../src/data/coverage";
+import type { Run } from "../../src/data/runs";
+import type { UndecidedCount } from "../../src/data/today";
 import { gapsOf, verdict, type VerdictInput } from "../../src/rules/verdict";
 
 function at(text: string): Date {

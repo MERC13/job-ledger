@@ -1,5 +1,6 @@
+import type { TrackedPosting } from "../data/applications";
 import { openSource } from "../data/open";
-import type { TodayData, TrackedPosting } from "../data/types";
+import type { TodayData } from "../data/today";
 import { count } from "../rules/format";
 import { causeLabel } from "../rules/labels";
 import { first, type SearchParams } from "../rules/params";

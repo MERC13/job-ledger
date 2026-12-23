@@ -16,11 +16,11 @@ import pytest
 
 import scenario
 from fakes import FakeClaude, MemoryStore, model_reply
-from job_ledger import rating
-from job_ledger.claude import ApiFailure, ApiFailureKind
-from job_ledger.owner import STAGE_LABELS
-from job_ledger.rating import RatingRequest, RatingRow, Scores
-from job_ledger.rules import PostingText
+from job_ledger.claude.messages import ApiFailure, ApiFailureKind
+from job_ledger.matching import rating
+from job_ledger.matching.rating import RatingRequest, RatingRow, Scores
+from job_ledger.matching.rules import PostingText
+from job_ledger.stages import STAGE_LABELS
 from scenario import intern, rate_once, rate_settings, rating_reply
 
 ID = scenario.STORY_ID

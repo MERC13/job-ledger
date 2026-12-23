@@ -16,9 +16,10 @@ import psycopg
 from psycopg import conninfo
 
 import scenario
-from job_ledger import store
+from job_ledger import database
+from job_ledger.database import connect
 from job_ledger.migrate import migrate
-from job_ledger.store import PgStore, connect
+from job_ledger.storage.store import PgStore
 
 NAME = "SEED_DATABASE_URL"
 
@@ -43,7 +44,7 @@ def main(environ: Mapping[str, str]) -> None:
         params = conninfo.conninfo_to_dict(url) if url else {}
     except psycopg.Error:
         params = {}
-    local = store._is_local(str(params.get("host") or "")) and store._is_local(
+    local = database.is_local(str(params.get("host") or "")) and database.is_local(
         str(params.get("hostaddr") or "")
     )
     if not (url and local and str(params.get("dbname") or "").endswith("_test")):

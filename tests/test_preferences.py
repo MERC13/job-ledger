@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from job_ledger.config import ConfigError
-from job_ledger.preferences import (
+from job_ledger.errors import ConfigError
+from job_ledger.matching.preferences import (
     parse_preferences,
     preferences_fingerprint,
     prompt_view,

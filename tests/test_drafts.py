@@ -15,13 +15,13 @@ import pytest
 
 import scenario
 from fakes import FakeClaude, MemoryStore, model_reply
-from job_ledger import application as asks
-from job_ledger import drafts
-from job_ledger.claude import ApiFailure, ApiFailureKind, Usage
-from job_ledger.drafts import ApplicationRow, DraftSummary
+from job_ledger.applying import application as asks
+from job_ledger.applying import drafts
+from job_ledger.applying.drafts import ApplicationRow, DraftSummary
+from job_ledger.applying.questions import make_question
+from job_ledger.claude.messages import ApiFailure, ApiFailureKind, Usage
+from job_ledger.claude.pricing import reserve_usd
 from job_ledger.models import ErrorKind, FetchError
-from job_ledger.pricing import reserve_usd
-from job_ledger.questions import make_question
 from scenario import (
     CUT,
     LABS,

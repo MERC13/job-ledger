@@ -16,8 +16,11 @@ from typing import Any
 
 import pytest
 
-from job_ledger import cli, owner, roles
-from job_ledger.config import ConfigError
+from job_ledger import cli, stages
+from job_ledger.cli import passwords, wiring
+from job_ledger.errors import ConfigError
+from job_ledger.maintenance import roles
+from job_ledger.owner import owner
 
 # Invented, and used only against throwaway local databases.
 PASSWORD = "Invented0Password1For2Tests3Only4"
@@ -33,7 +36,7 @@ def _no_connection(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         opened.append(name)
         raise AssertionError("this test must not connect to a database")
 
-    monkeypatch.setattr(cli, "connect", refuse)
+    monkeypatch.setattr(wiring, "connect", refuse)
     monkeypatch.setattr(owner, "today", lambda: TODAY)
     for name in ("DATABASE_URL", owner.URL_NAME):
         monkeypatch.delenv(name, raising=False)
@@ -94,12 +97,12 @@ def test_a_mark_is_the_same_only_with_the_same_detail() -> None:
 
 
 def test_what_each_stage_does_to_a_prep_packet_a_draft_and_a_rating() -> None:
-    every = {*owner.STAGE_LABELS, *owner.MARKED_COUNTS, "cleared"}
-    for rule in (owner.ENDS_PREP, owner.DRAFTABLE, owner.UNDECIDED_STAGES):
+    every = {*stages.STAGE_LABELS, *stages.MARKED_COUNTS, "cleared"}
+    for rule in (stages.ENDS_PREP, stages.DRAFTABLE, stages.UNDECIDED_STAGES):
         assert set(rule) < every
     # Only "shortlisted", which the dashboard never writes, asks for a packet.
-    assert "shortlisted" not in owner.STAGE_LABELS
-    going_on = every - set(owner.ENDS_PREP) - {"shortlisted"}
+    assert "shortlisted" not in stages.STAGE_LABELS
+    going_on = every - set(stages.ENDS_PREP) - {"shortlisted"}
     assert going_on == {
         "applied",
         "oa_todo",
@@ -221,10 +224,11 @@ def test_an_unusable_owner_address_is_named_and_never_echoed(
     capsys: pytest.CaptureFixture[str],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    from job_ledger import store
+
+    from job_ledger import database
 
     # The real connect, which refuses the address before reaching anything.
-    monkeypatch.setattr(cli, "connect", store.connect)
+    monkeypatch.setattr(wiring, "connect", database.connect)
     monkeypatch.setenv(owner.URL_NAME, url)
     with caplog.at_level(logging.DEBUG):
         assert cli.main(["shortlist", "greenhouse:exampleco:1", "--verbose"]) == cli.EXIT_USAGE
@@ -245,7 +249,7 @@ def test_a_database_failure_does_not_print_the_owner_address(
             f"connection to {url} failed: password authentication failed"
         )
 
-    monkeypatch.setattr(cli, "connect", refuse)
+    monkeypatch.setattr(wiring, "connect", refuse)
     monkeypatch.setenv(owner.URL_NAME, "postgresql://u:hunter2@db.example.net:5432/postgres")
     assert cli.main(["marked"]) == cli.EXIT_DATABASE
     error = capsys.readouterr().err
@@ -360,7 +364,7 @@ def test_role_password_asks_at_a_hidden_prompt_on_a_terminal(
         prompts.append(prompt)
         return PASSWORD
 
-    monkeypatch.setattr(cli.getpass, "getpass", hidden)
+    monkeypatch.setattr(passwords.getpass, "getpass", hidden)
     code, out, err = _role_password(
         monkeypatch, capsys, _Stdin("typed where it shows\n", tty=True), "job_ledger_owner"
     )
@@ -397,7 +401,7 @@ def test_role_password_stops_quietly_when_the_prompt_is_cancelled(
     def cancelled(prompt: str = "") -> str:
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(cli.getpass, "getpass", cancelled)
+    monkeypatch.setattr(passwords.getpass, "getpass", cancelled)
     code, out, err = _role_password(monkeypatch, capsys, _Stdin("", tty=True), "job_ledger_owner")
     assert (code, out) == (cli.EXIT_USAGE, "")
     assert "no password was given" in err
@@ -420,6 +424,6 @@ def test_the_dashboard_offers_the_stages_the_code_names() -> None:
     text = path.read_text(encoding="utf-8")
     body = text.split("export const STAGES = {", 1)[1].split("}", 1)[0]
     codes = set(re.findall(r"^  ([a-z0-9_]+):", body, flags=re.MULTILINE))
-    assert codes == {*owner.STAGE_LABELS, "shortlisted", "applied", "dismissed", "cleared"}
+    assert codes == {*stages.STAGE_LABELS, "shortlisted", "applied", "dismissed", "cleared"}
     listed = text.split("TO_APPLY: readonly Stage[] = [", 1)[1].split("]", 1)[0]
-    assert set(re.findall(r'"([a-z_]+)"', listed)) == set(owner.UNDECIDED_STAGES)
+    assert set(re.findall(r'"([a-z_]+)"', listed)) == set(stages.UNDECIDED_STAGES)

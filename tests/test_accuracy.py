@@ -6,7 +6,7 @@ import math
 
 import pytest
 
-from job_ledger.accuracy import (
+from job_ledger.owner.accuracy import (
     MATCH,
     MODEL_REJECT,
     RULE_REJECT,

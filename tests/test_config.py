@@ -6,7 +6,8 @@ from typing import Any
 import pytest
 
 from job_ledger.boards import ADAPTERS
-from job_ledger.config import ConfigError, load_boards, parse_boards
+from job_ledger.boards.company_list import load_boards, parse_boards
+from job_ledger.errors import ConfigError
 
 EXAMPLE_LIST = Path(__file__).resolve().parents[1] / "config" / "companies.example.toml"
 

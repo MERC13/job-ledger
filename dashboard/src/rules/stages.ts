@@ -1,7 +1,7 @@
 // The stages of an application (SPEC.md, A123 to A125): the words the owner
 // asked for, how the Applications page groups them, and the check of what a
 // browser sends. A stage is a row of job_ledger.owner_status; the codes are
-// migration 0012's, and owner.STAGE_LABELS on the Python side (a test there
+// migration 0012's, and STAGE_LABELS in src/job_ledger/stages.py (a test there
 // compares the two).
 
 export const STAGES = {
@@ -81,7 +81,7 @@ export function usualNext(stage: Stage): readonly Stage[] {
   return USUAL_NEXT[stage] ?? [];
 }
 
-/** No application yet and not put aside, so still a job to apply to (owner.UNDECIDED_STAGES). */
+/** No application yet and not put aside, so still a job to apply to (UNDECIDED_STAGES in stages.py). */
 export const TO_APPLY: readonly Stage[] = ["cleared", "interested", "shortlisted"];
 
 export interface StageGroup {

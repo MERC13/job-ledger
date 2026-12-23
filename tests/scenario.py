@@ -17,7 +17,8 @@ from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
 from fakes import START, CountingClient, FakeSource, board, not_found, posting
-from job_ledger.discovery import READ_FLOOR, RunReport, run_discovery
+from job_ledger.discovery.discovery import READ_FLOOR, run_discovery
+from job_ledger.discovery.results import RunReport
 from job_ledger.models import ErrorKind, FetchError
 
 MAIN = board("greenhouse", "exampleco", company="Example Co", index=1)
@@ -136,7 +137,7 @@ def story_settings(**environ: str) -> Any:
     """Match settings for invented secrets, with a $35 budget unless ``environ`` says otherwise."""
     import base64
 
-    from job_ledger.decide import settings_from_env
+    from job_ledger.matching.settings import settings_from_env
 
     values = {
         "PROFILE_TEXT": base64.b64encode(STORY_PROFILE.encode()).decode(),
@@ -180,8 +181,8 @@ def _story_day(number: int) -> list[Any]:
 def decision_story(store: Any) -> list[list[Any]]:
     """Run the two days, deciding each, and return each day's queue as the store gave it."""
     from fakes import FakeClaude, model_reply
-    from job_ledger.decide import run_decisions
-    from job_ledger.matcher import matcher_version
+    from job_ledger.matching.decide import run_decisions
+    from job_ledger.matching.matcher import matcher_version
 
     settings = story_settings()
     version = matcher_version(settings.model, settings.profile_fp, settings.preferences_fp).id
@@ -238,7 +239,7 @@ EXPECTED_MARKS = {
 
 def mark_story(conn: Any) -> None:
     """Store the owner's statuses of EXPECTED_MARKS. Run after ``decision_story``."""
-    from job_ledger.owner import Mark, record
+    from job_ledger.owner.owner import Mark, record
 
     record(conn, STORY_ID[2], Mark("shortlisted"))
     record(conn, STORY_ID[4], Mark("applied", applied_on=START.date()))
@@ -267,7 +268,7 @@ def decide_once(
     store: Any, postings: list[Any], settings: Any, claude: Any, *, day: int = 0
 ) -> tuple[Any, Any]:
     """Read the story board once with ``postings`` and decide: (RunReport, DecisionSummary)."""
-    from job_ledger.decide import run_decisions
+    from job_ledger.matching.decide import run_decisions
 
     moment = START + timedelta(days=day)
     summaries: list[Any] = []
@@ -302,7 +303,7 @@ def decide_once(
 def worked_example() -> tuple[Any, Any]:
     """SPEC.md 6.5's worked example: three calls, the third cut off, four postings deferred."""
     from fakes import EXAMPLE_USAGE, FakeClaude, MemoryStore, model_reply
-    from job_ledger.claude import Usage
+    from job_ledger.claude.messages import Usage
 
     claude = FakeClaude(
         [
@@ -338,15 +339,15 @@ PREP_NOW = START + timedelta(minutes=5)
 
 
 def prep_settings(**environ: str) -> Any:
-    from job_ledger.prep import prep_settings as from_match
+    from job_ledger.prep.prep import prep_settings as from_match
 
     return from_match(story_settings(**environ), environ)
 
 
 def page(url: str = ABOUT_URL, text: str = ABOUT_TEXT, title: str | None = "About us") -> Any:
     """A page as the reader returns it."""
-    from job_ledger.packet import text_sha256
-    from job_ledger.sources import FetchedPage
+    from job_ledger.prep.packet import text_sha256
+    from job_ledger.prep.sources import FetchedPage
 
     return FetchedPage(
         url=url,
@@ -361,7 +362,7 @@ def page(url: str = ABOUT_URL, text: str = ABOUT_TEXT, title: str | None = "Abou
 
 
 def blocked_page(url: str = GONE_URL) -> Any:
-    from job_ledger.sources import SourceFailure
+    from job_ledger.prep.sources import SourceFailure
 
     return SourceFailure(
         url=url,
@@ -397,7 +398,7 @@ class FakeReader:
 
 def cite(document: int, quote: str, text: str) -> Any:
     """A citation of ``quote`` as the API places it in a document's ``text``."""
-    from job_ledger.claude import Citation
+    from job_ledger.claude.messages import Citation
 
     start = max(text.find(quote), 0)
     return Citation(document, quote, start, start + len(quote))
@@ -406,7 +407,7 @@ def cite(document: int, quote: str, text: str) -> Any:
 def cited_reply(*lines: tuple[str, Any], **changes: Any) -> Any:
     """An extraction's answer: each line a text block after an uncited list mark."""
     from fakes import EXAMPLE_USAGE
-    from job_ledger.claude import ModelReply, TextPiece
+    from job_ledger.claude.messages import ModelReply, TextPiece
 
     pieces = []
     for text, citations in lines:
@@ -474,7 +475,7 @@ def prep_once(
 
     ``before`` is called once the board is stored: it can mark a posting.
     """
-    from job_ledger.prep import run_prep
+    from job_ledger.prep.prep import run_prep
 
     moment = PREP_NOW + timedelta(days=day)
     summaries: list[Any] = []
@@ -537,8 +538,8 @@ def packet_story(conn: Any) -> int:
     import dataclasses
 
     from fakes import MemoryStore
-    from job_ledger.owner import add_source
-    from job_ledger.store import PgStore
+    from job_ledger.owner.owner import add_source
+    from job_ledger.storage.store import PgStore
 
     made = MemoryStore()
     prep_story(made, made.mark, made.add_source)
@@ -626,8 +627,8 @@ def apply_settings(**environ: str) -> Any:
     """Drafting's settings, with the profile that ``APPLY_RESUME`` gives."""
     import base64
 
-    from job_ledger.drafts import draft_settings
-    from job_ledger.profile import build_profile
+    from job_ledger.applying.drafts import draft_settings
+    from job_ledger.matching.profile import build_profile
 
     text = build_profile(APPLY_RESUME).text
     environ = {"PROFILE_TEXT": base64.b64encode(text.encode()).decode(), **environ}
@@ -709,7 +710,7 @@ def draft_once(
     **options: Any,
 ) -> Any:
     """Read the story board once and draft its applications; return the DraftSummary."""
-    from job_ledger.drafts import run_drafts
+    from job_ledger.applying.drafts import run_drafts
 
     moment = PREP_NOW + timedelta(days=day)
     summaries: list[Any] = []
@@ -775,8 +776,8 @@ def stored_application(conn: Any) -> int:
     import dataclasses
 
     from fakes import MemoryStore
-    from job_ledger import application_view
-    from job_ledger.store import PgStore
+    from job_ledger.owner import application_view
+    from job_ledger.storage.store import PgStore
 
     made = MemoryStore()
     application_story(made, made.mark, made.ask)
@@ -797,7 +798,7 @@ def stored_application(conn: Any) -> int:
 
 
 def rate_settings(**environ: str) -> Any:
-    from job_ledger import rating
+    from job_ledger.matching import rating
 
     return rating.rate_settings(story_settings(**environ), environ)
 
@@ -835,8 +836,8 @@ def rate_once(
     ratings: it can mark a posting.
     """
     from fakes import FakeClaude, model_reply
-    from job_ledger.decide import run_decisions
-    from job_ledger.rating import run_ratings
+    from job_ledger.matching.decide import run_decisions
+    from job_ledger.matching.rating import run_ratings
 
     moment = PREP_NOW + timedelta(days=day)
     summaries: list[Any] = []
@@ -886,8 +887,8 @@ def rating_story(conn: Any) -> Any:
     """Rate the matches stored so far that the owner has not applied to. Run after
     ``mark_story``, so that every table of the schema has rows."""
     from fakes import FakeClaude
-    from job_ledger.rating import run_ratings
-    from job_ledger.store import PgStore
+    from job_ledger.matching.rating import run_ratings
+    from job_ledger.storage.store import PgStore
 
     (run_id,) = conn.execute("select max(run_id) from job_ledger.runs").fetchone()
     return run_ratings(
@@ -929,7 +930,7 @@ def label_story(conn: Any) -> Any:
     import random
     from dataclasses import replace
 
-    from job_ledger import labels
+    from job_ledger.owner import labels
 
     drawn = labels.draw_set(conn, anyway=True, rng=random.Random(1))
     for item in labels.items_of(conn, drawn):
@@ -1006,8 +1007,8 @@ def compare_once(
     conn: Any, postings: Any, content: Any, *, days: float = 0, boards: Any = (LISTED,), **more: Any
 ) -> Any:
     """Read the board, then compare it with the list, as the daily run does. Returns the summary."""
-    from job_ledger.second_source import run_miss_rate
-    from job_ledger.store import PgStore
+    from job_ledger.public_list.second_source import run_miss_rate
+    from job_ledger.storage.store import PgStore
 
     moment = LIST_START + timedelta(days=days)
     content_of_board = postings if isinstance(postings, Exception) else list(postings)

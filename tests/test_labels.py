@@ -9,9 +9,9 @@ from typing import Any
 
 import pytest
 
-from job_ledger import labels
-from job_ledger.accuracy import MATCH, MODEL_REJECT, RULE_REJECT
-from job_ledger.labels import Decided, Item, Labeled, LabelSet, Population
+from job_ledger.owner import labels
+from job_ledger.owner.accuracy import MATCH, MODEL_REJECT, RULE_REJECT
+from job_ledger.owner.labels import Decided, Item, Labeled, LabelSet, Population
 
 
 def people(matches: int, rejects: int, ruled: int) -> Population:

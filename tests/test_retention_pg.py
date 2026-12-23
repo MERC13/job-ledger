@@ -16,10 +16,14 @@ import psycopg
 import pytest
 
 from fakes import FakeSource, MemoryStore
-from job_ledger import cli, retention
+from job_ledger import cli
+from job_ledger.database import connect
+from job_ledger.maintenance import retention
+from job_ledger.maintenance.retention import TEXT_KEPT_FOR, prune_text
 from job_ledger.migrate import load_migrations, migrate
-from job_ledger.retention import TEXT_KEPT_FOR, prune_text
-from job_ledger.store import PgStore, RemovedTextError, RunInProgress, connect
+from job_ledger.storage.connection import RunInProgress
+from job_ledger.storage.decisions import RemovedTextError
+from job_ledger.storage.store import PgStore
 from retention_story import (
     GONE,
     KEEP,
@@ -485,10 +489,18 @@ def test_vacuum_runs_outside_a_transaction_and_resets_the_timeout(pg_conn: Any) 
 
 def test_the_sizes_are_supabases_measure(pg_conn: Any) -> None:
     store = _closed_on_day_1(pg_conn)
-    sizes = store.storage_sizes()
-    assert sizes.database_bytes == scalar(
-        pg_conn, "select sum(pg_database_size(datname)) from pg_database"
-    )
+    everything = "select sum(pg_database_size(datname)) from pg_database"
+    # The server's own housekeeping can change a size between two readings, so
+    # compare within a moment in which nothing moved.
+    for _ in range(100):
+        before, sizes, after = (
+            scalar(pg_conn, everything),
+            store.storage_sizes(),
+            scalar(pg_conn, everything),
+        )
+        if before == after:
+            break
+    assert sizes.database_bytes == before == after
     assert sizes.database_bytes > scalar(pg_conn, "select pg_database_size(current_database())")
     assert 0 < sizes.postings_toast_bytes < sizes.postings_bytes
 
@@ -545,7 +557,7 @@ def test_prune_text_against_postgresql(
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     # A database behind the code is refused.
     assert cli.main(["prune-text"]) == cli.EXIT_DATABASE
-    assert "15 migration(s) behind the code" in capsys.readouterr().err
+    assert f"{len(load_migrations())} migration(s) behind the code" in capsys.readouterr().err
     _closed_on_day_1(pg_conn)
     report_path = tmp_path / "report.json"
     assert cli.main(["prune-text", "--dry-run", "--report-json", str(report_path)]) == 0

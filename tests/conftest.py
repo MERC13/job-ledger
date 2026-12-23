@@ -32,12 +32,12 @@ def _no_claude_client(monkeypatch: pytest.MonkeyPatch) -> None:
 
     A test of ``--decide`` hands the command line a fake transport instead.
     """
-    from job_ledger import cli
+    from job_ledger.cli import wiring
 
     def refuse(api_key: str) -> object:
         raise AssertionError("tests must hand the command line a fake Claude transport")
 
-    monkeypatch.setattr(cli, "make_transport", refuse)
+    monkeypatch.setattr(wiring, "make_transport", refuse)
 
 
 def throwaway_server(conn: Any) -> None:
@@ -80,7 +80,7 @@ def pg_conn() -> Iterator[object]:
 
     from psycopg import conninfo
 
-    from job_ledger.store import connect
+    from job_ledger.database import connect
 
     name = str(conninfo.conninfo_to_dict(url).get("dbname") or "")
     if not name.endswith("_test"):

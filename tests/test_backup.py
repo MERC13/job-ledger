@@ -14,8 +14,11 @@ from typing import Any
 
 import pytest
 
-from job_ledger import backup, cli
-from job_ledger.backup import (
+from job_ledger import cli
+from job_ledger.database import DatabaseUrlError
+from job_ledger.errors import ConfigError
+from job_ledger.maintenance import backup
+from job_ledger.maintenance.backup import (
     BackupError,
     Counts,
     DockerTools,
@@ -23,8 +26,6 @@ from job_ledger.backup import (
     SequenceFacts,
     TableFacts,
 )
-from job_ledger.config import ConfigError
-from job_ledger.store import DatabaseUrlError
 
 IMAGE = "postgres:17@sha256:" + "ab" * 32
 # Invented, and long enough to pass: never a real passphrase.
@@ -42,7 +43,7 @@ def test_an_address_becomes_libpq_variables() -> None:
         "PGUSER": "owner.projectref",
         "PGPASSWORD": "s3cret-pw",
         "PGDATABASE": "privatedb",
-        # A remote host must use TLS, as store.connect insists.
+        # A remote host must use TLS, as database.connect insists.
         "PGSSLMODE": "require",
         "PGCONNECT_TIMEOUT": "15",
         "PGAPPNAME": "job-ledger-backup",

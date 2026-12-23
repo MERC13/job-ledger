@@ -1,6 +1,6 @@
 // The verdict on a day's run (SPEC.md, A77 to A79): what it read, and each gap.
 
-import type { BoardProblem, CompanyCoverage } from "../data/types";
+import type { BoardProblem, CompanyCoverage } from "../data/coverage";
 import { count } from "../rules/format";
 import { causeLabel, label } from "../rules/labels";
 import type { Gap, Verdict } from "../rules/verdict";

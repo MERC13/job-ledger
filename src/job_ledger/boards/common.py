@@ -23,9 +23,9 @@ from datetime import UTC, datetime
 from typing import Any, Protocol
 from urllib.parse import quote
 
-from job_ledger.http import Page
 from job_ledger.models import BoardConfig, ErrorKind, FetchError, Posting
 from job_ledger.text import HASH_VERSION, squash
+from job_ledger.web.http import Page
 
 MAX_ID_LENGTH = 200
 

@@ -44,10 +44,18 @@ Never give a build or a local server the production address, and never write it 
 | `src/app/` | the layout, the pages, and `actions.ts`, which saves a stage, an import or a typed job |
 | `src/ui/` | the shared parts. `job-entry.tsx` is one job's row on every list; `stage-control.tsx` sets its stage, `apply-day.tsx` its day, both through `use-save-stage.ts`, and `saved-notice.tsx` undoes it. The files that start with `"use client"` run in the browser, and `tests/unit/static.test.ts` lists them; `link.tsx` keeps a list of links from reading the database once for each |
 | `src/styles/` | the look: `tokens.css` names every colour and size, `base.css` plain HTML, `layout.css` what stands around a page, `controls.css` buttons and fields, `ledger.css` a list of jobs, `records.css` tables and text |
-| `src/data/settings.ts` | the only code that reads `DASHBOARD_DATABASE_URL`, and the address rules |
-| `src/data/db.ts` | the connection pool, the read-only transaction each page's reads run in, and the one that stores rows |
-| `src/data/pg-source.ts` | every query |
-| `src/rules/` | the order of the matches, the stages, jobs from elsewhere, the public list's page, the verdict, the schedule, the formats and labels, and the page parameters |
-| `tests/unit/`, `tests/db/` | unit tests, and the data layer's tests against PostgreSQL |
+| `src/data/` | every query, in one file for each page: its types, its queries and one function that reads it. `runs.ts`, `coverage.ts` and `ratings.ts` hold what several pages share |
+| `src/data/writes.ts` | everything the site stores, and the only file with an insert |
+| `src/data/source.ts` | the list of everything a page can read or store, each in one transaction |
+| `src/data/settings.ts`, `db.ts`, `open.ts` | the only code that reads `DASHBOARD_DATABASE_URL`, with the address rules; the connection pool, the read-only transaction and the one that stores rows; and the source, or why there is none |
+| `src/rules/` | what can be worked out without the database or the network: the order of the matches, the stages, whether two jobs are one, the reading of an export, the verdict, the schedule, words and formats, and the page addresses. It takes only types from `src/data/` |
+| `tests/unit/`, `tests/db/` | unit tests, and the data layer's tests against PostgreSQL. `tests/db/site.ts` gives each file a database of the invented rows in `seed.ts` |
 | `scripts/check-build.mjs` | the build check |
 | `vercel.json` | the functions' region, Cleveland (`cle1`) |
+
+## Change something
+
+- **A field on a page.** Add it to the type and the query in that page's file in `src/data/`, then show it in `src/app/`. `npm run typecheck` names every place that has to follow.
+- **A new page.** Add a file in `src/data/` with its types, its queries and its read function; a line in `src/data/source.ts`; a folder in `src/app/`, with its link in `src/ui/site-nav.tsx`; and its place in the lists of pages in `tests/unit/static.test.ts` and `scripts/check-build.mjs`.
+- **A new stage.** Add it to `src/rules/stages.ts`, to `../src/job_ledger/stages.py`, and, with a migration, to the check on both tables that store stages, `owner_status` and `outside_status`. In `stages.ts` it also needs its place in the menu and in a group. A test fails while the two lists differ.
+- **Something new to store.** A function in `src/data/writes.ts`, a line in `src/data/source.ts`, and a Server Function in `src/app/actions.ts` that first checks what the browser sent, with a check from `src/rules/`. `tests/unit/static.test.ts` lists every one of these on purpose. The role needs the right to add the row, in a migration.

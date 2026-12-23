@@ -3,7 +3,8 @@
 
 import type { ReactNode } from "react";
 
-import type { ListedPosting, Run } from "../data/types";
+import type { Run } from "../data/runs";
+import type { OpenMatch } from "../data/today";
 import { safeHref, utcTime } from "../rules/format";
 import { label } from "../rules/labels";
 import Link from "./link";
@@ -78,7 +79,7 @@ export function ExternalLink({
 export function JobTags({
   job,
 }: {
-  job: Pick<ListedPosting, "preferredLocation" | "termNotStated" | "notPubliclyListed">;
+  job: Pick<OpenMatch, "preferredLocation" | "termNotStated" | "notPubliclyListed">;
 }) {
   return (
     <>

@@ -2,8 +2,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
+import type { TrackedPosting } from "../../src/data/applications";
 import { AppliedHere, JobEntry } from "../../src/ui/job-entry";
-import type { TrackedPosting } from "../../src/data/types";
 
 const NOW = new Date("2027-01-15T20:00:00Z");
 

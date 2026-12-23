@@ -11,10 +11,10 @@ import httpx
 import pytest
 
 from fakes import ScriptedClient
-from job_ledger import forms
-from job_ledger.forms import MAX_REQUESTS, FormReader, fetch_form
-from job_ledger.http import DEFAULT_USER_AGENT, Limits, PolicyError
+from job_ledger.applying import forms
+from job_ledger.applying.forms import MAX_REQUESTS, FormReader, fetch_form
 from job_ledger.models import ErrorKind, FetchError
+from job_ledger.web.http import DEFAULT_USER_AGENT, Limits, PolicyError
 from test_http import make_client
 
 URL = "https://boards-api.greenhouse.io/v1/boards/exampleco/jobs/7"

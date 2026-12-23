@@ -1,5 +1,5 @@
+import type { Coverage } from "../../data/coverage";
 import { openSource } from "../../data/open";
-import type { Coverage } from "../../data/types";
 import { count } from "../../rules/format";
 import { label } from "../../rules/labels";
 import { first, parseDay, type SearchParams } from "../../rules/params";

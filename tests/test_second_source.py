@@ -11,23 +11,20 @@ import pytest
 
 import scenario
 from fakes import FakeTime
-from job_ledger import cli
-from job_ledger.config import ConfigError
-from job_ledger.http import PoliteClient, RobotsFile
-from job_ledger.links import LinkError
+from job_ledger.boards.links import LinkError
+from job_ledger.cli import wiring
+from job_ledger.errors import ConfigError
 from job_ledger.models import ErrorKind, FetchError
-from job_ledger.second_source import (
+from job_ledger.public_list.compare import FeedJob, ListedJob, compare
+from job_ledger.public_list.entries import (
     LIST_HOST,
     MAX_TEXT,
-    FeedJob,
-    ListedJob,
     PostingLink,
-    compare,
     parse_list,
     posting_from_link,
-    read_list,
-    url_from_env,
 )
+from job_ledger.public_list.second_source import read_list, url_from_env
+from job_ledger.web.http import PoliteClient, RobotsFile
 from scenario import LIST_URL, FakeList, list_entry, on_board
 
 UUID = "22222222-aaaa-4bbb-8ccc-000000000001"
@@ -271,7 +268,7 @@ def test_a_disallowed_address_is_never_requested() -> None:
 
 
 def test_the_commands_client_reaches_the_lists_host_alone() -> None:
-    client = cli.make_list_client(user_agent=AGENT)
+    client = wiring.make_list_client(user_agent=AGENT)
     try:
         assert client._allowed_hosts == {LIST_HOST}  # type: ignore[attr-defined]
     finally:

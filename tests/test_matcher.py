@@ -13,14 +13,12 @@ from typing import Any
 import pytest
 
 from fakes import board, model_reply, posting
-from job_ledger import matcher
-from job_ledger.matcher import (
+from job_ledger.claude.causes import MODEL_REFUSED, OUTPUT_CUT_OFF, OUTPUT_INVALID
+from job_ledger.matching import matcher
+from job_ledger.matching.matcher import (
     EFFORT,
     MAX_DESCRIPTION_CHARS,
     MAX_TOKENS,
-    MODEL_REFUSED,
-    OUTPUT_CUT_OFF,
-    OUTPUT_INVALID,
     OUTPUT_SCHEMA,
     PREFERRED_LOCATION,
     MatcherVersion,
@@ -37,8 +35,8 @@ from job_ledger.matcher import (
     read_reply,
     schema_hash,
 )
-from job_ledger.preferences import parse_preferences, prompt_view
-from job_ledger.rules import PostingText, rules_hash
+from job_ledger.matching.preferences import parse_preferences, prompt_view
+from job_ledger.matching.rules import PostingText, rules_hash
 
 PROFILE = "# Profile for matching\n\n- B.S. in Example Studies SENTINEL-PROFILE\n"
 PREFERENCES = parse_preferences(

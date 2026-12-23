@@ -10,10 +10,9 @@ import httpx
 import pytest
 
 from fakes import FakeTime
-from job_ledger import sources
-from job_ledger.config import ConfigError
-from job_ledger.http import DOCUMENT_ACCEPT, PolicyError
-from job_ledger.sources import (
+from job_ledger.errors import ConfigError
+from job_ledger.prep import sources
+from job_ledger.prep.sources import (
     MAX_DETAIL_CHARS,
     MAX_PAGE_BYTES,
     MAX_SOURCE_CHARS,
@@ -27,6 +26,7 @@ from job_ledger.sources import (
     check_source_url,
     page_to_text,
 )
+from job_ledger.web.http import DOCUMENT_ACCEPT, PolicyError
 
 AGENT = "page-reader/1.0 (invented agent for tests)"
 ABOUT = "https://www.example.com/about"

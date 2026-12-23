@@ -11,6 +11,7 @@ import pytest
 import scenario
 from job_ledger.migrate import migrate
 from job_ledger.models import ErrorKind, FetchError
+from job_ledger.public_list import second_source
 from scenario import LIST_START, compare_once, list_entry, listed_intern, number, on_board
 from test_owner_pg import scalar
 from test_prep_pg import rows
@@ -237,8 +238,6 @@ def test_the_jobs_that_suit_the_owner_are_kept_wherever_they_lead(conn: Any) -> 
 def test_a_failure_while_comparing_stores_nothing(
     conn: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from job_ledger import second_source
-
     def fail(*args: Any) -> Any:
         raise RuntimeError("invented")
 

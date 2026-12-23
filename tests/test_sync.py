@@ -3,8 +3,8 @@ from __future__ import annotations
 import pytest
 
 from fakes import board, posting
+from job_ledger.discovery.sync import StoredPosting, SyncPlan, plan_sync
 from job_ledger.models import Posting
-from job_ledger.sync import StoredPosting, SyncPlan, plan_sync
 
 BOARD = board()
 

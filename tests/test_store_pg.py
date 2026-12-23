@@ -27,12 +27,14 @@ from fakes import (
     model_reply,
     posting,
 )
-from job_ledger import report
-from job_ledger import store as store_module
 from job_ledger.boards import READ_VERSION, Validator
-from job_ledger.claude import Usage
-from job_ledger.decide import DecisionRow, SpendTotals
-from job_ledger.discovery import RunReport, run_discovery
+from job_ledger.claude.budget import SpendTotals
+from job_ledger.claude.messages import Usage
+from job_ledger.database import connect
+from job_ledger.discovery.discovery import run_discovery
+from job_ledger.discovery.results import RunReport
+from job_ledger.discovery.sync import plan_sync
+from job_ledger.matching.decide import DecisionRow
 from job_ledger.migrate import (
     Migration,
     MigrationError,
@@ -41,8 +43,10 @@ from job_ledger.migrate import (
     pending_migrations,
 )
 from job_ledger.models import BoardConfig, BoardRecord, ErrorKind, FetchError, Outcome
-from job_ledger.store import PgStore, RunInProgress, RunLockError, connect
-from job_ledger.sync import plan_sync
+from job_ledger.report import report
+from job_ledger.storage import decisions
+from job_ledger.storage.connection import RunInProgress, RunLockError
+from job_ledger.storage.store import PgStore
 
 pytestmark = pytest.mark.postgres
 
@@ -1060,7 +1064,7 @@ def test_candidate_texts_and_decisions_are_read_and_written_in_batches(
     whole = scenario.decision_story(PgStore(pg_conn))
     pg_conn.execute("drop schema job_ledger cascade")
     migrate(pg_conn)
-    monkeypatch.setattr(store_module, "_TEXT_BATCH", 2)
+    monkeypatch.setattr(decisions, "_TEXT_BATCH", 2)
     assert scenario.decision_story(PgStore(pg_conn)) == whole
     # Posting 7's second no_description wrote no row.
     assert scalar(pg_conn, "select count(*) from job_ledger.decisions") == 9
@@ -1072,7 +1076,7 @@ def test_decisions_are_written_in_batches_in_their_order(
     migrate(pg_conn)
     store = PgStore(pg_conn)
     run_id, version, content_hash, event_id = _decided_store(store)
-    monkeypatch.setattr(store_module, "_DECISION_BATCH", 2)
+    monkeypatch.setattr(decisions, "_DECISION_BATCH", 2)
     causes = ["cap_reached", "no_description", "api_unavailable", "cap_reached", "output_invalid"]
     rows = [
         _row(content_hash=content_hash, seen_event_id=event_id, outcome="not_decided",
@@ -1109,7 +1113,7 @@ def test_decisions_and_matcher_versions_cannot_be_changed_or_removed(
 
 def _decided_store(store: Any) -> tuple[int, str, str, int]:
     """A store with one stored posting and a matcher version: (run_id, version, hash, event)."""
-    from job_ledger.matcher import matcher_version
+    from job_ledger.matching.matcher import matcher_version
 
     settings = scenario.story_settings()
     version = matcher_version(settings.model, settings.profile_fp, settings.preferences_fp)
@@ -1200,7 +1204,7 @@ def test_an_unknown_matcher_version_is_refused(pg_conn: Any) -> None:
 
 
 def test_a_matcher_version_is_stored_once(pg_conn: Any) -> None:
-    from job_ledger.matcher import matcher_version
+    from job_ledger.matching.matcher import matcher_version
 
     migrate(pg_conn)
     store = PgStore(pg_conn)
@@ -1329,8 +1333,8 @@ def _longer_story(store: Any) -> list[tuple[list[Any], Any]]:
 
     Returns each deciding run's queue and the store's open outcomes after it.
     """
-    from job_ledger.decide import run_decisions
-    from job_ledger.matcher import matcher_version
+    from job_ledger.matching.decide import run_decisions
+    from job_ledger.matching.matcher import matcher_version
 
     opus = scenario.story_settings()
     sonnet = scenario.story_settings(CLAUDE_MODEL="claude-sonnet-5-5")
@@ -1486,8 +1490,7 @@ def _seed_spending(store: Any, run_id: int) -> None:
 
 
 def test_spending_counts_31_days_and_open_calls_at_their_reserve(pg_conn: Any) -> None:
-    from job_ledger.budget import WINDOW
-    from job_ledger.decide import month_start
+    from job_ledger.claude.budget import WINDOW, month_start
 
     migrate(pg_conn)
     pg = PgStore(pg_conn)

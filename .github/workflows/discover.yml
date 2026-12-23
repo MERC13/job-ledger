@@ -11,12 +11,11 @@ on:
   pull_request:
     paths:
       - "src/job_ledger/__init__.py"
-      - "src/job_ledger/cli.py"
-      - "src/job_ledger/config.py"
-      - "src/job_ledger/discovery.py"
-      - "src/job_ledger/http.py"
+      - "src/job_ledger/cli/**"
+      - "src/job_ledger/errors.py"
+      - "src/job_ledger/discovery/**"
       - "src/job_ledger/models.py"
-      - "src/job_ledger/robots.py"
+      - "src/job_ledger/web/**"
       - "src/job_ledger/boards/**"
       - "config/companies.example.toml"
       - "pyproject.toml"

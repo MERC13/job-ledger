@@ -6,7 +6,14 @@ A job-search agent for one person. Its point is trust: it shows what it checked 
 
 ## Status
 
-Milestones 1 and 2 are built. Milestone 3 (matching) is built and judged its first postings on 2026-12-22 (SPEC.md, section 9): the profile builder and free rules, the Claude matcher with its spending limits, and `--decide` in the daily run. The storage milestone is built: a weekly encrypted backup that is restored and compared as soon as it is made, and removal of posting text 90 days after a posting stops being listed. The code reads public job boards on Greenhouse, Lever and Ashby, gives every posting a stable ID, and reports for each run which boards were checked and which postings were seen, new, changed, closed and reopened, and whether each company was covered. A daily run in GitHub Actions stores the results in PostgreSQL and, once the profile and the preferences are uploaded, gives every open posting a decision: a no-match by a free rule, a match or no-match by Claude, or "not decided" with its cause. Claude is called only while the monthly budget is above 0. Milestone 4's first part is built: a command-line tool with which the owner shortlists, marks applied and dismisses postings, and two database roles of the project's own, one that may only read (for the dashboard) and one that may only add the owner's statuses. Its second part, the dashboard, is built and waits for its Vercel project (NEXT_STEPS.md, item 6): a view-only Next.js site in `dashboard/` that reads the database on the server as the read-only role and shows today's verdict and matches, every decision, the coverage and spending receipts of each run, each company's coverage by day, and each posting with the commands that mark it. Milestones 7 and 8 are built and wait for their first real use. For a posting the owner shortlists, the daily run makes a prep packet whose every claim is quoted and linked. For one the owner asks about, it chooses lines of the resume and drafts answers, and rejects every sentence that the profile does not support; the owner edits, approves and submits. Milestone 6 is built and waits for its labels: the owner labels about 100 decided postings with the decision hidden, and the tool works out the matcher's precision and recall with their ranges. Milestone 5 is built: each daily run compares the boards with a public list of internships kept by other people, estimates the share of jobs the tool's own reading missed, and names the ones it missed. The boards those are on join the next daily run, which stores only their postings that pass the free rules and counts them apart from the owner's list. The site also tracks applications made elsewhere, from a Simplify export the owner uploads there or typed in one by one, and has a page of the public list's internships that suit the owner, most of them on systems the tool cannot read.
+The tool runs every day in GitHub Actions, and its site is live on Vercel, behind the owner's Vercel login. SPEC.md, section 9, has the milestones and what is still to be checked. What it does:
+
+- **Finds jobs.** It reads the public job boards of the owner's companies on Greenhouse, Lever and Ashby, and says for each run which boards were read and which postings are new, changed, closed or reopened.
+- **Decides.** Every open posting gets a match or a no-match, by a free rule or by Claude, or "not decided" with its cause. Each match gets an estimate of the experience and of the owner's chance. Claude is called only while the monthly budget is above 0.
+- **Estimates what it missed.** Each run compares the boards with a public list of internships kept by other people, and reads the boards that list reveals.
+- **Tracks applications.** The site shows what to apply to next, the public list's other internships, and every application with its stage, wherever the job was found. It shows each run's receipts too.
+- **Prepares, when asked.** For a posting the owner chooses, a prep packet whose every claim is quoted and linked, or a tailored resume with drafted answers. The owner edits, approves and submits: nothing here can submit.
+- **Checks itself.** The owner can label about 100 decided postings to measure the matching, and a backup is made and restored every week.
 
 ## Set up
 
@@ -134,7 +141,7 @@ npm run build
 
 ## How it treats the job boards
 
-- It sends GET requests only, to four documented public API hosts, and never follows a redirect. Nothing in it can submit an application.
+- It sends GET requests only, and never follows a redirect. Nothing in it can submit an application. Boards are read from four documented public API hosts, the ones in `src/job_ledger/web/http.py`. Three other things are read under the same rules: the public list, from GitHub; the pages the owner names for a prep packet; and, for a drafted application, the posting's public form on Greenhouse's API.
 - It reads each host's robots.txt once per run and skips what it disallows, or the whole host if robots.txt cannot be read.
 - It waits at least 2 seconds between requests to one host, or longer if robots.txt asks, retries at most twice, and does what `Retry-After` asks. A block is recorded and never worked around.
 - A run that stores its results requests a board at most once every 6 hours, counted from the last stored run that sent it any request. Dry runs store nothing, so they are not held back. A run sends back the board's last ETag, so that an unchanged board costs an empty answer.
@@ -150,28 +157,4 @@ The resume, the preferences and the real company list live in `profile/`, which 
 
 ## Layout
 
-| Path | Holds |
-| --- | --- |
-| `src/job_ledger/http.py`, `robots.py` | the limited HTTP client and the robots.txt rules |
-| `src/job_ledger/boards/` | one adapter per job-board system |
-| `src/job_ledger/sync.py` | the rules for new, changed, closed and reopened |
-| `src/job_ledger/store.py`, `migrate.py`, `migrations/` | PostgreSQL storage |
-| `src/job_ledger/config.py`, `models.py`, `text.py` | the company list, the shared data types, and text cleaning and fingerprints |
-| `src/job_ledger/discovery.py`, `report.py`, `cli.py`, `__main__.py` | the run, its report and the command line |
-| `src/job_ledger/links.py` | turning a job-board link into a list entry |
-| `src/job_ledger/profile.py`, `preferences.py`, `rules.py` | the profile builder, the preferences and the free rules |
-| `src/job_ledger/decide.py`, `matcher.py`, `claude.py`, `budget.py`, `pricing.py` | decisions: the queue, the prompt and the answer, the only module that calls Claude, the spending limits, and the prices with the reserve |
-| `src/job_ledger/prep.py`, `packet.py`, `sources.py`, `packet_view.py`, `metered.py` | prep packets: the run, the requests and checks, the page reader, how a packet is printed, and the metered Claude calls that prep and applying share |
-| `src/job_ledger/drafts.py`, `application.py`, `grounding.py`, `questions.py`, `forms.py` | applications: the run, the requests, the check of each sentence against the lines it names, who may answer a question, and Greenhouse's public form |
-| `src/job_ledger/tailor.py`, `application_view.py` | on the laptop: the tailored resume and its PDF, and an application's files and approval |
-| `src/job_ledger/backup.py` | the weekly backup: the dump, the counts, encryption and the restore check |
-| `src/job_ledger/retention.py` | removing old posting text, and the storage report |
-| `src/job_ledger/second_source.py`, `estimate.py` | the public list, its comparison with the boards, and the estimated miss rate |
-| `src/job_ledger/revealed.py` | the boards the public list reveals: which join a run, and which of their postings are stored |
-| `src/job_ledger/labels.py`, `accuracy.py` | the owner's hand labels: the draw, the labeling screen, and precision and recall with their ranges |
-| `src/job_ledger/owner.py`, `roles.py` | the owner's statuses, and the SCRAM password lines of the two database roles |
-| `src/job_ledger/rating.py` | Claude's estimate, for each match, of the experience and of the owner's chance |
-| `dashboard/` | the site on Vercel: what to apply to next, the tracker of applications, and the receipts, with its own tests and build check ([dashboard/README.md](dashboard/README.md)) |
-| `config/companies.example.toml` | the placeholder company list |
-| `tests/` | the tests |
-| `.github/workflows/` | CI (with the dashboard's job), the dry run, the daily run, migrations, the weekly backup and its round trip on invented data |
+[ARCHITECTURE.md](ARCHITECTURE.md) says what each folder holds, what runs when, and where a change goes.

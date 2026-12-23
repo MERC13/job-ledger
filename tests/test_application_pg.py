@@ -18,15 +18,19 @@ import psycopg
 import pytest
 import yaml
 
+import job_ledger
 import scenario
 from fakes import FakeClaude, MemoryStore
-from job_ledger import application as asks
-from job_ledger import application_view as view
-from job_ledger import cli, drafts, owner, tailor
-from job_ledger import questions as sorting
-from job_ledger.drafts import ApplicationRow
+from job_ledger import cli
+from job_ledger.applying import application as asks
+from job_ledger.applying import drafts
+from job_ledger.applying import questions as sorting
+from job_ledger.applying.drafts import ApplicationRow
 from job_ledger.models import FetchError
-from job_ledger.store import PgStore, _fields
+from job_ledger.owner import application_view as view
+from job_ledger.owner import owner, tailor
+from job_ledger.storage.connection import row_fields
+from job_ledger.storage.store import PgStore
 from scenario import PASTED, FakeForms, draft_once, draft_reply
 from test_owner_pg import OWNER, login_allowed, scalar
 from test_prep_pg import Desk, desk, rows, run
@@ -60,7 +64,7 @@ def in_memory() -> ApplicationRow:
 def test_postgresql_stores_the_application_the_memory_store_was_given(told: Desk) -> None:
     expected = in_memory()
     (packet,) = rows(told.conn, "application_packets", "application_id")
-    for name, value in _fields(expected).items():
+    for name, value in row_fields(expected).items():
         if name not in ("questions", "bullets"):
             assert packet["cost_usd" if name == "cost" else name] == value, name
     assert (packet["status"], packet["run_id"]) == ("made", 1)
@@ -72,7 +76,7 @@ def test_postgresql_stores_the_application_the_memory_store_was_given(told: Desk
         for name in ("label", "required", "field_type", "category"):
             assert row[name] == getattr(item.question, name), name
         assert row["sentences"] == [
-            {**_fields(sentence), "facts": list(sentence.facts)} for sentence in item.sentences
+            {**row_fields(sentence), "facts": list(sentence.facts)} for sentence in item.sentences
         ]
     purposes = "select array_agg(distinct purpose) from job_ledger.api_calls"
     assert scalar(told.conn, purposes) == ["applying"]
@@ -525,8 +529,9 @@ def test_approve_refuses_an_invented_line_and_a_stale_pdf(
 
 def test_no_command_can_submit(tool: Desk) -> None:
     """The owner role can write only the two new tables, and no code sends a form."""
-    source = Path(drafts.__file__).parent
-    for name in ("drafts", "forms", "application", "application_view", "tailor"):
-        text = (source / f"{name}.py").read_text(encoding="utf-8")
-        assert not re.search(r"\.(post|put|patch)\(|[\"']POST[\"']", text), name
+    files = sorted(Path(job_ledger.__file__).parent.rglob("*.py"))
+    assert len(files) > 50
+    for file in files:
+        text = file.read_text(encoding="utf-8")
+        assert not re.search(r"\.(post|put|patch)\(|[\"']POST[\"']", text), file.name
     assert isinstance(tool.store, PgStore)

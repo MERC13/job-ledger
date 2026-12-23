@@ -1,5 +1,3 @@
-import Link from "next/link";
-
 import { openSource } from "../../data/open";
 import { CATEGORIES, CAUSES, DECIDERS, OUTCOMES, RULE_NAMES } from "../../data/types";
 import { count, postingPath, short, utcTime } from "../../rules/format";
@@ -10,6 +8,7 @@ import {
   parseDecisionQuery,
   type SearchParams,
 } from "../../rules/params";
+import Link from "../../ui/link";
 import { NotReady, Pager, Tag } from "../../ui/parts";
 
 export const dynamic = "force-dynamic";

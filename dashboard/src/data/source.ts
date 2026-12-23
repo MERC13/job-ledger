@@ -2,6 +2,7 @@
 // reads PostgreSQL (pg-source.ts); the interview demo of milestone 9 is to
 // read invented fixtures through the same interface (SPEC.md, A30).
 
+import type { StageChange } from "../rules/stages";
 import type {
   CompaniesData,
   DecisionPage,
@@ -10,7 +11,9 @@ import type {
   PostingData,
   ReceiptsData,
   Run,
+  SetStageOutcome,
   TodayData,
+  TrackedPosting,
 } from "./types";
 
 export interface DashboardSource {
@@ -28,4 +31,8 @@ export interface DashboardSource {
   companies(day: string | null): Promise<CompaniesData>;
   /** One posting with its history; null when no posting has the ID. */
   posting(postingId: string): Promise<PostingData | null>;
+  /** Every posting with a stage, the latest change first. */
+  applications(): Promise<TrackedPosting[]>;
+  /** Stores a new stage, already checked; the one thing that is written (A123). */
+  setStage(change: StageChange): Promise<SetStageOutcome>;
 }

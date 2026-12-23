@@ -1,14 +1,15 @@
 # job-ledger dashboard
 
-A view-only Next.js site that reads the job-ledger database on the server, as the role `job_ledger_dashboard`, and renders every page for each request (SPEC.md, section 2.6 and A75 to A89). Nothing on it writes: the owner marks postings with the command-line tool, and each posting's page shows the exact commands.
+A Next.js site that reads the job-ledger database on the server, as the role `job_ledger_dashboard`, and renders every page for each request (SPEC.md, section 2.6, A75 to A89 and A123 to A127). It stores one thing: the stage of an application, through the one Server Function in `src/app/actions.ts`. The role may add rows to `owner_status` and write nothing else.
 
 | Page | Shows |
 | --- | --- |
-| Today (`/`) | the verdict on today's run, its gaps, the companies not covered, the matches in the order of A12, and the postings not judged |
+| Today (`/?show=catch-up&sort=chance`) | the open matches to apply to, best first, with a stage menu; then the verdict on today's run with its gaps, and the postings not judged |
+| Applications (`/applications`) | every posting with a stage, grouped by what it needs |
 | Decisions (`/decisions`) | every decision, newest first, 50 a page, with a search and filters |
 | Receipts (`/receipts?run=ID`) | sections 6.1 and 6.5 for one run; what only GitHub holds reads "not computed here" |
 | Companies (`/companies?day=YYYY-MM-DD`) | one coverage state per company for one day |
-| Posting (`/postings/ID`) | the fields, the text, the decisions with their model calls, the events, the owner's statuses and commands |
+| Posting (`/postings/ID`) | the fields, the text, the decisions with their model calls, the events, Claude's estimate, the stage menu and its history |
 
 ## Run the checks
 
@@ -38,11 +39,12 @@ Never give a build or a local server the production address, and never write it 
 
 | Path | Holds |
 | --- | --- |
-| `src/app/` | the layout and the five pages; `error.tsx` is the only code that runs in the browser |
+| `src/app/` | the layout, the six pages, and `actions.ts`, which saves a stage |
+| `src/ui/` | the shared parts. Only `stage-select.tsx`, and `src/app/error.tsx`, run in the browser; `link.tsx` keeps a list of links from reading the database once for each |
 | `src/data/settings.ts` | the only code that reads `DASHBOARD_DATABASE_URL`, and the address rules |
-| `src/data/db.ts` | the connection pool and the read-only transaction each page's reads run in |
+| `src/data/db.ts` | the connection pool, the read-only transaction each page's reads run in, and the one that stores a stage |
 | `src/data/pg-source.ts` | every query |
-| `src/rules/` | the verdict, the schedule, the formats and labels, and the page parameters |
+| `src/rules/` | the order of the matches, the stages, the verdict, the schedule, the formats and labels, and the page parameters |
 | `tests/unit/`, `tests/db/` | unit tests, and the data layer's tests against PostgreSQL |
 | `scripts/check-build.mjs` | the build check |
 | `vercel.json` | the functions' region, Cleveland (`cle1`) |

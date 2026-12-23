@@ -1,0 +1,123 @@
+// The order of the matches and the views (A127).
+import { describe, expect, it } from "vitest";
+
+import {
+  ageInDays,
+  ageText,
+  inView,
+  parseSort,
+  parseView,
+  pointsOf,
+  SORTS,
+  sorted,
+  todayHref,
+  VIEWS,
+} from "../../src/rules/priority";
+
+const NOW = new Date("2027-01-15T20:00:00Z");
+
+function match(postingId: string, days: number, scores: [number, number] | null, preferredLocation = false) {
+  return {
+    postingId,
+    postedAt: new Date(NOW.getTime() - days * 86_400_000),
+    preferredLocation,
+    rating:
+      scores === null
+        ? null
+        : {
+            experience: scores[0],
+            experienceReason: "Why.",
+            chance: scores[1],
+            chanceReason: "Why.",
+            ratedAt: NOW,
+            isCurrent: true,
+          },
+  };
+}
+
+const ids = (items: { postingId: string }[]) => items.map((item) => item.postingId);
+
+describe("the points", () => {
+  it("run from 16 to 100", () => {
+    expect(pointsOf(match("a", 0, [5, 5], true), NOW)).toEqual({
+      total: 100,
+      experience: 40,
+      chance: 40,
+      recent: 10,
+      preferred: 10,
+    });
+    expect(pointsOf(match("a", 200, [1, 1]), NOW).total).toBe(16);
+  });
+
+  it("count an unrated match as 3 and 3", () => {
+    expect(pointsOf(match("a", 0, null), NOW)).toEqual(pointsOf(match("a", 0, [3, 3]), NOW));
+  });
+
+  it("fade with age, evenly over 90 days, and never by more than 10", () => {
+    const recent = [0, 9, 45, 81, 90, 400].map((days) => pointsOf(match("a", days, null), NOW).recent);
+    expect(recent).toEqual([10, 9, 5, 1, 0, 0]);
+  });
+});
+
+describe("the order", () => {
+  it("puts a strong older job before a weaker new one", () => {
+    const list = [match("new", 0, [3, 3]), match("old", 100, [4, 4]), match("near", 100, [3, 3], true)];
+    expect(ids(sorted(list, "best", NOW))).toEqual(["old", "new", "near"]);
+  });
+
+  it("follows the chosen order, then the points", () => {
+    const list = [
+      match("a", 3, [2, 5]),
+      match("b", 1, [5, 1]),
+      match("c", 2, [5, 2]),
+      match("d", 50, [4, 5]),
+    ];
+    // "a" and "c" have the same points, so the newer one goes first.
+    expect(ids(sorted(list, "best", NOW))).toEqual(["d", "c", "a", "b"]);
+    expect(ids(sorted(list, "newest", NOW))).toEqual(["b", "c", "a", "d"]);
+    expect(ids(sorted(list, "experience", NOW))).toEqual(["c", "b", "d", "a"]);
+    expect(ids(sorted(list, "chance", NOW))).toEqual(["d", "a", "c", "b"]);
+    expect(ids(list)).toEqual(["a", "b", "c", "d"]);
+  });
+
+  it("is the same whatever order equal postings come in", () => {
+    const list = [match("b", 1, null), match("a", 1, null)];
+    expect(ids(sorted(list, "best", NOW))).toEqual(["a", "b"]);
+    expect(ids(sorted(list.toReversed(), "best", NOW))).toEqual(["a", "b"]);
+  });
+});
+
+describe("the views", () => {
+  const list = [
+    match("today", 0, [1, 1]),
+    match("six", 6, null),
+    match("seven", 7, [1, 3]),
+    match("old-good", 95, [2, 4]),
+    match("old-poor", 95, [5, 2]),
+    match("old-unrated", 95, null),
+  ];
+  const seen = (view: "all" | "new" | "catch-up") => ids(list.filter((item) => inView(item, view, NOW)));
+
+  it("show everything, the last week, or older jobs with a decent chance", () => {
+    expect(seen("all")).toHaveLength(6);
+    expect(seen("new")).toEqual(["today", "six"]);
+    expect(seen("catch-up")).toEqual(["seven", "old-good", "old-unrated"]);
+  });
+
+  it("are read from the address, and anything else is the usual one", () => {
+    expect(VIEWS.map((view) => parseView(view))).toEqual([...VIEWS]);
+    expect(SORTS.map((sort) => parseSort(sort))).toEqual([...SORTS]);
+    expect([parseView("x"), parseView(undefined), parseSort("x")]).toEqual(["all", "all", "best"]);
+    expect(todayHref("all", "best")).toBe("/");
+    expect(todayHref("catch-up", "chance")).toBe("/?show=catch-up&sort=chance");
+  });
+});
+
+describe("the age", () => {
+  it("is in whole days, never below zero", () => {
+    expect(ageInDays(new Date("2027-01-16T20:00:00Z"), NOW)).toBe(0);
+    expect(ageText(new Date("2027-01-15T01:00:00Z"), NOW)).toBe("today");
+    expect(ageText(new Date("2027-01-14T01:00:00Z"), NOW)).toBe("1 day ago");
+    expect(ageText(new Date("2026-10-17T20:00:00Z"), NOW)).toBe("90 days ago");
+  });
+});

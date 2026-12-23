@@ -1,4 +1,4 @@
-/* One plain style for a private, view-only site. System fonts only: nothing
+/* One plain style for a private site. System fonts only: nothing
    is fetched from another host. */
 :root {
   color-scheme: light dark;
@@ -59,7 +59,8 @@ header.top .brand {
 
 header.top nav {
   display: flex;
-  gap: 1rem;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
 }
 
 .status {
@@ -178,9 +179,7 @@ tr.earlier {
 }
 
 .tag-good,
-.tag-match,
-.tag-shortlisted,
-.tag-applied {
+.tag-match {
   border-color: var(--good);
   color: var(--good);
 }
@@ -191,8 +190,7 @@ tr.earlier {
   color: var(--warn);
 }
 
-.tag-bad,
-.tag-dismissed {
+.tag-bad {
   border-color: var(--bad);
   color: var(--bad);
 }
@@ -231,13 +229,86 @@ tr.earlier {
   overflow-y: auto;
 }
 
-pre.commands {
-  padding: 0.75rem 1rem;
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.5rem;
+  align-items: baseline;
+  margin: 0.5rem 0;
+}
+
+.choices a {
+  padding: 0.15rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  text-decoration: none;
+}
+
+.choices a[aria-current] {
+  border-color: var(--link);
   background: var(--panel);
+  font-weight: 600;
+}
+
+.last-change {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: center;
+  padding: 0.5rem 1rem;
   border: 1px solid var(--line);
   border-radius: 4px;
-  overflow-x: auto;
+  background: var(--panel);
+}
+
+table.matches td:first-child {
+  min-width: 12rem;
+}
+
+table.matches td:nth-child(4),
+table.matches td:nth-child(5) {
+  min-width: 9rem;
+}
+
+.apply {
+  margin: 0 0 0.25rem;
+  font-weight: 600;
+}
+
+.score {
+  font-variant-numeric: tabular-nums;
+}
+
+.why {
+  color: var(--muted);
   font-size: 13px;
+}
+
+.stage select,
+.stage input {
+  max-width: 11rem;
+  font: inherit;
+  padding: 0.2rem 0.3rem;
+  color: var(--text);
+  background: var(--back);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+
+.stage[aria-busy="true"] {
+  opacity: 0.6;
+}
+
+.applied-on {
+  display: block;
+  margin-top: 0.25rem;
+  white-space: nowrap;
+}
+
+.problem {
+  margin: 0.25rem 0 0;
+  color: var(--bad);
+  font-weight: 600;
 }
 
 details summary {

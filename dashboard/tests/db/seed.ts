@@ -345,7 +345,7 @@ export async function seed(admin: Client): Promise<Seeded> {
   await decide(admin, P.robotics, runs.yesterday, { ...match, reason: "Fits the robotics work", tags: ["preferred_location"] });
   await posting(P.controls, b.alpha, { title: "Controls Intern, 50% travel", first_seen_at: "2027-01-14T13:30:00Z" });
   await decide(admin, P.controls, runs.yesterday, { ...match, reason: "Fits the controls work" });
-  await posting(P.firmware, b.alpha, { title: "Firmware Intern", first_seen_at: "2027-01-12T13:30:00Z", is_listed: false, apply_url: null });
+  await posting(P.firmware, b.alpha, { title: "Firmware Intern", first_seen_at: "2027-01-12T13:30:00Z", vendor_date: "2026-09-14T00:00:00Z", is_listed: false, apply_url: null });
   await decide(admin, P.firmware, runs.yesterday, { ...match, reason: "Fits the firmware work", tags: ["term_not_stated"] });
   await posting(P.dismissed, b.alpha, { title: "Data Intern", first_seen_at: "2027-01-13T10:00:00Z" });
   await decide(admin, P.dismissed, runs.yesterday, { ...match, reason: "Fits the data work" });
@@ -416,6 +416,37 @@ export async function seed(admin: Client): Promise<Seeded> {
     [P.vision, "shortlisted", { recorded_at: "2027-01-15T09:10:00Z" }],
   ] as const) {
     await insert(admin, "owner_status", { posting_id: id, status, ...row }, "owner_status_id");
+  }
+
+  // Two ratings of one posting, one from before its posting changed, and one
+  // answer that could not be used.
+  const usable = (experience: number, chance: number) => ({
+    experience,
+    experience_reason: `Experience reason ${experience}`,
+    chance,
+    chance_reason: `Chance reason ${chance}`,
+  });
+  for (const [id, contentHash, row] of [
+    [P.robotics, "content-1001", usable(1, 1)],
+    [P.robotics, "content-1001", usable(5, 2)],
+    [P.vision, "content-before", usable(3, 4)],
+    [P.controls, "content-1002", { not_rated_cause: "output_invalid" }],
+  ] as const) {
+    await insert(
+      admin,
+      "ratings",
+      {
+        posting_id: id,
+        run_id: runs.today,
+        rated_at: "2027-01-15T13:40:00Z",
+        content_hash: contentHash,
+        rater_version: "r1:example",
+        model: "example-model",
+        api_call_id: first,
+        ...row,
+      },
+      "rating_id",
+    );
   }
 
   // The worked example of section 6.2, a run with too little overlap, and one

@@ -1,10 +1,12 @@
 // The dashboard's reads from PostgreSQL. Every query is a text and its
-// values, run in one read-only transaction per call, as job_ledger_dashboard.
+// values, run in one read-only transaction per call, as job_ledger_dashboard;
+// setStage alone writes, in a transaction of its own.
 import "server-only";
 
 import { addDays, dayStart, DAY_MS, utcDay } from "../rules/schedule";
 import { likePattern } from "../rules/params";
-import { withSnapshot, type Query } from "./db";
+import { TO_APPLY, type Stage, type StageChange } from "../rules/stages";
+import { withSnapshot, withWrite, type Query } from "./db";
 import type { ConnectionSettings } from "./settings";
 import type { DashboardSource } from "./source";
 import type {
@@ -21,17 +23,21 @@ import type {
   ListedPosting,
   MatcherVersion,
   MissRate,
+  OpenMatch,
   OwnerStatusRow,
   PostingData,
   PostingDecision,
   PostingEvent,
   PostingRecord,
   PurposeSpending,
+  Rating,
   ReceiptsData,
   Run,
   RevealedTotals,
   RunTotals,
+  SetStageOutcome,
   TodayData,
+  TrackedPosting,
   UndecidedCount,
 } from "./types";
 
@@ -122,22 +128,83 @@ const LISTED = `
     l.apply_url as "applyUrl", l.preferred_location as "preferredLocation",
     l.term_not_stated as "termNotStated", l.not_publicly_listed as "notPubliclyListed",
     l.not_decided_cause as "notDecidedCause", l.reason, l.first_seen_at as "firstSeenAt",
-    l.decided_at as "decidedAt", s.status as "ownerStatus"`;
+    least(p.vendor_date, p.first_seen_at) as "postedAt",
+    l.decided_at as "decidedAt", coalesce(s.status, 'cleared') as stage`;
 
-// Today's matches in the order of A12 (A82): preferred locations first, then
-// the newest first seen, then the ID. The owner's dismissed ones are left out.
+const RATING = `
+    r.experience, r.experience_reason as "experienceReason", r.chance,
+    r.chance_reason as "chanceReason", r.rated_at as "ratedAt",
+    r.content_hash = p.content_hash as "ratingIsCurrent"`;
+
+// The open matches still to apply to, whatever their age. The page orders
+// them (rules/priority.ts); this order is only a fixed one.
 const MATCHES = `
-select ${LISTED}
+select ${LISTED}, ${RATING}
 from job_ledger.daily_list l
+join job_ledger.postings p on p.posting_id = l.posting_id
 left join job_ledger.current_owner_status s on s.posting_id = l.posting_id
-where l.list = 'match' and s.status is distinct from 'dismissed'
-order by l.preferred_location desc, l.first_seen_at desc, l.posting_id`;
+left join job_ledger.current_ratings r on r.posting_id = l.posting_id
+where l.list = 'match' and coalesce(s.status, 'cleared') = any($1::text[])
+order by "postedAt" desc, l.posting_id`;
 
-const DISMISSED_MATCHES = `
-select count(*)::int as count
+const MATCHES_LEFT_OUT = `
+select
+    (count(*) filter (where s.status = 'dismissed'))::int as dismissed,
+    (count(*) filter (where s.status <> 'dismissed'))::int as "inProgress"
 from job_ledger.daily_list l
 join job_ledger.current_owner_status s on s.posting_id = l.posting_id
-where l.list = 'match' and s.status = 'dismissed'`;
+where l.list = 'match' and s.status <> all($1::text[])`;
+
+const STAGE_COUNTS = `
+select s.status as stage, count(*)::int as count
+from job_ledger.current_owner_status s
+where s.status <> 'cleared'
+group by s.status
+order by s.status`;
+
+// The day of the latest application since the owner last took the status away.
+const APPLIED_ON = (posting: string) => `(
+    select a.applied_on::text
+    from job_ledger.owner_status a
+    where a.posting_id = ${posting} and a.status = 'applied'
+        and a.owner_status_id > coalesce((
+            select max(c.owner_status_id) from job_ledger.owner_status c
+            where c.posting_id = ${posting} and c.status = 'cleared'), 0)
+    order by a.owner_status_id desc
+    limit 1)`;
+
+const TRACKED = `
+select
+    s.posting_id as "postingId", b.company_name as company, p.title, p.location, p.url,
+    p.apply_url as "applyUrl",
+    exists (
+        select 1 from job_ledger.open_postings o where o.posting_id = s.posting_id) as "isOpen",
+    s.status as stage, ${APPLIED_ON("s.posting_id")} as "appliedOn", s.recorded_at as "updatedAt"
+from job_ledger.current_owner_status s
+join job_ledger.postings p on p.posting_id = s.posting_id
+join job_ledger.boards b on b.board_id = p.board_id`;
+
+const APPLICATIONS = `${TRACKED}
+where s.status <> 'cleared'
+order by s.recorded_at desc, s.owner_status_id desc`;
+
+// A stage just taken away counts too, so that it can be put back.
+const LAST_CHANGE = `${TRACKED}
+where s.recorded_at > $1
+order by s.recorded_at desc, s.owner_status_id desc
+limit 1`;
+
+const POSTING_EXISTS = `select 1 as found from job_ledger.postings p where p.posting_id = $1`;
+
+// One new row, and none when the stage and the day are already the stored ones.
+const SET_STAGE = `
+insert into job_ledger.owner_status (posting_id, status, applied_on)
+select p.posting_id, $2::text, $3::date
+from job_ledger.postings p
+left join job_ledger.current_owner_status s on s.posting_id = p.posting_id
+where p.posting_id = $1
+    and (coalesce(s.status, 'cleared'), s.applied_on) is distinct from ($2::text, $3::date)
+returning owner_status_id::text as id`;
 
 const NOT_JUDGED_COUNTS = `
 select l.not_decided_cause as cause, count(*)::int as count
@@ -149,9 +216,10 @@ order by count(*) desc, l.not_decided_cause`;
 const NOT_JUDGED = `
 select ${LISTED}
 from job_ledger.daily_list l
+join job_ledger.postings p on p.posting_id = l.posting_id
 left join job_ledger.current_owner_status s on s.posting_id = l.posting_id
 where l.list = 'passed the rules, not judged'
-order by l.first_seen_at desc, l.posting_id
+order by "postedAt" desc, l.posting_id
 limit ${NOT_JUDGED_SHOWN}`;
 
 // The filters of the Decisions page (A83). $1 is an ILIKE pattern whose own
@@ -437,6 +505,47 @@ function monthStart(at: Date): Date {
   return new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), 1));
 }
 
+const POSTING_RATING = `
+select ${RATING}
+from job_ledger.current_ratings r
+join job_ledger.postings p on p.posting_id = r.posting_id
+where r.posting_id = $1`;
+
+const POSTING_APPLIED_ON = `select ${APPLIED_ON("$1")} as "appliedOn"`;
+
+interface RatingColumns {
+  experience: number | null;
+  experienceReason: string | null;
+  chance: number | null;
+  chanceReason: string | null;
+  ratedAt: Date | null;
+  ratingIsCurrent: boolean | null;
+}
+
+/** The rating in a row, or null when the match has none. */
+function ratingOf(row: RatingColumns): Rating | null {
+  if (row.experience === null || row.chance === null || row.ratedAt === null) {
+    return null;
+  }
+  return {
+    experience: row.experience,
+    experienceReason: row.experienceReason ?? "",
+    chance: row.chance,
+    chanceReason: row.chanceReason ?? "",
+    ratedAt: row.ratedAt,
+    isCurrent: row.ratingIsCurrent === true,
+  };
+}
+
+function matchOf(row: ListedPosting & RatingColumns): OpenMatch {
+  const { experience, experienceReason, chance, chanceReason, ratedAt, ratingIsCurrent, ...rest } =
+    row;
+  return {
+    ...rest,
+    rating: ratingOf({ experience, experienceReason, chance, chanceReason, ratedAt, ratingIsCurrent }),
+  };
+}
+
 export class PgSource implements DashboardSource {
   constructor(
     private readonly key: string,
@@ -468,8 +577,14 @@ export class PgSource implements DashboardSource {
           ? lastComplete
           : await dayRun(query, previous);
       const undecided = await query<UndecidedCount>(UNDECIDED);
-      const matches = await query<ListedPosting>(MATCHES);
-      const [dismissed] = await query<{ count: number }>(DISMISSED_MATCHES);
+      const matches = await query<ListedPosting & RatingColumns>(MATCHES, [TO_APPLY]);
+      const [leftOut] = await query<{ dismissed: number; inProgress: number }>(MATCHES_LEFT_OUT, [
+        TO_APPLY,
+      ]);
+      const stageCounts = await query<{ stage: Stage; count: number }>(STAGE_COUNTS);
+      const [lastChange] = await query<TrackedPosting>(LAST_CHANGE, [
+        new Date(now.getTime() - DAY_MS),
+      ]);
       const notJudgedCounts = await query<UndecidedCount>(NOT_JUDGED_COUNTS);
       const notJudged = await query<ListedPosting>(NOT_JUDGED);
       return {
@@ -477,8 +592,11 @@ export class PgSource implements DashboardSource {
         previousDay,
         latestRun: latest ?? null,
         undecided,
-        matches,
-        dismissedMatches: dismissed?.count ?? 0,
+        matches: matches.map(matchOf),
+        matchesInProgress: leftOut?.inProgress ?? 0,
+        dismissedMatches: leftOut?.dismissed ?? 0,
+        stageCounts,
+        lastChange: lastChange ?? null,
         notJudgedCounts,
         notJudged,
       };
@@ -671,7 +789,35 @@ export class PgSource implements DashboardSource {
       );
       const events = await query<PostingEvent>(POSTING_EVENTS, [postingId]);
       const ownerStatuses = await query<OwnerStatusRow>(OWNER_STATUSES, [postingId]);
-      return { posting, decisions, events, ownerStatuses };
+      const [applied] = await query<{ appliedOn: string | null }>(POSTING_APPLIED_ON, [postingId]);
+      const [rated] = await query<RatingColumns>(POSTING_RATING, [postingId]);
+      return {
+        posting,
+        decisions,
+        events,
+        ownerStatuses,
+        appliedOn: applied?.appliedOn ?? null,
+        rating: rated === undefined ? null : ratingOf(rated),
+      };
+    });
+  }
+
+  applications(): Promise<TrackedPosting[]> {
+    return this.read((query) => query<TrackedPosting>(APPLICATIONS));
+  }
+
+  setStage(change: StageChange): Promise<SetStageOutcome> {
+    return withWrite(this.key, this.settings, async (query) => {
+      const [found] = await query<{ found: number }>(POSTING_EXISTS, [change.postingId]);
+      if (found === undefined) {
+        return "unknown_posting";
+      }
+      const stored = await query<{ id: string }>(SET_STAGE, [
+        change.postingId,
+        change.stage,
+        change.appliedOn,
+      ]);
+      return stored.length > 0 ? "saved" : "unchanged";
     });
   }
 }

@@ -63,7 +63,7 @@ Matching reads a profile built from the resume, without contact details. `build-
 .venv/Scripts/python.exe -m job_ledger build-profile
 ```
 
-The owner marks postings from the laptop. These commands read only `OWNER_DATABASE_URL`, an address that logs in as the role `job_ledger_owner`, and refuse any other login; the code does not read `.env`, so load it into the shell first. A shortlisted or applied posting keeps its text past the 90 days, and a repeat of the current status writes nothing (SPEC.md, A69 to A74):
+The owner tracks applications on the dashboard, with a menu beside each job. The same table can be written from the laptop. These commands read only `OWNER_DATABASE_URL`, an address that logs in as the role `job_ledger_owner`, and refuse any other login; the code does not read `.env`, so load it into the shell first. A shortlisted or applied posting keeps its text past the 90 days, and a repeat of the current status writes nothing (SPEC.md, A69 to A74):
 
 ```bash
 set -a; . ./.env; set +a
@@ -170,7 +170,8 @@ The resume, the preferences and the real company list live in `profile/`, which 
 | `src/job_ledger/revealed.py` | the boards the public list reveals: which join a run, and which of their postings are stored |
 | `src/job_ledger/labels.py`, `accuracy.py` | the owner's hand labels: the draw, the labeling screen, and precision and recall with their ranges |
 | `src/job_ledger/owner.py`, `roles.py` | the owner's statuses, and the SCRAM password lines of the two database roles |
-| `dashboard/` | the view-only site on Vercel, with its own tests and build check ([dashboard/README.md](dashboard/README.md)) |
+| `src/job_ledger/rating.py` | Claude's estimate, for each match, of the experience and of the owner's chance |
+| `dashboard/` | the site on Vercel: what to apply to next, the tracker of applications, and the receipts, with its own tests and build check ([dashboard/README.md](dashboard/README.md)) |
 | `config/companies.example.toml` | the placeholder company list |
 | `tests/` | the tests |
 | `.github/workflows/` | CI (with the dashboard's job), the dry run, the daily run, migrations, the weekly backup and its round trip on invented data |

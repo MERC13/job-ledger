@@ -1,11 +1,11 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import type { ReactNode } from "react";
 
 import { openSource } from "../data/open";
 import { utcTime } from "../rules/format";
 import { label } from "../rules/labels";
 import { BACKUP_LINE, staleBanner } from "../rules/status";
+import Link from "../ui/link";
 import "./globals.css";
 
 // Every page is rendered for each request, never at build time (A87).
@@ -47,6 +47,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
           <span className="brand">job-ledger</span>
           <nav aria-label="Pages">
             <Link href="/">Today</Link>
+            <Link href="/applications">Applications</Link>
             <Link href="/decisions">Decisions</Link>
             <Link href="/receipts">Receipts</Link>
             <Link href="/companies">Companies</Link>
@@ -66,8 +67,8 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
         <main>{children}</main>
         <footer>
           <p>
-            Times are UTC. View only: shortlist, apply and dismiss with the command-line tool.{" "}
-            {BACKUP_LINE}
+            Times are UTC. The stage of an application is the only thing this site stores; you send
+            each application yourself. {BACKUP_LINE}
           </p>
         </footer>
       </body>

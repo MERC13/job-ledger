@@ -2,7 +2,7 @@
   "name": "job-ledger-dashboard",
   "private": true,
   "type": "module",
-  "description": "The job-ledger dashboard: a view-only Next.js site that reads the database on the server (SPEC.md 2.6).",
+  "description": "The job-ledger dashboard: a Next.js site that reads the database on the server and stores the stage of an application (SPEC.md 2.6).",
   "engines": {
     "node": "26.x"
   },

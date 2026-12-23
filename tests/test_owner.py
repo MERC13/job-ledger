@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import io
 import logging
+import re
 from datetime import date
 from typing import Any
 
@@ -410,3 +411,15 @@ def test_role_password_is_only_for_the_two_roles(capsys: pytest.CaptureFixture[s
         roles.alter_role_line("postgres", roles.scram_secret(PASSWORD))
     with pytest.raises(ValueError):
         roles.alter_role_line("job_ledger_owner", "x'; drop role postgres; --")
+
+
+def test_the_dashboard_offers_the_stages_the_code_names() -> None:
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "dashboard" / "src" / "rules" / "stages.ts"
+    text = path.read_text(encoding="utf-8")
+    body = text.split("export const STAGES = {", 1)[1].split("}", 1)[0]
+    codes = set(re.findall(r"^  ([a-z0-9_]+):", body, flags=re.MULTILINE))
+    assert codes == {*owner.STAGE_LABELS, "shortlisted", "applied", "dismissed", "cleared"}
+    listed = text.split("TO_APPLY: readonly Stage[] = [", 1)[1].split("]", 1)[0]
+    assert set(re.findall(r'"([a-z_]+)"', listed)) == set(owner.UNDECIDED_STAGES)

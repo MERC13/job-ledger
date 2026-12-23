@@ -22,7 +22,8 @@ from job_ledger import packet as packet_asks
 from job_ledger.migrate import migrate
 from job_ledger.prep import PacketRow
 from job_ledger.sources import SOURCE_ERROR_KINDS
-from job_ledger.store import PgStore, _fields
+from job_ledger.storage.connection import row_fields
+from job_ledger.storage.store import PgStore
 from scenario import (
     ABOUT_URL,
     GONE_URL,
@@ -88,7 +89,7 @@ def in_memory() -> PacketRow:
 def test_postgresql_stores_the_packet_the_memory_store_was_given(told: Desk) -> None:
     expected = in_memory()
     (packet,) = rows(told.conn, "prep_packets", "packet_id")
-    for name, value in _fields(expected).items():
+    for name, value in row_fields(expected).items():
         if name not in ("sources", "claims", "suggestions"):
             assert packet["cost_usd" if name == "cost" else name] == value, name
     assert (packet["status"], packet["run_id"]) == ("made", 1)
@@ -97,7 +98,7 @@ def test_postgresql_stores_the_packet_the_memory_store_was_given(told: Desk) -> 
         stored = rows(told.conn, table, "position")
         assert len(stored) == len(items)
         for row, item in zip(stored, items, strict=True):
-            for name, value in _fields(item).items():
+            for name, value in row_fields(item).items():
                 assert row[name] == (list(value) if name == "quotes" else value), (table, name)
     purposes = "select array_agg(distinct purpose) from job_ledger.api_calls"
     assert scalar(told.conn, purposes) == ["prep"]

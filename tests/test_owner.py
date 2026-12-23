@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from job_ledger import cli, owner, roles
+from job_ledger import cli, owner, roles, stages
 from job_ledger.errors import ConfigError
 
 # Invented, and used only against throwaway local databases.
@@ -94,12 +94,12 @@ def test_a_mark_is_the_same_only_with_the_same_detail() -> None:
 
 
 def test_what_each_stage_does_to_a_prep_packet_a_draft_and_a_rating() -> None:
-    every = {*owner.STAGE_LABELS, *owner.MARKED_COUNTS, "cleared"}
-    for rule in (owner.ENDS_PREP, owner.DRAFTABLE, owner.UNDECIDED_STAGES):
+    every = {*stages.STAGE_LABELS, *stages.MARKED_COUNTS, "cleared"}
+    for rule in (stages.ENDS_PREP, stages.DRAFTABLE, stages.UNDECIDED_STAGES):
         assert set(rule) < every
     # Only "shortlisted", which the dashboard never writes, asks for a packet.
-    assert "shortlisted" not in owner.STAGE_LABELS
-    going_on = every - set(owner.ENDS_PREP) - {"shortlisted"}
+    assert "shortlisted" not in stages.STAGE_LABELS
+    going_on = every - set(stages.ENDS_PREP) - {"shortlisted"}
     assert going_on == {
         "applied",
         "oa_todo",
@@ -221,10 +221,11 @@ def test_an_unusable_owner_address_is_named_and_never_echoed(
     capsys: pytest.CaptureFixture[str],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    from job_ledger import store
+
+    from job_ledger import database
 
     # The real connect, which refuses the address before reaching anything.
-    monkeypatch.setattr(cli, "connect", store.connect)
+    monkeypatch.setattr(cli, "connect", database.connect)
     monkeypatch.setenv(owner.URL_NAME, url)
     with caplog.at_level(logging.DEBUG):
         assert cli.main(["shortlist", "greenhouse:exampleco:1", "--verbose"]) == cli.EXIT_USAGE
@@ -420,6 +421,6 @@ def test_the_dashboard_offers_the_stages_the_code_names() -> None:
     text = path.read_text(encoding="utf-8")
     body = text.split("export const STAGES = {", 1)[1].split("}", 1)[0]
     codes = set(re.findall(r"^  ([a-z0-9_]+):", body, flags=re.MULTILINE))
-    assert codes == {*owner.STAGE_LABELS, "shortlisted", "applied", "dismissed", "cleared"}
+    assert codes == {*stages.STAGE_LABELS, "shortlisted", "applied", "dismissed", "cleared"}
     listed = text.split("TO_APPLY: readonly Stage[] = [", 1)[1].split("]", 1)[0]
-    assert set(re.findall(r'"([a-z_]+)"', listed)) == set(owner.UNDECIDED_STAGES)
+    assert set(re.findall(r'"([a-z_]+)"', listed)) == set(stages.UNDECIDED_STAGES)

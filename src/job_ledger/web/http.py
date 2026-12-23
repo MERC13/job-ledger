@@ -33,7 +33,7 @@ import httpx
 
 from job_ledger import __version__
 from job_ledger.models import ErrorKind, FetchError
-from job_ledger.robots import RobotsPolicy
+from job_ledger.web.robots import RobotsPolicy
 
 ALLOWED_HOSTS = frozenset(
     {

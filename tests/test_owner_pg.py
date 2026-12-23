@@ -28,9 +28,10 @@ from psycopg import conninfo, sql
 import conftest
 import scenario
 from fakes import START
-from job_ledger import cli, owner, retention, roles
+from job_ledger import cli, owner, retention, roles, stages
+from job_ledger.database import connect
 from job_ledger.migrate import migrate
-from job_ledger.store import PgStore, connect
+from job_ledger.storage.store import PgStore
 from test_store_pg import FUNCTIONS, TABLES, VIEWS
 
 pytestmark = pytest.mark.postgres
@@ -185,7 +186,7 @@ def test_each_status_carries_exactly_its_detail(
 
 
 def test_every_stage_can_be_stored_and_a_dismissal_needs_no_reason(story: Any) -> None:
-    for status in (*owner.STAGE_LABELS, "dismissed"):
+    for status in (*stages.STAGE_LABELS, "dismissed"):
         assert owner.record(story, S[1], owner.Mark(status)).status == status
 
 
@@ -230,7 +231,7 @@ def test_shortlisted_and_applied_postings_hold_their_text(story: Any) -> None:
     owner.record(story, S[5], owner.Mark("applied", applied_on=START.date()))
     assert holds() == {S[5]}
     # Every stage of an application keeps the text, a finished one included.
-    for status in owner.STAGE_LABELS:
+    for status in stages.STAGE_LABELS:
         owner.record(story, S[1], owner.Mark(status))
         assert holds() == {S[1], S[5]}, status
 
@@ -593,7 +594,7 @@ def test_a_stage_from_elsewhere_carries_a_day_only_when_applied(story: Any) -> N
             story.execute(insert, (job, status, day))
     with pytest.raises(psycopg.errors.ForeignKeyViolation):
         story.execute(insert, (job + 1000, "applied", None))
-    for status in (*owner.STAGE_LABELS, "dismissed", "cleared"):
+    for status in (*stages.STAGE_LABELS, "dismissed", "cleared"):
         if status != "shortlisted":
             story.execute(insert, (job, status, None))
 

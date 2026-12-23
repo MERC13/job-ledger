@@ -17,7 +17,8 @@ from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
 from fakes import START, CountingClient, FakeSource, board, not_found, posting
-from job_ledger.discovery import READ_FLOOR, RunReport, run_discovery
+from job_ledger.discovery.discovery import READ_FLOOR, run_discovery
+from job_ledger.discovery.results import RunReport
 from job_ledger.models import ErrorKind, FetchError
 
 MAIN = board("greenhouse", "exampleco", company="Example Co", index=1)
@@ -538,7 +539,7 @@ def packet_story(conn: Any) -> int:
 
     from fakes import MemoryStore
     from job_ledger.owner import add_source
-    from job_ledger.store import PgStore
+    from job_ledger.storage.store import PgStore
 
     made = MemoryStore()
     prep_story(made, made.mark, made.add_source)
@@ -776,7 +777,7 @@ def stored_application(conn: Any) -> int:
 
     from fakes import MemoryStore
     from job_ledger import application_view
-    from job_ledger.store import PgStore
+    from job_ledger.storage.store import PgStore
 
     made = MemoryStore()
     application_story(made, made.mark, made.ask)
@@ -887,7 +888,7 @@ def rating_story(conn: Any) -> Any:
     ``mark_story``, so that every table of the schema has rows."""
     from fakes import FakeClaude
     from job_ledger.rating import run_ratings
-    from job_ledger.store import PgStore
+    from job_ledger.storage.store import PgStore
 
     (run_id,) = conn.execute("select max(run_id) from job_ledger.runs").fetchone()
     return run_ratings(
@@ -1007,7 +1008,7 @@ def compare_once(
 ) -> Any:
     """Read the board, then compare it with the list, as the daily run does. Returns the summary."""
     from job_ledger.second_source import run_miss_rate
-    from job_ledger.store import PgStore
+    from job_ledger.storage.store import PgStore
 
     moment = LIST_START + timedelta(days=days)
     content_of_board = postings if isinstance(postings, Exception) else list(postings)

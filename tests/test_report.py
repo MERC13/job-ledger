@@ -13,7 +13,8 @@ from job_ledger import report
 from job_ledger.boards import Adapter, FetchResult, Validator
 from job_ledger.claude.messages import ApiFailure, ApiFailureKind
 from job_ledger.decide import DecisionSummary
-from job_ledger.discovery import RunReport, run_discovery
+from job_ledger.discovery.discovery import run_discovery
+from job_ledger.discovery.results import RunReport
 from job_ledger.estimate import estimate
 from job_ledger.models import BoardConfig, ErrorKind, FetchError
 from job_ledger.second_source import MissRateSummary

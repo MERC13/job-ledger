@@ -43,12 +43,13 @@ from typing import TYPE_CHECKING, Any
 
 import psycopg
 
-from job_ledger import __version__, backup, labels, owner, report, retention, roles
+from job_ledger import __version__, backup, labels, owner, report, retention, roles, sources, stages
 from job_ledger.boards import ADAPTERS
 from job_ledger.boards.company_list import listed_keys, parse_list_text, read_list_text
-from job_ledger.discovery import READ_FLOOR, Sweep, run_discovery
+from job_ledger.database import connect
+from job_ledger.discovery.discovery import READ_FLOOR, run_discovery
+from job_ledger.discovery.state import Sweep
 from job_ledger.errors import ConfigError
-from job_ledger.http import DEFAULT_USER_AGENT, Limits, PoliteClient, request_cap_for
 from job_ledger.links import board_from_link, entry_text
 from job_ledger.migrate import MigrationError, migrate, pending_migrations
 from job_ledger.models import BoardConfig, BoardRecord
@@ -62,10 +63,13 @@ from job_ledger.profile import (
     upload_command,
 )
 from job_ledger.questions import read_pasted
-from job_ledger.robots import product_token
 from job_ledger.rules import rule_status
 from job_ledger.sources import PageReader, check_source_url
-from job_ledger.store import PgStore, RemovedTextError, RunLockError, connect
+from job_ledger.storage.connection import RunLockError
+from job_ledger.storage.decisions import RemovedTextError
+from job_ledger.storage.store import PgStore
+from job_ledger.web.http import DEFAULT_USER_AGENT, Limits, PoliteClient, request_cap_for
+from job_ledger.web.robots import product_token
 
 if TYPE_CHECKING:
     from job_ledger.claude.messages import ClaudeTransport
@@ -931,9 +935,9 @@ def _list_marked(conn: psycopg.Connection) -> int:
         print(f"{owner.describe(row.status)} (since {owner.when(row.status.recorded_at)})")
         print(f"  {owner.name_of(row.posting)}")
     counts = Counter(row.status.status for row in rows)
-    parts = [f"{counts[name]} {name}" for name in owner.MARKED_COUNTS]
+    parts = [f"{counts[name]} {name}" for name in stages.MARKED_COUNTS]
     parts += [
-        f"{counts[name]} {label}" for name, label in owner.STAGE_LABELS.items() if counts[name]
+        f"{counts[name]} {label}" for name, label in stages.STAGE_LABELS.items() if counts[name]
     ]
     print(f"{len(rows)} posting(s) marked: {', '.join(parts)}")
     return EXIT_OK
@@ -961,14 +965,14 @@ def _add_source(conn: psycopg.Connection, posting: owner.Posting, address: str) 
     if address in known:
         print(f"{owner.name_of(posting)}\nthis address is already added; nothing was written")
         return EXIT_OK
-    if len(known) >= owner.MAX_SOURCES:
+    if len(known) >= sources.MAX_SOURCES:
         raise ConfigError(
             f"this posting has {len(known)} addresses already, the most a packet reads; "
             "nothing was written"
         )
     owner.add_source(conn, posting.posting_id, address)
     print(owner.name_of(posting))
-    print(f"added {address} ({len(known) + 1} of at most {owner.MAX_SOURCES} addresses)")
+    print(f"added {address} ({len(known) + 1} of at most {sources.MAX_SOURCES} addresses)")
     if packet_view.request_for(conn, posting.posting_id) is None:
         print("warning: no packet is queued until you shortlist this posting", file=sys.stderr)
     return EXIT_OK
@@ -993,7 +997,7 @@ def _ask_for_draft(
     # Importing the SDK set its loggers from ANTHROPIC_LOG.
     _quiet_loggers()
     status = owner.current_status(conn, posting.posting_id)
-    if status is None or status.status not in owner.DRAFTABLE:
+    if status is None or status.status not in stages.DRAFTABLE:
         raise ConfigError(
             "shortlist this posting first: only a posting marked shortlisted, interested or "
             "applied gets an application; nothing was written"

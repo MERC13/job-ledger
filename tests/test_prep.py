@@ -18,8 +18,8 @@ from fakes import EXAMPLE_USAGE, START, FakeClaude, MemoryStore, model_reply
 from job_ledger import packet, prep
 from job_ledger.claude.messages import ApiFailure, ApiFailureKind, Citation, Usage
 from job_ledger.claude.pricing import reserve_usd
-from job_ledger.owner import ENDS_PREP, STAGE_LABELS
 from job_ledger.prep import PacketRow, PrepSummary
+from job_ledger.stages import ENDS_PREP, STAGE_LABELS
 from scenario import (
     ABOUT_TEXT,
     ABOUT_URL,

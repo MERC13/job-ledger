@@ -21,8 +21,9 @@ from psycopg import sql
 import scenario
 from job_ledger import backup, cli
 from job_ledger.backup import BackupError, Counts, Facts
+from job_ledger.database import connect
 from job_ledger.migrate import load_migrations, migrate
-from job_ledger.store import PgStore, connect
+from job_ledger.storage.store import PgStore
 
 pytestmark = pytest.mark.postgres
 

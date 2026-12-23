@@ -22,13 +22,13 @@ from fakes import FakeClaude, MemoryStore, model_reply
 from job_ledger import cli
 from job_ledger.boards.company_list import load_boards
 from job_ledger.claude.messages import ApiFailure, ApiFailureKind
-from job_ledger.discovery import Sweep
+from job_ledger.discovery.state import Sweep
 from job_ledger.estimate import estimate
-from job_ledger.http import DEFAULT_USER_AGENT, Limits, PoliteClient
 from job_ledger.models import BoardConfig
 from job_ledger.questions import make_question
 from job_ledger.second_source import MissRateSummary
-from job_ledger.store import RUN_LOCK_KEY
+from job_ledger.storage.connection import RUN_LOCK_KEY
+from job_ledger.web.http import DEFAULT_USER_AGENT, Limits, PoliteClient
 
 LIST = """
 [[board]]

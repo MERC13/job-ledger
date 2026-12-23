@@ -22,7 +22,8 @@ from job_ledger.retention import (
     StorageSizes,
     prune_text,
 )
-from job_ledger.store import RemovedTextError, RunInProgress
+from job_ledger.storage.connection import RunInProgress
+from job_ledger.storage.decisions import RemovedTextError
 from retention_story import (
     DROP,
     GONE,

@@ -31,12 +31,15 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 import httpx
 
 from job_ledger.errors import ConfigError
-from job_ledger.http import Document, Limits, PoliteClient
 from job_ledger.models import ErrorKind, FetchError
-from job_ledger.robots import parse_robots, product_token
 from job_ledger.text import _scrub, _TextExtractor, clean_text, squash
+from job_ledger.web.http import Document, Limits, PoliteClient
+from job_ledger.web.robots import parse_robots, product_token
 
 log = logging.getLogger(__name__)
+
+# The owner's addresses that one packet reads (A92).
+MAX_SOURCES = 5
 
 MAX_SOURCE_URL_CHARS = 2_000
 # Stored text longer than this is cut to this length, and marked truncated.

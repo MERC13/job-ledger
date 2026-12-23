@@ -23,8 +23,8 @@ from job_ledger.backup import (
     SequenceFacts,
     TableFacts,
 )
+from job_ledger.database import DatabaseUrlError
 from job_ledger.errors import ConfigError
-from job_ledger.store import DatabaseUrlError
 
 IMAGE = "postgres:17@sha256:" + "ab" * 32
 # Invented, and long enough to pass: never a real passphrase.

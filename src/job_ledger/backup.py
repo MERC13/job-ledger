@@ -38,10 +38,9 @@ from typing import Any, Protocol
 import psycopg
 from psycopg import sql
 
-from job_ledger import store
+from job_ledger.database import DatabaseUrlError, connect, is_local, parse_database_url
 from job_ledger.errors import ConfigError
 from job_ledger.migrate import MigrationError, pending_migrations
-from job_ledger.store import DatabaseUrlError, parse_database_url
 
 SCHEMA = "job_ledger"
 DUMP_NAME = "job_ledger.dump"
@@ -279,7 +278,7 @@ def connection_from(url: str, name: str = "DATABASE_URL") -> Connection:
     if "PGSSLMODE" not in environment:
         host = str(params.get("host") or "")
         hostaddr = str(params.get("hostaddr") or "")
-        if not (store._is_local(host) and store._is_local(hostaddr)):
+        if not (is_local(host) and is_local(hostaddr)):
             environment["PGSSLMODE"] = "require"
     environment.setdefault("PGCONNECT_TIMEOUT", "15")
     environment.setdefault("PGAPPNAME", "job-ledger-backup")
@@ -704,7 +703,7 @@ def dump(url: str, out: Path, tools: Tools) -> Outcome:
     _remove(plain, counts_path, out / ENCRYPTED_NAME, out / SUMS_NAME)
     tools.prepare()
     outcome = Outcome()
-    with store.connect(url) as conn:
+    with connect(url) as conn:
         server_version = int(_scalar(conn, "show server_version_num"))
         with consistent_read(conn):
             snapshot = export_snapshot(conn)
@@ -997,7 +996,7 @@ def _restore_target(url: str) -> Connection:
     host = str(params.get("host") or "")
     hostaddr = str(params.get("hostaddr") or "")
     database = str(params.get("dbname") or "")
-    if not (store._is_local(host) and store._is_local(hostaddr)):
+    if not (is_local(host) and is_local(hostaddr)):
         raise ConfigError(f"{RESTORE_URL_NAME} must name a database on this machine")
     if not _DATABASE_NAME.match(database):
         raise ConfigError(
@@ -1013,7 +1012,7 @@ def check(folder: Path, url: str, tools: Tools) -> tuple[Outcome, bool]:
     if not counts_path.is_file() or not (folder / DUMP_NAME).is_file():
         raise BackupError(f"{folder.as_posix()} holds no decrypted dump and counts.json")
     counts = parse_counts(counts_path.read_text(encoding="utf-8"))
-    with store.connect(url) as conn:
+    with connect(url) as conn:
         if _scalar(conn, "select to_regnamespace(%s) is not null", SCHEMA):
             raise BackupError(
                 f"the restore database already has a {SCHEMA} schema: use an empty one"
@@ -1027,7 +1026,7 @@ def check(folder: Path, url: str, tools: Tools) -> tuple[Outcome, bool]:
         raise BackupError(
             "pg_restore failed:\n" + sanitize(_text(result.stderr), connection.secrets)
         )
-    with store.connect(url) as conn, consistent_read(conn):
+    with connect(url) as conn, consistent_read(conn):
         restored = take_facts(conn)
         checked = [*compare(counts.facts, restored), *properties(restored), migration_line(conn)]
     failed = [line for line in checked if not line.ok]

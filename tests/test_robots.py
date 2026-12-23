@@ -9,8 +9,8 @@ import time
 
 import pytest
 
-from job_ledger.http import DEFAULT_USER_AGENT
-from job_ledger.robots import ALLOW_ALL, RobotsPolicy, Rule, parse_robots, product_token
+from job_ledger.web.http import DEFAULT_USER_AGENT
+from job_ledger.web.robots import ALLOW_ALL, RobotsPolicy, Rule, parse_robots, product_token
 
 TOKEN = "job-board-reader"
 

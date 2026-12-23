@@ -21,7 +21,7 @@ from job_ledger.owner import Posting, name_of, when
 from job_ledger.packet import MAX_CLAIMS, VERDICTS
 from job_ledger.prep import DROP_REASONS, NO_CITATION, OVER_LIMIT, QUOTE_NOT_FOUND, PrepRequest
 from job_ledger.report import usd
-from job_ledger.store import PgStore
+from job_ledger.storage.store import PgStore
 from job_ledger.text import squash
 
 _PACKETS = """

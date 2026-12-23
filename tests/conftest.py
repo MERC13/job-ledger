@@ -80,7 +80,7 @@ def pg_conn() -> Iterator[object]:
 
     from psycopg import conninfo
 
-    from job_ledger.store import connect
+    from job_ledger.database import connect
 
     name = str(conninfo.conninfo_to_dict(url).get("dbname") or "")
     if not name.endswith("_test"):

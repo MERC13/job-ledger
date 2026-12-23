@@ -20,8 +20,6 @@ from job_ledger.boards.common import (
     required_text,
 )
 from job_ledger.boards.greenhouse import API_HOST
-from job_ledger.discovery import host_rules
-from job_ledger.http import Limits, PoliteClient
 from job_ledger.models import FetchError
 from job_ledger.questions import (
     FILE,
@@ -35,8 +33,10 @@ from job_ledger.questions import (
     Question,
     make_question,
 )
-from job_ledger.robots import product_token
 from job_ledger.text import html_to_text
+from job_ledger.web.host_rules import host_rules
+from job_ledger.web.http import Limits, PoliteClient
+from job_ledger.web.robots import product_token
 
 MAX_FORM_BYTES = 5 * 1024 * 1024
 MAX_REQUESTS = 40

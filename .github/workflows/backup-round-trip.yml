@@ -13,7 +13,8 @@ on:
     paths:
       - "src/job_ledger/backup.py"
       - "src/job_ledger/cli.py"
-      - "src/job_ledger/store.py"
+      - "src/job_ledger/database.py"
+      - "src/job_ledger/storage/**"
       - "src/job_ledger/migrate.py"
       - "src/job_ledger/migrations/**"
       - "src/job_ledger/owner.py"

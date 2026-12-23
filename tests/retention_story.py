@@ -26,7 +26,8 @@ from typing import Any
 
 from fakes import START, CountingClient, FakeClaude, FakeSource, board, model_reply, posting
 from job_ledger.boards import Adapter, FetchResult, Validator
-from job_ledger.discovery import RunReport, run_discovery
+from job_ledger.discovery.discovery import run_discovery
+from job_ledger.discovery.results import RunReport
 from job_ledger.models import BoardConfig, ErrorKind, FetchError
 from job_ledger.retention import RetentionSummary, prune_text
 

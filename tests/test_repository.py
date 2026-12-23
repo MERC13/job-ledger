@@ -42,10 +42,10 @@ from job_ledger.decide import (
     settings_from_env,
 )
 from job_ledger.drafts import draft_settings
-from job_ledger.http import ALLOWED_HOSTS
 from job_ledger.prep import prep_settings
 from job_ledger.rating import rate_settings
 from job_ledger.second_source import URL_VARIABLE, url_from_env
+from job_ledger.web.http import ALLOWED_HOSTS
 
 ROOT = Path(__file__).resolve().parents[1]
 

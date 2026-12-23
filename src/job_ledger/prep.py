@@ -50,9 +50,8 @@ from job_ledger.claude.metered import (
 )
 from job_ledger.claude.pricing import lower_bound_usd, reserve_usd
 from job_ledger.decide import MatchSettings
-from job_ledger.owner import MAX_SOURCES
 from job_ledger.rules import PostingText
-from job_ledger.sources import MAX_SOURCE_URL_CHARS, FetchedPage, SourceFailure
+from job_ledger.sources import MAX_SOURCE_URL_CHARS, MAX_SOURCES, FetchedPage, SourceFailure
 from job_ledger.text import squash
 
 log = logging.getLogger(__name__)

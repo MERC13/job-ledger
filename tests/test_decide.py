@@ -37,7 +37,8 @@ from job_ledger.decide import (
     run_decisions,
     settings_from_env,
 )
-from job_ledger.discovery import RunReport, run_discovery
+from job_ledger.discovery.discovery import run_discovery
+from job_ledger.discovery.results import RunReport
 from job_ledger.errors import ConfigError
 from job_ledger.matcher import MAX_DESCRIPTION_CHARS, PREFERRED_LOCATION
 from job_ledger.models import Posting

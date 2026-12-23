@@ -18,9 +18,9 @@ import scenario
 from fakes import FakeClaude, MemoryStore
 from job_ledger import owner
 from job_ledger.migrate import migrate
-from job_ledger.owner import STAGE_LABELS
 from job_ledger.rating import RatingRow
-from job_ledger.store import PgStore
+from job_ledger.stages import STAGE_LABELS
+from job_ledger.storage.store import PgStore
 from scenario import intern, rate_once, rating_reply
 from test_owner_pg import scalar
 

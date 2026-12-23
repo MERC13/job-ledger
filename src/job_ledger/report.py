@@ -17,7 +17,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
-from job_ledger.discovery import COVERAGE_STATES, RunReport
+from job_ledger.discovery.results import COVERAGE_STATES, RunReport
 from job_ledger.models import BoardRecord, Outcome, public_system
 
 if TYPE_CHECKING:

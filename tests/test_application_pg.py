@@ -26,7 +26,8 @@ from job_ledger import cli, drafts, owner, tailor
 from job_ledger import questions as sorting
 from job_ledger.drafts import ApplicationRow
 from job_ledger.models import FetchError
-from job_ledger.store import PgStore, _fields
+from job_ledger.storage.connection import row_fields
+from job_ledger.storage.store import PgStore
 from scenario import PASTED, FakeForms, draft_once, draft_reply
 from test_owner_pg import OWNER, login_allowed, scalar
 from test_prep_pg import Desk, desk, rows, run
@@ -60,7 +61,7 @@ def in_memory() -> ApplicationRow:
 def test_postgresql_stores_the_application_the_memory_store_was_given(told: Desk) -> None:
     expected = in_memory()
     (packet,) = rows(told.conn, "application_packets", "application_id")
-    for name, value in _fields(expected).items():
+    for name, value in row_fields(expected).items():
         if name not in ("questions", "bullets"):
             assert packet["cost_usd" if name == "cost" else name] == value, name
     assert (packet["status"], packet["run_id"]) == ("made", 1)
@@ -72,7 +73,7 @@ def test_postgresql_stores_the_application_the_memory_store_was_given(told: Desk
         for name in ("label", "required", "field_type", "category"):
             assert row[name] == getattr(item.question, name), name
         assert row["sentences"] == [
-            {**_fields(sentence), "facts": list(sentence.facts)} for sentence in item.sentences
+            {**row_fields(sentence), "facts": list(sentence.facts)} for sentence in item.sentences
         ]
     purposes = "select array_agg(distinct purpose) from job_ledger.api_calls"
     assert scalar(told.conn, purposes) == ["applying"]

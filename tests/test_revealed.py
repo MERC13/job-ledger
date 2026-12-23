@@ -14,7 +14,9 @@ import pytest
 from fakes import START, CountingClient, FakeSource, MemoryStore, board, posting
 from job_ledger import report
 from job_ledger.boards.company_list import listed_keys
-from job_ledger.discovery import RunReport, Sweep, run_discovery
+from job_ledger.discovery.discovery import run_discovery
+from job_ledger.discovery.results import RunReport
+from job_ledger.discovery.state import Sweep
 from job_ledger.errors import ConfigError
 from job_ledger.models import BoardConfig, ErrorKind, FetchError, Outcome, Posting
 from job_ledger.preferences import parse_preferences

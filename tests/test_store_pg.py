@@ -28,12 +28,14 @@ from fakes import (
     posting,
 )
 from job_ledger import report
-from job_ledger import store as store_module
 from job_ledger.boards import READ_VERSION, Validator
 from job_ledger.claude.budget import SpendTotals
 from job_ledger.claude.messages import Usage
+from job_ledger.database import connect
 from job_ledger.decide import DecisionRow
-from job_ledger.discovery import RunReport, run_discovery
+from job_ledger.discovery.discovery import run_discovery
+from job_ledger.discovery.results import RunReport
+from job_ledger.discovery.sync import plan_sync
 from job_ledger.migrate import (
     Migration,
     MigrationError,
@@ -42,8 +44,9 @@ from job_ledger.migrate import (
     pending_migrations,
 )
 from job_ledger.models import BoardConfig, BoardRecord, ErrorKind, FetchError, Outcome
-from job_ledger.store import PgStore, RunInProgress, RunLockError, connect
-from job_ledger.sync import plan_sync
+from job_ledger.storage import decisions
+from job_ledger.storage.connection import RunInProgress, RunLockError
+from job_ledger.storage.store import PgStore
 
 pytestmark = pytest.mark.postgres
 
@@ -1061,7 +1064,7 @@ def test_candidate_texts_and_decisions_are_read_and_written_in_batches(
     whole = scenario.decision_story(PgStore(pg_conn))
     pg_conn.execute("drop schema job_ledger cascade")
     migrate(pg_conn)
-    monkeypatch.setattr(store_module, "_TEXT_BATCH", 2)
+    monkeypatch.setattr(decisions, "_TEXT_BATCH", 2)
     assert scenario.decision_story(PgStore(pg_conn)) == whole
     # Posting 7's second no_description wrote no row.
     assert scalar(pg_conn, "select count(*) from job_ledger.decisions") == 9
@@ -1073,7 +1076,7 @@ def test_decisions_are_written_in_batches_in_their_order(
     migrate(pg_conn)
     store = PgStore(pg_conn)
     run_id, version, content_hash, event_id = _decided_store(store)
-    monkeypatch.setattr(store_module, "_DECISION_BATCH", 2)
+    monkeypatch.setattr(decisions, "_DECISION_BATCH", 2)
     causes = ["cap_reached", "no_description", "api_unavailable", "cap_reached", "output_invalid"]
     rows = [
         _row(content_hash=content_hash, seen_event_id=event_id, outcome="not_decided",

@@ -1,8 +1,11 @@
 import Form from "next/form";
 
 import { openSource } from "../../data/open";
-import type { ListedJob, ListedPage as ListedData } from "../../data/types";
+import type { ListedJob, PublicListPage } from "../../data/public-list";
 import { agoText, count, postingPath, shortDay } from "../../rules/format";
+import { address } from "../../rules/outside";
+import { MAX_QUERY_LENGTH, type SearchParams } from "../../rules/params";
+import { ageText } from "../../rules/priority";
 import {
   KINDS,
   listedHref,
@@ -10,10 +13,8 @@ import {
   placesText,
   SECTIONS,
   type ListedQuery,
-} from "../../rules/listed";
-import { address, appliedAt } from "../../rules/outside";
-import { MAX_QUERY_LENGTH, type SearchParams } from "../../rules/params";
-import { ageText } from "../../rules/priority";
+} from "../../rules/public-list";
+import { appliedAt } from "../../rules/same-job";
 import { AppliedHere, JobEntry } from "../../ui/job-entry";
 import Link from "../../ui/link";
 import { NotReady, Pager, Tag } from "../../ui/parts";
@@ -22,7 +23,7 @@ import { StageControl } from "../../ui/stage-control";
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Simplify list" };
 
-function Sections({ query, data }: { query: ListedQuery; data: ListedData }) {
+function Sections({ query, data }: { query: ListedQuery; data: PublicListPage }) {
   const counts = new Map(data.counts.map((each) => [each.kind, each.count]));
   const sections = SECTIONS.map((section) => ({
     ...section,
@@ -84,7 +85,7 @@ function Filters({ query }: { query: ListedQuery }) {
   );
 }
 
-function Jobs({ data, query, now }: { data: ListedData; query: ListedQuery; now: Date }) {
+function Jobs({ data, query, now }: { data: PublicListPage; query: ListedQuery; now: Date }) {
   const at = appliedAt(data.applied);
   const entry = (job: ListedJob) => (
     <li key={job.postingId} className="entry">
@@ -129,7 +130,7 @@ export default async function ListedPage({
   }
   const query = parseListedQuery(await searchParams);
   const now = new Date();
-  const data = await opened.source.listed(query);
+  const data = await opened.source.publicList(query);
 
   if (data.readAt === null) {
     return (

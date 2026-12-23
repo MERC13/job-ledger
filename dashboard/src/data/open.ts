@@ -5,14 +5,13 @@ import "server-only";
 
 import { connection } from "next/server";
 
-import { PgSource } from "./pg-source";
 import { readSettings } from "./settings";
-import type { DashboardSource } from "./source";
+import { Source } from "./source";
 
 export type Opened =
   | { state: "unset" }
   | { state: "invalid"; reason: string }
-  | { state: "ready"; source: DashboardSource };
+  | { state: "ready"; source: Source };
 
 export async function openSource(): Promise<Opened> {
   await connection();
@@ -20,5 +19,5 @@ export async function openSource(): Promise<Opened> {
   if (settings.state !== "ready") {
     return settings;
   }
-  return { state: "ready", source: new PgSource(settings.key, settings.connection) };
+  return { state: "ready", source: new Source(settings.key, settings.connection) };
 }

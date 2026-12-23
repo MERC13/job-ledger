@@ -9,11 +9,12 @@ import {
   parseListedQuery,
   placesText,
   SECTIONS,
-} from "../../src/rules/listed";
-import { outsideJobsFrom } from "../../src/rules/outside";
+} from "../../src/rules/public-list";
+import { outsideJobsFrom } from "../../src/rules/simplify";
 import { listEntryId, outsideJobId, stageChangeFrom } from "../../src/rules/stages";
 
 const NOW = new Date("2027-01-15T20:00:00Z");
+
 const ID = "55555555-aaaa-4bbb-8ccc-000000000001";
 
 describe("the list page's address", () => {

@@ -3,7 +3,7 @@
 
 import type { ReactNode } from "react";
 
-import type { TrackedPosting } from "../data/types";
+import type { TrackedPosting } from "../data/applications";
 import { safeHref, shortDay } from "../rules/format";
 import { stageLabel } from "../rules/stages";
 import Link from "./link";

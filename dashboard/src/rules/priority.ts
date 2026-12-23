@@ -3,7 +3,8 @@
 // places. Every match that is still open is listed, however old: the owner is
 // catching up on the season, so age moves a posting by 10 points at most.
 
-import type { ListedPosting, Rating } from "../data/types";
+import type { Rating } from "../data/ratings";
+import type { OpenMatch } from "../data/today";
 import { DAY_MS } from "./schedule";
 
 /** Points for each step of a 1 to 5 score: 40 at most for each score. */
@@ -37,7 +38,7 @@ export function ageText(postedAt: Date, now: Date): string {
   return days === 0 ? "today" : days === 1 ? "1 day ago" : `${days} days ago`;
 }
 
-type Ranked = Pick<ListedPosting, "postingId" | "postedAt" | "preferredLocation"> & {
+type Ranked = Pick<OpenMatch, "postingId" | "postedAt" | "preferredLocation"> & {
   rating: Rating | null;
 };
 

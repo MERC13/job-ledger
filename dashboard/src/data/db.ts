@@ -174,3 +174,8 @@ export async function closePool(): Promise<void> {
     await pool.end();
   }
 }
+
+/** A jsonb array of texts, as a query returns it. */
+export function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+}

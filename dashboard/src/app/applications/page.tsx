@@ -1,5 +1,5 @@
+import type { TrackedPosting } from "../../data/applications";
 import { openSource } from "../../data/open";
-import type { TrackedPosting } from "../../data/types";
 import { postingPath, shortDay } from "../../rules/format";
 import { GROUPS, stageLabel } from "../../rules/stages";
 import { AddJob } from "../../ui/add-job";

@@ -1,15 +1,18 @@
 import Form from "next/form";
 
 import { openSource } from "../../data/open";
-import { CATEGORIES, CAUSES, DECIDERS, OUTCOMES, RULE_NAMES } from "../../data/types";
+import {
+  CATEGORIES,
+  CAUSES,
+  DECIDERS,
+  decisionQueryString,
+  OUTCOMES,
+  parseDecisionQuery,
+  RULE_NAMES,
+} from "../../rules/decisions";
 import { count, postingPath, short, utcTime } from "../../rules/format";
 import { label } from "../../rules/labels";
-import {
-  decisionQueryString,
-  MAX_QUERY_LENGTH,
-  parseDecisionQuery,
-  type SearchParams,
-} from "../../rules/params";
+import { MAX_QUERY_LENGTH, type SearchParams } from "../../rules/params";
 import Link from "../../ui/link";
 import { NotReady, Pager, Tag } from "../../ui/parts";
 

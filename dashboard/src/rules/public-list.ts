@@ -6,7 +6,7 @@ import { address, line, type OutsideJob } from "./outside";
 import { first, parsePage, parseSearch, type SearchParams } from "./params";
 import type { StageState } from "./stages";
 
-export const PAGE_SIZE = 50;
+export const JOBS_PER_PAGE = 50;
 
 /** The list's own sections, as migration 0015 stores them. */
 export const KINDS = {

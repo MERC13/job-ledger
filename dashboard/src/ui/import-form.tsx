@@ -6,14 +6,14 @@
 import { useState, useTransition } from "react";
 
 import { importJobs } from "../app/actions";
+import type { PlannedJob } from "../rules/same-job";
 import {
   changeLabel,
   MAX_JOBS,
   simplifyJobs,
   type ImportResult,
-  type PlannedJob,
   type SimplifyFile,
-} from "../rules/outside";
+} from "../rules/simplify";
 import Link from "./link";
 
 /** Far above any real export, and under what a Server Function takes. */

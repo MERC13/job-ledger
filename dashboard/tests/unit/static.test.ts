@@ -57,9 +57,17 @@ describe("the source", () => {
   });
 
   it("marks every module that reaches the database as server only", () => {
-    for (const name of ["db.ts", "open.ts", "pg-source.ts", "settings.ts"]) {
-      const file = SOURCES.find((item) => item.name === `src/data/${name}`);
-      expect(file?.text, name).toMatch(/^import "server-only";$/m);
+    const data = SOURCES.filter((file) => file.name.startsWith("src/data/"));
+    expect(data.length).toBeGreaterThan(10);
+    for (const file of data) {
+      expect(file.text, file.name).toMatch(/^import "server-only";$/m);
+    }
+  });
+
+  it("keeps the rules apart from the database: they take only types from it", () => {
+    for (const file of SOURCES.filter((item) => item.name.startsWith("src/rules/"))) {
+      const imports = file.text.match(/^import (?!type )[^;]*;/gm) ?? [];
+      expect(imports.filter((line) => line.includes("/data/")), file.name).toEqual([]);
     }
   });
 
@@ -98,19 +106,19 @@ describe("the source", () => {
       expect(body.indexOf(check), check).toBeGreaterThan(0);
       expect(body.indexOf(check), check).toBeLessThan(body.indexOf("openSource()"));
     }
-    // Only pg-source.ts writes, and only adds rows to these three tables.
+    // Only writes.ts writes, and only adds rows to these three tables.
     const writes = SOURCES.flatMap((file) =>
       [...file.text.matchAll(/\b(insert into|update|delete from|truncate) (job_ledger\.\w+)/g)].map(
         (found) => `${file.name}: ${found[1]} ${found[2]}`,
       ),
     );
     expect([...new Set(writes)].sort()).toEqual([
-      "src/data/pg-source.ts: insert into job_ledger.outside_jobs",
-      "src/data/pg-source.ts: insert into job_ledger.outside_status",
-      "src/data/pg-source.ts: insert into job_ledger.owner_status",
+      "src/data/writes.ts: insert into job_ledger.outside_jobs",
+      "src/data/writes.ts: insert into job_ledger.outside_status",
+      "src/data/writes.ts: insert into job_ledger.owner_status",
     ]);
     const callers = SOURCES.filter((file) => /withWrite\(/.test(file.text) && file.name !== "src/data/db.ts");
-    expect(callers.map((file) => file.name)).toEqual(["src/data/pg-source.ts"]);
+    expect(callers.map((file) => file.name)).toEqual(["src/data/source.ts"]);
   });
 
   it("renders every page and the layout for each request", () => {

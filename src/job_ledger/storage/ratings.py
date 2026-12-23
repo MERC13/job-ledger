@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
+
 from job_ledger.matching.rating import RatingRequest, RatingRow
 from job_ledger.matching.rules import PostingText
 from job_ledger.stages import UNDECIDED_STAGES
 from job_ledger.storage.connection import PgConnection, row_fields
 
-# The open matches the owner has not applied to or put aside, without an
-# answer from this rater for their present content; the most recently posted
-# first (A126). The vendor's date can be later than the first read, for a
-# posting that was edited, so the earlier of the two counts.
+# The open matches the owner has not applied to or put aside, whose latest
+# answer is not from one of these raters for their present content; the most
+# recently posted first (A126). Only the latest counts, as for a decision: the
+# dashboard shows it, so an older one that another rater replaced does not
+# stand. The vendor's date can be later than the first read, for a posting that
+# was edited, so the earlier of the two counts.
 _RATING_REQUESTS = """
 select p.posting_id, p.content_hash, b.company_name, least(p.vendor_date, p.first_seen_at),
     p.title, p.employment_type, p.description_text, p.location, p.locations, p.workplace_type
@@ -18,13 +22,18 @@ from job_ledger.open_postings p
 join job_ledger.boards b on b.board_id = p.board_id
 join job_ledger.current_decisions d on d.posting_id = p.posting_id
 left join job_ledger.current_owner_status s on s.posting_id = p.posting_id
+left join lateral (
+    select r.content_hash, r.rater_version from job_ledger.ratings r
+    where r.posting_id = p.posting_id
+    order by r.rating_id desc
+    limit 1
+) latest on true
 where d.outcome = 'match'
     and coalesce(s.status, 'cleared') = any(%(stages)s::text[])
-    and not exists (
-        select 1 from job_ledger.ratings r
-        where r.posting_id = p.posting_id
-            and r.content_hash = p.content_hash
-            and r.rater_version = %(version)s
+    and (
+        latest.rater_version is null
+        or latest.content_hash <> p.content_hash
+        or latest.rater_version <> all(%(versions)s::text[])
     )
 order by least(p.vendor_date, p.first_seen_at) desc, p.posting_id collate "C"
 """
@@ -46,8 +55,13 @@ returning rating_id
 class PgRatings(PgConnection):
     """Ratings of the matches."""
 
-    def rating_requests(self, rater_version: str) -> list[RatingRequest]:
+    def profile_fingerprints(self) -> set[str]:
+        rows = self._conn.execute(
+            "select distinct profile_fingerprint from job_ledger.matcher_versions"
+        )
+        return {row[0] for row in rows}
 
+    def rating_requests(self, rater_versions: Collection[str]) -> list[RatingRequest]:
         return [
             RatingRequest(
                 posting_id=row[0],
@@ -64,7 +78,8 @@ class PgRatings(PgConnection):
                 ),
             )
             for row in self._conn.execute(
-                _RATING_REQUESTS, {"version": rater_version, "stages": list(UNDECIDED_STAGES)}
+                _RATING_REQUESTS,
+                {"versions": sorted(rater_versions), "stages": list(UNDECIDED_STAGES)},
             ).fetchall()
         ]
 

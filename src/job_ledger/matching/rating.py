@@ -11,8 +11,9 @@ This runs inside a discovery run, after the decisions and while the run holds
 its lock (``discover --decide --rate``), so today's new matches are rated
 today and every call counts against the same 31-day window (A48). It has its
 own run cap, ``RATE_RUN_CAP_USD``. A posting is rated again only when its
-content or the rater changes: the model, the instructions, the profile or the
-preferences. The newest postings go first, so a limit leaves the oldest.
+content or the rater changes: the model, the instructions or the preferences.
+A new resume rates nothing again (A139). The newest postings go first, so a
+limit leaves the oldest.
 
 Log lines hold counts only: never a title, a posting ID, a reason, the
 profile or an API message.
@@ -25,7 +26,7 @@ import json
 import logging
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Protocol
@@ -182,8 +183,12 @@ class RatingSummary:
 class RatingStore(CallStore, Protocol):
     """What rating needs from storage."""
 
-    def rating_requests(self, rater_version: str) -> Sequence[RatingRequest]:
-        """The open matches to rate, the most recently posted first."""
+    def profile_fingerprints(self) -> Collection[str]:
+        """Every profile a matcher version was made with, so every one a rating was."""
+        ...
+
+    def rating_requests(self, rater_versions: Collection[str]) -> Sequence[RatingRequest]:
+        """The open matches whose latest answer is from none of these raters, newest first."""
         ...
 
     def record_rating(self, run_id: int, rating: RatingRow) -> int: ...
@@ -246,9 +251,10 @@ def build_request(
 
 
 def rater_version(model: str, profile_fp: str, preferences_fp: str) -> str:
-    """Fingerprint what a rating is made with. A change to any part rates every match again.
+    """Fingerprint what a rating is made with.
 
-    The day of the rating is not a part: each match is rated once, not daily.
+    A change to any part but the profile rates every match again (A139). The day
+    of the rating is not a part: each match is rated once, not daily.
     """
     day = date(2027, 1, 1)
     sample = PostingText(title="Example title", description="Example description.")
@@ -264,6 +270,19 @@ def rater_version(model: str, profile_fp: str, preferences_fp: str) -> str:
     }
     payload = json.dumps(parts, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return f"{RATER_VERSION_PREFIX}:{hashlib.sha256(payload.encode('utf-8')).hexdigest()}"
+
+
+def raters_alike(
+    model: str, profile_fp: str, preferences_fp: str, earlier_profiles: Iterable[str]
+) -> frozenset[str]:
+    """This rater, and the same one with each earlier resume, whose ratings stand (A139).
+
+    A rating keeps only the fingerprint of the whole rater, so the versions are
+    made again from the profiles. The run records its profile when it decides,
+    before it rates, so none is missing.
+    """
+    profiles = {profile_fp, *earlier_profiles}
+    return frozenset(rater_version(model, each, preferences_fp) for each in profiles)
 
 
 def read_rating(reply: ModelReply) -> Scores | str:
@@ -315,7 +334,7 @@ def run_ratings(
         sleep=sleep,
     )
     try:
-        for request in store.rating_requests(run.version):
+        for request in store.rating_requests(run.alike):
             run.rate(request)
     finally:
         run.close()
@@ -340,7 +359,9 @@ class _Run(MeteredRun):
     def __init__(self, **calls: Any) -> None:
         super().__init__(**calls)
         settings = self.settings
-        self.version = rater_version(settings.model, settings.profile_fp, settings.preferences_fp)
+        rater = (settings.model, settings.profile_fp, settings.preferences_fp)
+        self.version = rater_version(*rater)
+        self.alike = raters_alike(*rater, self.store.profile_fingerprints())
         self.system = system_blocks(settings.profile_text, settings.preferences)
         self.lower = lower_bound_usd(settings.model, MAX_TOKENS)
         self.requests = 0

@@ -11,7 +11,9 @@ Day 4  Posting 3 is back, posting 4 is gone and posting 1 is as it was.
 
 from __future__ import annotations
 
+import base64
 import json
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
@@ -129,14 +131,18 @@ country = "US"
 [locations.areas]
 "Example Bay" = ["Harbor City"]
 """
+# The settings of a run after the owner uploaded another resume.
+NEW_RESUME = {
+    "PROFILE_TEXT": base64.b64encode(
+        f"{STORY_PROFILE}- Added since: SENTINEL-NEW-RESUME\n".encode()
+    ).decode()
+}
 DECIDED = board("greenhouse", "storyco", company="Story Co", index=1)
 STORY_ID = {n: f"greenhouse:storyco:{n}" for n in range(1, 8)}
 
 
 def story_settings(**environ: str) -> Any:
     """Match settings for invented secrets, with a $35 budget unless ``environ`` says otherwise."""
-    import base64
-
     from job_ledger.matching.settings import settings_from_env
 
     values = {
@@ -625,8 +631,6 @@ PASTED = (
 
 def apply_settings(**environ: str) -> Any:
     """Drafting's settings, with the profile that ``APPLY_RESUME`` gives."""
-    import base64
-
     from job_ledger.applying.drafts import draft_settings
     from job_ledger.matching.profile import build_profile
 
@@ -822,6 +826,7 @@ def rate_once(
     store: Any,
     claude: Any,
     *,
+    environ: Mapping[str, str] | None = None,
     settings: Any = None,
     day: int = 0,
     postings: list[Any] | None = None,
@@ -832,8 +837,9 @@ def rate_once(
 ) -> Any:
     """Read the story board once, decide it with ``outcomes`` and rate the matches.
 
-    Returns the RatingSummary. ``before`` is called between the decisions and the
-    ratings: it can mark a posting.
+    Returns the RatingSummary. ``environ`` changes the settings of both steps, and
+    ``settings`` the rating's alone. ``before`` is called between the two: it can
+    mark a posting.
     """
     from fakes import FakeClaude, model_reply
     from job_ledger.matching.decide import run_decisions
@@ -846,7 +852,7 @@ def rate_once(
         run_decisions(
             store=store,
             run_id=run_id,
-            settings=story_settings(),
+            settings=story_settings(**(environ or {})),
             transport_factory=lambda key: FakeClaude([model_reply(each) for each in outcomes]),
             now=lambda: moment,
         )
@@ -856,7 +862,7 @@ def rate_once(
             run_ratings(
                 store=store,
                 run_id=run_id,
-                settings=rate_settings() if settings is None else settings,
+                settings=rate_settings(**(environ or {})) if settings is None else settings,
                 transport_factory=lambda key: claude,
                 now=lambda: moment,
                 sleep=sleep,

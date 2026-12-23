@@ -23,7 +23,7 @@ from job_ledger.backup import (
     SequenceFacts,
     TableFacts,
 )
-from job_ledger.config import ConfigError
+from job_ledger.errors import ConfigError
 from job_ledger.store import DatabaseUrlError
 
 IMAGE = "postgres:17@sha256:" + "ab" * 32

@@ -11,7 +11,7 @@ import pytest
 
 from fakes import FakeTime
 from job_ledger import sources
-from job_ledger.config import ConfigError
+from job_ledger.errors import ConfigError
 from job_ledger.http import DOCUMENT_ACCEPT, PolicyError
 from job_ledger.sources import (
     MAX_DETAIL_CHARS,

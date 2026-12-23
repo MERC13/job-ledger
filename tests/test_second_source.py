@@ -12,7 +12,7 @@ import pytest
 import scenario
 from fakes import FakeTime
 from job_ledger import cli
-from job_ledger.config import ConfigError
+from job_ledger.errors import ConfigError
 from job_ledger.http import PoliteClient, RobotsFile
 from job_ledger.links import LinkError
 from job_ledger.models import ErrorKind, FetchError

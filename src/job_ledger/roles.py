@@ -22,7 +22,7 @@ import hmac
 import re
 import secrets
 
-from job_ledger.config import ConfigError
+from job_ledger.errors import ConfigError
 
 ROLES = ("job_ledger_dashboard", "job_ledger_owner")
 # PostgreSQL's defaults: scram_iterations and SCRAM_DEFAULT_SALT_LEN.

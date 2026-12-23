@@ -30,8 +30,9 @@ from fakes import (
 from job_ledger import report
 from job_ledger import store as store_module
 from job_ledger.boards import READ_VERSION, Validator
-from job_ledger.claude import Usage
-from job_ledger.decide import DecisionRow, SpendTotals
+from job_ledger.claude.budget import SpendTotals
+from job_ledger.claude.messages import Usage
+from job_ledger.decide import DecisionRow
 from job_ledger.discovery import RunReport, run_discovery
 from job_ledger.migrate import (
     Migration,
@@ -1486,8 +1487,7 @@ def _seed_spending(store: Any, run_id: int) -> None:
 
 
 def test_spending_counts_31_days_and_open_calls_at_their_reserve(pg_conn: Any) -> None:
-    from job_ledger.budget import WINDOW
-    from job_ledger.decide import month_start
+    from job_ledger.claude.budget import WINDOW, month_start
 
     migrate(pg_conn)
     pg = PgStore(pg_conn)

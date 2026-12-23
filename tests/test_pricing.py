@@ -7,9 +7,8 @@ from decimal import Decimal
 
 import pytest
 
-from job_ledger.claude import Usage
-from job_ledger.config import ConfigError
-from job_ledger.pricing import (
+from job_ledger.claude.messages import Usage
+from job_ledger.claude.pricing import (
     LONG_PROMPT,
     PRICES,
     PRICES_CHECKED,
@@ -22,6 +21,7 @@ from job_ledger.pricing import (
     reserve_usd,
     round_up,
 )
+from job_ledger.errors import ConfigError
 
 OPUS = "claude-opus-5-5"
 HAIKU = "claude-haiku-5-5"

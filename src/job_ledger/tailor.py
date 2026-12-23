@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from job_ledger.application import Fact, profile_facts
-from job_ledger.config import ConfigError
+from job_ledger.errors import ConfigError
 from job_ledger.profile import (
     HIGHLIGHT,
     ProfileBuild,

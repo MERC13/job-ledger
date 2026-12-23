@@ -14,13 +14,11 @@ import pytest
 
 from fakes import board, model_reply, posting
 from job_ledger import matcher
+from job_ledger.claude.causes import MODEL_REFUSED, OUTPUT_CUT_OFF, OUTPUT_INVALID
 from job_ledger.matcher import (
     EFFORT,
     MAX_DESCRIPTION_CHARS,
     MAX_TOKENS,
-    MODEL_REFUSED,
-    OUTPUT_CUT_OFF,
-    OUTPUT_INVALID,
     OUTPUT_SCHEMA,
     PREFERRED_LOCATION,
     MatcherVersion,

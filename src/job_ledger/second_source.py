@@ -27,8 +27,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 import psycopg
 from psycopg.types.json import Jsonb
 
-from job_ledger.config import ConfigError
 from job_ledger.discovery import host_rules
+from job_ledger.errors import ConfigError
 from job_ledger.estimate import Estimate, estimate
 from job_ledger.http import RobotsFile
 from job_ledger.links import LinkError, board_from_link

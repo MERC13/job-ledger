@@ -14,7 +14,7 @@ import pytest
 
 from job_ledger import cli
 from job_ledger.backup import DockerTools
-from job_ledger.claude import AnthropicTransport
+from job_ledger.claude.client import AnthropicTransport
 from job_ledger.forms import FormReader
 from job_ledger.sources import PageReader
 

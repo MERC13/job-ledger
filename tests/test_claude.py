@@ -17,9 +17,8 @@ import anthropic
 import httpx2
 import pytest
 
-from job_ledger.claude import (
-    API_BASE_URL,
-    AnthropicTransport,
+from job_ledger.claude.client import API_BASE_URL, AnthropicTransport, classify
+from job_ledger.claude.messages import (
     ApiFailure,
     ApiFailureKind,
     Citation,
@@ -29,9 +28,8 @@ from job_ledger.claude import (
     Usage,
     check_api_key,
     check_sdk_environment,
-    classify,
 )
-from job_ledger.config import ConfigError
+from job_ledger.errors import ConfigError
 from job_ledger.matcher import OUTPUT_SCHEMA, build_request, prompt_prefix
 from job_ledger.preferences import parse_preferences
 from job_ledger.rules import PostingText

@@ -23,7 +23,7 @@ from datetime import UTC, date, datetime
 
 import psycopg
 
-from job_ledger.config import ConfigError
+from job_ledger.errors import ConfigError
 
 URL_NAME = "OWNER_DATABASE_URL"
 ROLE = "job_ledger_owner"

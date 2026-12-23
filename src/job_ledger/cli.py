@@ -30,6 +30,7 @@ import argparse
 import contextlib
 import functools
 import getpass
+import importlib
 import json
 import logging
 import os
@@ -44,8 +45,9 @@ import psycopg
 
 from job_ledger import __version__, backup, labels, owner, report, retention, roles
 from job_ledger.boards import ADAPTERS
-from job_ledger.config import ConfigError, listed_keys, parse_list_text, read_list_text
+from job_ledger.boards.company_list import listed_keys, parse_list_text, read_list_text
 from job_ledger.discovery import READ_FLOOR, Sweep, run_discovery
+from job_ledger.errors import ConfigError
 from job_ledger.http import DEFAULT_USER_AGENT, Limits, PoliteClient, request_cap_for
 from job_ledger.links import board_from_link, entry_text
 from job_ledger.migrate import MigrationError, migrate, pending_migrations
@@ -66,7 +68,7 @@ from job_ledger.sources import PageReader, check_source_url
 from job_ledger.store import PgStore, RemovedTextError, RunLockError, connect
 
 if TYPE_CHECKING:
-    from job_ledger.claude import ClaudeTransport
+    from job_ledger.claude.messages import ClaudeTransport
     from job_ledger.decide import DecisionSummary, MatchSettings
     from job_ledger.drafts import DraftSettings, DraftSummary
     from job_ledger.forms import FormSource
@@ -523,7 +525,7 @@ def _quiet_loggers() -> None:
 
 def make_transport(api_key: str) -> ClaudeTransport:
     """The Claude API client that decisions use. Tests replace it."""
-    from job_ledger.claude import AnthropicTransport
+    from job_ledger.claude.client import AnthropicTransport
 
     return AnthropicTransport(api_key)
 
@@ -1175,10 +1177,13 @@ def _match_settings() -> tuple[MatchSettings | None, DecisionSummary | None]:
     """
     from job_ledger import decide
 
-    # Importing the SDK set its loggers from ANTHROPIC_LOG.
-    _quiet_loggers()
     settings = decide.settings_from_env(os.environ)
     if settings is not None:
+        # Load the SDK now, though the first call comes after the boards: one
+        # that is not installed right stops the run before a board is read.
+        # Importing it sets its loggers from ANTHROPIC_LOG.
+        importlib.import_module("job_ledger.claude.client")
+        _quiet_loggers()
         return settings, None
     names = decide.empty_secrets(os.environ)
     reason = f"{' and '.join(names)} {'is' if len(names) == 1 else 'are'} empty"

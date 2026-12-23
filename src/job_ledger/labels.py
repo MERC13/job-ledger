@@ -30,7 +30,7 @@ from job_ledger.accuracy import (
     Share,
     figures,
 )
-from job_ledger.config import ConfigError
+from job_ledger.errors import ConfigError
 from job_ledger.owner import when
 
 # How many are drawn from each group (A20). What a small group cannot fill

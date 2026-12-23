@@ -25,7 +25,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from job_ledger.application import Fact
-from job_ledger.config import ConfigError
+from job_ledger.errors import ConfigError
 from job_ledger.owner import Posting, name_of, when
 from job_ledger.packet_view import _line
 from job_ledger.preferences import Preferences

@@ -22,22 +22,37 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Protocol
 
-from job_ledger.budget import (
+from job_ledger.claude.budget import (
     BUDGET_VARIABLE,
-    CAP_REACHED,
     LIMIT_VARIABLES,
-    MATCHING_SHARE_REACHED,
-    MONTHLY_BUDGET_REACHED,
     WINDOW,
     Ledger,
     Limits,
+    SpendTotals,
     limits_from_env,
+    month_start,
 )
-from job_ledger.claude import (
+from job_ledger.claude.causes import (
+    API_UNAVAILABLE,
+    CAP_REACHED,
+    CONSOLE_LIMIT_REACHED,
+    FAILURE_CAUSES,
+    MATCHING_SHARE_REACHED,
+    MODEL_REFUSED,
+    MONTHLY_BUDGET_REACHED,
+    NO_API_CREDIT,
+    OUTPUT_CUT_OFF,
+    OUTPUT_INVALID,
+    REFUSALS,
+    RESERVE_EXCEEDED,
+    TIME_LIMIT_REACHED,
+    UNAVAILABLE_LIMIT,
+)
+from job_ledger.claude.messages import (
     API_KEY_NAME,
     ApiFailure,
     ApiFailureKind,
@@ -47,12 +62,16 @@ from job_ledger.claude import (
     check_api_key,
     check_sdk_environment,
 )
-from job_ledger.config import ConfigError
+from job_ledger.claude.pricing import (
+    PRICES_CHECKED,
+    cost_usd,
+    lower_bound_usd,
+    price_for,
+    reserve_usd,
+)
+from job_ledger.errors import ConfigError
 from job_ledger.matcher import (
     MAX_TOKENS,
-    MODEL_REFUSED,
-    OUTPUT_CUT_OFF,
-    OUTPUT_INVALID,
     MatcherVersion,
     PromptPrefix,
     Verdict,
@@ -65,7 +84,6 @@ from job_ledger.matcher import (
     read_reply,
 )
 from job_ledger.preferences import Preferences, parse_preferences, preferences_fingerprint
-from job_ledger.pricing import PRICES_CHECKED, cost_usd, lower_bound_usd, price_for, reserve_usd
 from job_ledger.profile import decode_secret, profile_fingerprint
 from job_ledger.rules import PostingText, RuleName, first_failing_rule
 
@@ -76,8 +94,6 @@ PURPOSE = "matching"
 # Model calls stop after this long, so a slow model cannot run into the
 # job's own time limit (90 minutes).
 TIME_LIMIT = timedelta(minutes=20)
-# Model calls stop after this many answers in a row that the API could not give.
-UNAVAILABLE_LIMIT = 3
 # Free rows are written in batches of this many.
 BATCH_SIZE = 1_000
 
@@ -92,10 +108,6 @@ MODEL_VARIABLE = "CLAUDE_MODEL"
 VARIABLE_NAMES = (MODEL_VARIABLE, *LIMIT_VARIABLES)
 
 NO_DESCRIPTION = "no_description"
-API_UNAVAILABLE = "api_unavailable"
-TIME_LIMIT_REACHED = "time_limit_reached"
-NO_API_CREDIT = "no_api_credit"
-CONSOLE_LIMIT_REACHED = "console_limit_reached"
 # Every not-decided cause, in the order of the database's check constraint.
 NOT_DECIDED_CAUSES = (
     CAP_REACHED,
@@ -113,21 +125,6 @@ NOT_DECIDED_CAUSES = (
 # Causes that come from a model's answer: retried, but after everything else
 # (plan 3.5, priority 3).
 RETRIED_LAST = frozenset({MODEL_REFUSED, OUTPUT_CUT_OFF, OUTPUT_INVALID})
-# Why model calls stopped, beyond the not-decided causes: the report names it.
-RESERVE_EXCEEDED = "reserve_exceeded"
-
-# The not-decided cause a failed request gives its posting (SPEC.md 6.5).
-FAILURE_CAUSES = {
-    ApiFailureKind.NO_API_CREDIT: NO_API_CREDIT,
-    ApiFailureKind.CONSOLE_LIMIT_REACHED: CONSOLE_LIMIT_REACHED,
-    ApiFailureKind.KEY_REFUSED: API_UNAVAILABLE,
-    ApiFailureKind.REQUEST_REJECTED: API_UNAVAILABLE,
-    ApiFailureKind.UNAVAILABLE: API_UNAVAILABLE,
-}
-# Refusals that only the owner can lift: calls stop and the run exits 5.
-REFUSALS = frozenset(
-    {ApiFailureKind.NO_API_CREDIT, ApiFailureKind.CONSOLE_LIMIT_REACHED, ApiFailureKind.KEY_REFUSED}
-)
 
 
 @dataclass(frozen=True)
@@ -175,18 +172,6 @@ class DecisionRow:
     cause: str | None = None
     tags: tuple[str, ...] = ()
     api_call_id: int | None = None
-
-
-@dataclass(frozen=True)
-class SpendTotals:
-    """What stored calls cost: each counts at its cost, or at its reserve while it is open."""
-
-    # Every purpose, and matching alone, in the 31-day window.
-    window_all: Decimal = Decimal(0)
-    window_matching: Decimal = Decimal(0)
-    window_calls: int = 0
-    # Every purpose, since the first of the month (UTC).
-    month_all: Decimal = Decimal(0)
 
 
 @dataclass(frozen=True)
@@ -372,11 +357,6 @@ def settings_from_env(environ: Mapping[str, str]) -> MatchSettings | None:
         preferences=preferences,
         api_key=api_key,
     )
-
-
-def month_start(at: datetime) -> datetime:
-    """The first moment of ``at``'s calendar month, in UTC."""
-    return at.astimezone(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
 
 def run_decisions(

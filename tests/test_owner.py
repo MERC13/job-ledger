@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from job_ledger import cli, owner, roles
-from job_ledger.config import ConfigError
+from job_ledger.errors import ConfigError
 
 # Invented, and used only against throwaway local databases.
 PASSWORD = "Invented0Password1For2Tests3Only4"

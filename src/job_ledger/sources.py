@@ -30,7 +30,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx
 
-from job_ledger.config import ConfigError
+from job_ledger.errors import ConfigError
 from job_ledger.http import Document, Limits, PoliteClient
 from job_ledger.models import ErrorKind, FetchError
 from job_ledger.robots import parse_robots, product_token

@@ -21,7 +21,7 @@ from psycopg import conninfo
 from psycopg.types.json import Jsonb
 
 from job_ledger.boards import Validator
-from job_ledger.config import ConfigError
+from job_ledger.errors import ConfigError
 from job_ledger.models import BoardConfig, BoardRecord, Outcome, Posting
 from job_ledger.owner import DRAFTABLE, ENDS_PREP, UNDECIDED_STAGES
 from job_ledger.rules import PostingText
@@ -30,8 +30,9 @@ from job_ledger.sync import StoredPosting, SyncPlan
 if TYPE_CHECKING:
     # Imported where used: they bring in the Claude SDK, which commands that
     # make no decision should not wait for.
-    from job_ledger.claude import Usage
-    from job_ledger.decide import Candidate, DecisionRow, OpenOutcomes, SpendTotals
+    from job_ledger.claude.budget import SpendTotals
+    from job_ledger.claude.messages import Usage
+    from job_ledger.decide import Candidate, DecisionRow, OpenOutcomes
     from job_ledger.drafts import ApplicationRequest, ApplicationRow
     from job_ledger.matcher import MatcherVersion
     from job_ledger.prep import PacketRow, PrepRequest
@@ -1030,7 +1031,7 @@ class PgStore:
                 )
 
     def spending(self, *, since: datetime, month_start: datetime) -> SpendTotals:
-        from job_ledger.decide import SpendTotals
+        from job_ledger.claude.budget import SpendTotals
 
         row = self._conn.execute(_SPENDING, {"since": since, "month_start": month_start}).fetchone()
         assert row is not None

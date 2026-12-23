@@ -14,7 +14,7 @@ import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from job_ledger.config import ConfigError
+from job_ledger.errors import ConfigError
 from job_ledger.text import squash
 
 # Drafted by the model from the profile's facts, then checked.

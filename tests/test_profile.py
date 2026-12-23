@@ -13,7 +13,7 @@ import pytest
 
 from job_ledger import cli
 from job_ledger.application import profile_facts
-from job_ledger.config import ConfigError
+from job_ledger.errors import ConfigError
 from job_ledger.profile import (
     TEAM_NOTE,
     build_profile,

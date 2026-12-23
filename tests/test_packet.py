@@ -12,7 +12,8 @@ import pytest
 
 from fakes import model_reply
 from job_ledger import packet
-from job_ledger.claude import Citation, TextPiece
+from job_ledger.claude import replies
+from job_ledger.claude.messages import Citation, TextPiece
 from job_ledger.packet import CheckAnswer, Document, Excerpt, Line
 from job_ledger.rules import PostingText
 from job_ledger.text import squash
@@ -131,7 +132,7 @@ def test_a_claim_is_stored_as_one_clean_line_of_limited_length() -> None:
     ],
 )
 def test_only_a_complete_answer_is_used(stop_reason: str | None, cause: str | None) -> None:
-    assert packet.answer_cause(model_reply(stop_reason=stop_reason, text="x")) == cause
+    assert replies.answer_cause(model_reply(stop_reason=stop_reason, text="x")) == cause
 
 
 # --- the quote check -------------------------------------------------------------

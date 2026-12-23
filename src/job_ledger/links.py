@@ -15,7 +15,8 @@ from dataclasses import dataclass
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from job_ledger.boards import ADAPTERS
-from job_ledger.config import ConfigError, parse_boards
+from job_ledger.boards.company_list import parse_boards
+from job_ledger.errors import ConfigError
 
 
 class LinkError(ConfigError):

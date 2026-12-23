@@ -29,7 +29,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from job_ledger.config import ConfigError
+from job_ledger.errors import ConfigError
 from job_ledger.text import squash
 
 PROFILE_FP_PREFIX = "p1"

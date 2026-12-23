@@ -27,7 +27,15 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from job_ledger.claude import Citation, ModelReply, ModelRequest, TextPiece
+from job_ledger.claude.causes import OUTPUT_INVALID
+from job_ledger.claude.messages import Citation, ModelReply, ModelRequest, TextPiece
+from job_ledger.claude.replies import (
+    LONE_SURROGATE,
+    MAX_NOTE_CHARS,
+    answer_cause,
+    json_answer,
+    one_line,
+)
 from job_ledger.matcher import posting_message
 from job_ledger.rules import PostingText
 from job_ledger.text import squash
@@ -53,16 +61,10 @@ MAX_EXCERPT_CHARS = 1_500
 # reserve before its claims exist. Each request is still counted before it is sent.
 CHECK_INPUT_BOUND = 6_000
 MAX_SUGGESTIONS = 8
-MAX_NOTE_CHARS = 300
 MAX_SUGGESTION_CHARS = 300
 MAX_TITLE_CHARS = 200
 # The posting's own text is cut to the same length as a fetched page.
 MAX_SOURCE_CHARS = 100_000
-
-# Answer-level causes, as in matching.
-OUTPUT_CUT_OFF = "output_cut_off"
-MODEL_REFUSED = "model_refused"
-OUTPUT_INVALID = "output_invalid"
 
 VERDICTS = ("supported", "partly_supported", "not_supported", "not_checkable")
 
@@ -125,7 +127,6 @@ SUGGEST_SCHEMA: dict[str, Any] = {
 
 # A closing delimiter of the second pass inside text from outside, however it is written.
 _CLOSING = re.compile(r"<\s*/\s*(claim|excerpt)\s*>", re.IGNORECASE)
-_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 # A list mark at the start of a line, or alone on it: "- ", "* ", "• ", "1. " or "1) ".
 _LIST_MARK = re.compile(r"^(?:[-*\u2022\u2013]|\d{1,3}[.)])(?:\s+|$)")
 # Where a sentence ends: after . ! or ? and a space, or at a line break.
@@ -265,20 +266,6 @@ def _escape(text: str) -> str:
     return _CLOSING.sub(lambda match: f"</ {match.group(1).lower()}>", text)
 
 
-# --- the extraction's answer -----------------------------------------------------
-
-
-def answer_cause(reply: ModelReply) -> str | None:
-    """Why an answer cannot be used, or None when it ended normally."""
-    if reply.stop_reason == "max_tokens":
-        return OUTPUT_CUT_OFF
-    if reply.stop_reason == "refusal":
-        return MODEL_REFUSED
-    if reply.stop_reason != "end_turn" or reply.text is None:
-        return OUTPUT_INVALID
-    return None
-
-
 def answer_lines(pieces: Sequence[TextPiece]) -> list[Line]:
     """Split the text blocks into lines, each with the citations of the blocks it holds part of.
 
@@ -306,7 +293,7 @@ def answer_lines(pieces: Sequence[TextPiece]) -> list[Line]:
 
 def storable(text: str) -> str:
     """The text without what PostgreSQL cannot store: NUL and lone surrogates."""
-    return _LONE_SURROGATE.sub("\ufffd", text.replace("\x00", ""))
+    return LONE_SURROGATE.sub("\ufffd", text.replace("\x00", ""))
 
 
 def text_sha256(text: str) -> str:
@@ -375,13 +362,13 @@ def read_check(reply: ModelReply) -> CheckAnswer | str:
     cause = answer_cause(reply)
     if cause is not None:
         return cause
-    data = _json(reply.text)
+    data = json_answer(reply.text)
     if not isinstance(data, dict) or set(data) != {"verdict", "note"}:
         return OUTPUT_INVALID
     verdict, note = data["verdict"], data["note"]
     if not isinstance(verdict, str) or verdict not in VERDICTS:
         return OUTPUT_INVALID
-    note = _one_line(note, MAX_NOTE_CHARS)
+    note = one_line(note, MAX_NOTE_CHARS)
     if note is None:
         return OUTPUT_INVALID
     return CheckAnswer(verdict, note)
@@ -392,7 +379,7 @@ def read_suggestions(reply: ModelReply) -> tuple[str, ...] | str:
     cause = answer_cause(reply)
     if cause is not None:
         return cause
-    data = _json(reply.text)
+    data = json_answer(reply.text)
     if not isinstance(data, dict) or set(data) != {"suggestions"}:
         return OUTPUT_INVALID
     items = data["suggestions"]
@@ -400,41 +387,11 @@ def read_suggestions(reply: ModelReply) -> tuple[str, ...] | str:
         return OUTPUT_INVALID
     suggestions = []
     for item in items:
-        text = _one_line(item, MAX_SUGGESTION_CHARS)
+        text = one_line(item, MAX_SUGGESTION_CHARS)
         if text is None:
             return OUTPUT_INVALID
         suggestions.append(text)
     return tuple(suggestions)
-
-
-def _one_line(value: object, limit: int) -> str | None:
-    """A non-empty line under ``limit`` characters that PostgreSQL can store, or None."""
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    if (
-        not text
-        or len(text) >= limit
-        or text.splitlines() != [text]
-        or "\x00" in text
-        or _LONE_SURROGATE.search(text)
-    ):
-        return None
-    return text
-
-
-def _json(text: str | None) -> object:
-    try:
-        return json.loads(text or "", object_pairs_hook=_without_repeated_keys)
-    except (ValueError, RecursionError):
-        return None
-
-
-def _without_repeated_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    keys = [key for key, _ in pairs]
-    if len(set(keys)) != len(keys):
-        raise ValueError("a key is repeated")
-    return dict(pairs)
 
 
 def _sha256(value: object) -> str:

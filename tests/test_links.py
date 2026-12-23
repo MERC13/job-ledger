@@ -6,7 +6,8 @@ import tomllib
 
 import pytest
 
-from job_ledger.config import ConfigError, parse_boards
+from job_ledger.boards.company_list import parse_boards
+from job_ledger.errors import ConfigError
 from job_ledger.links import BoardLink, LinkError, board_from_link, entry_text
 
 

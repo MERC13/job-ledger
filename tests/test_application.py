@@ -27,7 +27,7 @@ from job_ledger.application import (
     read_check,
     read_draft,
 )
-from job_ledger.packet import MODEL_REFUSED, OUTPUT_CUT_OFF, OUTPUT_INVALID
+from job_ledger.claude.causes import MODEL_REFUSED, OUTPUT_CUT_OFF, OUTPUT_INVALID
 from job_ledger.profile import build_profile
 from job_ledger.questions import pasted_questions
 from job_ledger.rules import PostingText

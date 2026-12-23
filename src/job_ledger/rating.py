@@ -30,21 +30,22 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Protocol
 
-from job_ledger.budget import WINDOW, Ledger, Limits, rate_run_cap_from_env
-from job_ledger.claude import ClaudeTransport, ModelReply, ModelRequest
-from job_ledger.decide import MatchSettings, SpendTotals, month_start
-from job_ledger.matcher import posting_message
-from job_ledger.metered import WAITING_CAUSES, CallSpending, CallStore, MeteredRun, Waits
-from job_ledger.packet import (
-    MODEL_REFUSED,
-    OUTPUT_CUT_OFF,
-    OUTPUT_INVALID,
-    _json,
-    _one_line,
-    answer_cause,
+from job_ledger.claude.budget import (
+    WINDOW,
+    Ledger,
+    Limits,
+    SpendTotals,
+    month_start,
+    rate_run_cap_from_env,
 )
+from job_ledger.claude.causes import MODEL_REFUSED, OUTPUT_CUT_OFF, OUTPUT_INVALID
+from job_ledger.claude.messages import ClaudeTransport, ModelReply, ModelRequest
+from job_ledger.claude.metered import WAITING_CAUSES, CallSpending, CallStore, MeteredRun, Waits
+from job_ledger.claude.pricing import lower_bound_usd
+from job_ledger.claude.replies import answer_cause, json_answer, one_line
+from job_ledger.decide import MatchSettings
+from job_ledger.matcher import posting_message
 from job_ledger.preferences import Preferences, prompt_view
-from job_ledger.pricing import lower_bound_usd
 from job_ledger.rules import PostingText
 from job_ledger.text import squash
 
@@ -270,7 +271,7 @@ def read_rating(reply: ModelReply) -> Scores | str:
     cause = answer_cause(reply)
     if cause is not None:
         return cause
-    data = _json(reply.text)
+    data = json_answer(reply.text)
     if not isinstance(data, dict) or set(data) != set(OUTPUT_SCHEMA["required"]):
         return OUTPUT_INVALID
     numbers = (data["experience"], data["chance"])
@@ -278,7 +279,7 @@ def read_rating(reply: ModelReply) -> Scores | str:
     if any(type(number) is not int or number not in SCORES for number in numbers):
         return OUTPUT_INVALID
     reasons = [
-        _one_line(data[name], MAX_REASON_CHARS) for name in ("experience_reason", "chance_reason")
+        one_line(data[name], MAX_REASON_CHARS) for name in ("experience_reason", "chance_reason")
     ]
     if reasons[0] is None or reasons[1] is None:
         return OUTPUT_INVALID

@@ -13,7 +13,7 @@ import pytest
 
 import scenario
 from job_ledger import cli, labels, owner
-from job_ledger.config import ConfigError
+from job_ledger.errors import ConfigError
 from job_ledger.migrate import migrate
 from job_ledger.store import PgStore
 from test_owner_pg import OWNER, login_allowed, scalar

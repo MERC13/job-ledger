@@ -20,7 +20,7 @@ import yaml
 
 import scenario
 from job_ledger import tailor
-from job_ledger.config import ConfigError
+from job_ledger.errors import ConfigError
 from job_ledger.profile import build_profile, load_resume, profile_fingerprint
 from job_ledger.tailor import RenderError, dump_resume, not_from_resume, render_pdf, resume_facts
 from scenario import CAFE, CUT, EDUCATION, GUIDE, LABS, MAPPED, NIGHTLY, SKILLS, TRAINED

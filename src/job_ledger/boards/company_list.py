@@ -13,15 +13,12 @@ from pathlib import Path
 from typing import Any
 
 from job_ledger.boards import REGIONS
+from job_ledger.errors import ConfigError
 from job_ledger.models import BoardConfig
 
 KNOWN_KEYS = frozenset({"company", "ats", "token", "region", "enabled"})
 MAX_TOKEN_LENGTH = 100
 _TOKEN_PUNCTUATION = frozenset(" _.-")
-
-
-class ConfigError(Exception):
-    """The company list or a setting cannot be used as written."""
 
 
 def load_boards(path: str | Path) -> list[BoardConfig]:

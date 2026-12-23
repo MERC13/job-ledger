@@ -302,7 +302,7 @@ def decide_once(
 def worked_example() -> tuple[Any, Any]:
     """SPEC.md 6.5's worked example: three calls, the third cut off, four postings deferred."""
     from fakes import EXAMPLE_USAGE, FakeClaude, MemoryStore, model_reply
-    from job_ledger.claude import Usage
+    from job_ledger.claude.messages import Usage
 
     claude = FakeClaude(
         [
@@ -397,7 +397,7 @@ class FakeReader:
 
 def cite(document: int, quote: str, text: str) -> Any:
     """A citation of ``quote`` as the API places it in a document's ``text``."""
-    from job_ledger.claude import Citation
+    from job_ledger.claude.messages import Citation
 
     start = max(text.find(quote), 0)
     return Citation(document, quote, start, start + len(quote))
@@ -406,7 +406,7 @@ def cite(document: int, quote: str, text: str) -> Any:
 def cited_reply(*lines: tuple[str, Any], **changes: Any) -> Any:
     """An extraction's answer: each line a text block after an uncited list mark."""
     from fakes import EXAMPLE_USAGE
-    from job_ledger.claude import ModelReply, TextPiece
+    from job_ledger.claude.messages import ModelReply, TextPiece
 
     pieces = []
     for text, citations in lines:

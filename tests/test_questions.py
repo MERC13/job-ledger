@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from job_ledger.config import ConfigError
+from job_ledger.errors import ConfigError
 from job_ledger.questions import (
     CATEGORIES,
     CHOICE,

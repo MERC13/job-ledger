@@ -20,8 +20,8 @@ import pytest
 import scenario
 from fakes import FakeClaude, MemoryStore, model_reply
 from job_ledger import cli
-from job_ledger.claude import ApiFailure, ApiFailureKind
-from job_ledger.config import load_boards
+from job_ledger.boards.company_list import load_boards
+from job_ledger.claude.messages import ApiFailure, ApiFailureKind
 from job_ledger.discovery import Sweep
 from job_ledger.estimate import estimate
 from job_ledger.http import DEFAULT_USER_AGENT, Limits, PoliteClient

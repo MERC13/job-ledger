@@ -15,10 +15,10 @@ from decimal import ROUND_CEILING, Decimal
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from job_ledger.config import ConfigError
+from job_ledger.errors import ConfigError
 
 if TYPE_CHECKING:
-    from job_ledger.claude import Usage
+    from job_ledger.claude.messages import Usage
 
 PRICES_CHECKED = "2026-12-19"
 

@@ -21,9 +21,9 @@ from job_ledger.discovery import COVERAGE_STATES, RunReport
 from job_ledger.models import BoardRecord, Outcome, public_system
 
 if TYPE_CHECKING:
+    from job_ledger.claude.metered import CallSpending
     from job_ledger.decide import DecisionSummary
     from job_ledger.drafts import DraftSummary
-    from job_ledger.metered import CallSpending
     from job_ledger.prep import PrepSummary
     from job_ledger.rating import RatingSummary
     from job_ledger.second_source import MissRateSummary

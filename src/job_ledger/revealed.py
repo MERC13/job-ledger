@@ -22,8 +22,9 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from job_ledger.boards import ADAPTERS
-from job_ledger.config import ConfigError, parse_boards
+from job_ledger.boards.company_list import parse_boards
 from job_ledger.discovery import Sweep
+from job_ledger.errors import ConfigError
 from job_ledger.links import BoardLink
 from job_ledger.models import BoardConfig, Posting
 from job_ledger.preferences import Preferences, preferences_fingerprint

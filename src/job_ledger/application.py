@@ -25,10 +25,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from job_ledger.claude import ModelReply, ModelRequest
+from job_ledger.claude.causes import OUTPUT_INVALID
+from job_ledger.claude.messages import ModelReply, ModelRequest
+from job_ledger.claude.replies import MAX_NOTE_CHARS, answer_cause, json_answer, one_line
 from job_ledger.grounding import missing_from
 from job_ledger.matcher import posting_message
-from job_ledger.packet import MAX_NOTE_CHARS, OUTPUT_INVALID, _json, _one_line, answer_cause
 from job_ledger.questions import DRAFT, Question, clean_label
 from job_ledger.rules import PostingText
 from job_ledger.text import squash
@@ -341,7 +342,7 @@ def read_draft(
     cause = answer_cause(reply)
     if cause is not None:
         return cause
-    data = _json(reply.text)
+    data = json_answer(reply.text)
     if not isinstance(data, dict) or set(data) != {"bullets", "answers"}:
         return OUTPUT_INVALID
     bullets = _numbers(data["bullets"])
@@ -423,7 +424,7 @@ def read_check(reply: ModelReply, count: int) -> dict[int, tuple[str, str]] | st
     cause = answer_cause(reply)
     if cause is not None:
         return cause
-    data = _json(reply.text)
+    data = json_answer(reply.text)
     if not isinstance(data, dict) or set(data) != {"verdicts"}:
         return OUTPUT_INVALID
     if not isinstance(data["verdicts"], list):
@@ -433,7 +434,7 @@ def read_check(reply: ModelReply, count: int) -> dict[int, tuple[str, str]] | st
         if not isinstance(item, dict) or set(item) != {"sentence", "verdict", "note"}:
             return OUTPUT_INVALID
         number, verdict = item["sentence"], item["verdict"]
-        note = _one_line(item["note"], MAX_NOTE_CHARS)
+        note = one_line(item["note"], MAX_NOTE_CHARS)
         if not _is_int(number) or not 1 <= number <= count or number in found:
             return OUTPUT_INVALID
         if verdict not in VERDICTS or note is None:

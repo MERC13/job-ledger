@@ -39,7 +39,7 @@ import psycopg
 from psycopg import sql
 
 from job_ledger import store
-from job_ledger.config import ConfigError
+from job_ledger.errors import ConfigError
 from job_ledger.migrate import MigrationError, pending_migrations
 from job_ledger.store import DatabaseUrlError, parse_database_url
 

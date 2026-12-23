@@ -11,7 +11,8 @@ from decimal import Decimal
 from typing import Any
 
 from job_ledger.boards import Adapter, FetchResult, Validator
-from job_ledger.claude import ModelReply, ModelRequest, Usage
+from job_ledger.claude.budget import SpendTotals
+from job_ledger.claude.messages import ModelReply, ModelRequest, Usage
 from job_ledger.decide import (
     NOT_DECIDED_CAUSES,
     RETRIED_LAST,
@@ -19,7 +20,6 @@ from job_ledger.decide import (
     CurrentDecision,
     DecisionRow,
     OpenOutcomes,
-    SpendTotals,
 )
 from job_ledger.drafts import ApplicationRequest, ApplicationRow
 from job_ledger.http import Page, RobotsFile

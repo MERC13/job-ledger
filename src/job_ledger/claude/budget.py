@@ -22,10 +22,11 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
 
-from job_ledger.config import ConfigError
+from job_ledger.claude.causes import CAP_REACHED, MATCHING_SHARE_REACHED, MONTHLY_BUDGET_REACHED
+from job_ledger.errors import ConfigError
 
 WINDOW = timedelta(days=31)
 DEFAULT_RUN_CAP = Decimal("1.00")
@@ -47,11 +48,6 @@ APPLY_RUN_CAP_VARIABLE = "APPLY_RUN_CAP_USD"
 DEFAULT_APPLY_RUN_CAP = Decimal("1.00")
 RATE_RUN_CAP_VARIABLE = "RATE_RUN_CAP_USD"
 DEFAULT_RATE_RUN_CAP = Decimal("2.00")
-
-# The not-decided causes a refusal names.
-CAP_REACHED = "cap_reached"
-MONTHLY_BUDGET_REACHED = "monthly_budget_reached"
-MATCHING_SHARE_REACHED = "matching_share_reached"
 
 _DOLLARS = re.compile(r"\d+(?:\.\d+)?")
 
@@ -160,3 +156,20 @@ class Ledger:
         if cost < 0:
             raise ValueError("a cost cannot be negative")
         self.run_spent += cost
+
+
+@dataclass(frozen=True)
+class SpendTotals:
+    """What stored calls cost: each counts at its cost, or at its reserve while it is open."""
+
+    # Every purpose, and matching alone, in the 31-day window.
+    window_all: Decimal = Decimal(0)
+    window_matching: Decimal = Decimal(0)
+    window_calls: int = 0
+    # Every purpose, since the first of the month (UTC).
+    month_all: Decimal = Decimal(0)
+
+
+def month_start(at: datetime) -> datetime:
+    """The first moment of ``at``'s calendar month, in UTC."""
+    return at.astimezone(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)

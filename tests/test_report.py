@@ -11,7 +11,7 @@ import scenario
 from fakes import CountingClient, FakeClaude, FakeSource, MemoryStore, board, model_reply, posting
 from job_ledger import report
 from job_ledger.boards import Adapter, FetchResult, Validator
-from job_ledger.claude import ApiFailure, ApiFailureKind
+from job_ledger.claude.messages import ApiFailure, ApiFailureKind
 from job_ledger.decide import DecisionSummary
 from job_ledger.discovery import RunReport, run_discovery
 from job_ledger.estimate import estimate

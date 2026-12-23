@@ -22,7 +22,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from job_ledger.claude import ModelReply, ModelRequest
+from job_ledger.claude.causes import MODEL_REFUSED, OUTPUT_CUT_OFF, OUTPUT_INVALID
+from job_ledger.claude.messages import ModelReply, ModelRequest
+from job_ledger.claude.replies import LONE_SURROGATE, without_repeated_keys
 from job_ledger.models import Posting
 from job_ledger.preferences import Preferences, parse_preferences, prompt_view
 from job_ledger.rules import PostingText, in_preferred_area, rules_hash
@@ -43,11 +45,6 @@ REASON_CATEGORIES = ("fits", "role_type", "level", "location", "term", "eligibil
 MODEL_TAGS = ("term_not_stated", "eligibility_unclear", "location_unclear")
 # Added by code, not by the model (A12's order).
 PREFERRED_LOCATION = "preferred_location"
-
-# Not-decided causes that come from the answer itself.
-OUTPUT_CUT_OFF = "output_cut_off"
-MODEL_REFUSED = "model_refused"
-OUTPUT_INVALID = "output_invalid"
 
 INSTRUCTIONS = """\
 You decide whether one job posting is a match for one person, by a fixed definition.
@@ -86,7 +83,6 @@ _NOT_STATED = "not stated"
 # A closing delimiter inside the posting, however it is written.
 _CLOSING_TAG = re.compile(r"<\s*/\s*posting\s*>", re.IGNORECASE)
 _ESCAPED_CLOSING_TAG = "</ posting>"
-_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 # What the version's instruction fingerprint renders, so that a change to how
 # the prompt is put together changes it too. Invented values.
 _SAMPLE_PREFERENCES = """\
@@ -251,7 +247,7 @@ def read_reply(reply: ModelReply) -> Verdict | str:
     if reply.stop_reason != "end_turn" or reply.text is None:
         return OUTPUT_INVALID
     try:
-        data = json.loads(reply.text, object_pairs_hook=_without_repeated_keys)
+        data = json.loads(reply.text, object_pairs_hook=without_repeated_keys)
     except (ValueError, RecursionError):
         return OUTPUT_INVALID
     verdict = _verdict(data)
@@ -288,7 +284,7 @@ def _verdict(data: object) -> Verdict | None:
         or reason.splitlines() != [reason]
         # Neither can be stored in a PostgreSQL text column.
         or "\x00" in reason
-        or _LONE_SURROGATE.search(reason)
+        or LONE_SURROGATE.search(reason)
     ):
         return None
     if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
@@ -296,13 +292,6 @@ def _verdict(data: object) -> Verdict | None:
     if not set(tags) <= set(MODEL_TAGS) or len(set(tags)) != len(tags):
         return None
     return Verdict(outcome, category, reason, tuple(sorted(tags, key=MODEL_TAGS.index)))
-
-
-def _without_repeated_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    keys = [key for key, _ in pairs]
-    if len(set(keys)) != len(keys):
-        raise ValueError("a key is repeated")
-    return dict(pairs)
 
 
 def _text_block(text: str) -> dict[str, Any]:

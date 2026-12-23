@@ -764,6 +764,24 @@ def test_the_round_trip_uses_no_secret_and_only_throwaway_local_databases() -> N
         assert path in paths
 
 
+def test_every_path_a_workflow_waits_for_exists(tracked: list[Path]) -> None:
+    # GitHub reports nothing when a filter names a moved file: the workflow
+    # just stops running for it.
+    names = [path.relative_to(ROOT).as_posix() for path in tracked]
+    checked = 0
+    for workflow in workflows():
+        events = _load(workflow)[True]
+        for event in events.values() if isinstance(events, dict) else ():
+            for pattern in (event or {}).get("paths", ()) if isinstance(event, dict) else ():
+                folder = pattern.removesuffix("**")
+                assert any(
+                    name.startswith(folder) if folder != pattern else name == pattern
+                    for name in names
+                ), f"{workflow.name}: {pattern}"
+                checked += 1
+    assert checked > 20
+
+
 # --- The dashboard (milestone 4) ---------------------------------------------------------
 
 _DASHBOARD = ROOT / "dashboard"

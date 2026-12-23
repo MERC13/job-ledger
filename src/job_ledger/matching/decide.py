@@ -6,10 +6,10 @@ whoever started it, counts against the same 31-day window (SPEC.md A48).
 
 After a run every open posting has exactly one current outcome: a match, a
 no-match, or "not decided" with its cause (SPEC.md 2.2 and 6.5). A posting is
-decided again when it changed, when the matcher version changed, or while it
-is not decided. A "not decided" row whose cause costs nothing is written only
-when something changed: its cause, the matcher version or the posting. Every
-model call writes its own row.
+decided again when it changed, when the matcher version changed in more than
+the resume (A139), or while it is not decided. A "not decided" row whose cause
+costs nothing is written only when something changed: its cause, the matcher
+version in the same sense, or the posting. Every model call writes its own row.
 
 Log lines hold counts only: never a title, a description, a reason, a posting
 ID, the profile, the preferences or an API message.
@@ -103,7 +103,8 @@ class CurrentDecision:
 
     outcome: str
     cause: str | None
-    matcher_version: str
+    # Made by this run's matcher version, or by one that differs only in the resume (A139).
+    judged_alike: bool
     content_hash: str
     seen_event_id: int
 
@@ -577,7 +578,7 @@ class _Run:
         unchanged = (
             current is not None
             and current.outcome == "not_decided"
-            and current.matcher_version == self.version.id
+            and current.judged_alike
             and current.content_hash == candidate.content_hash
             and current.seen_event_id == candidate.seen_event_id
         )

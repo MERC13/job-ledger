@@ -3,12 +3,13 @@
 Moving code must leave every one of them alone. When a test here fails after a
 deliberate change, read what the change costs before updating the value:
 
-- ``matcher_version``: every open posting is decided again (SPEC.md, A17).
+- ``matcher_version``: every open posting is decided again (SPEC.md, A17), unless
+  only the profile's fingerprint changed (A139).
 - ``rater_version``: every open match is rated again (A126).
 - ``sources_key``: every shortlisted posting gets a new prep packet (A93).
 - ``store_rule``: every board that the public list revealed counts as new.
-- the profile's text and fingerprint: both of the first two, and applications
-  already drafted no longer match the resume they were drafted from.
+- the profile's text and fingerprint: every open match is rated again, and
+  applications already drafted no longer match the resume they were drafted from.
 - the rubric: a part-finished set of labels is refused.
 
 The values below come from invented inputs.

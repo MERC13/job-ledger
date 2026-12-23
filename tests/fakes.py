@@ -460,6 +460,16 @@ class MemoryStore:
     def decisions_of(self, posting_id: str) -> list[dict[str, Any]]:
         return [row for row in self.decisions if row["posting_id"] == posting_id]
 
+    def _judges_alike(self, version_id: str, other_id: str) -> bool:
+        """Whether two stored versions differ in nothing but their ID and the profile."""
+        one, other = (
+            dataclasses.replace(
+                self.matcher_versions[each]["version"], id="", profile_fingerprint=""
+            )
+            for each in (version_id, other_id)
+        )
+        return one == other
+
     def decision_candidates(self, run_id: int, matcher_version: str) -> list[Candidate]:
         edits = ("changed", "reopened")
         current = self.current_decisions()
@@ -485,12 +495,15 @@ class MemoryStore:
                 for event in events
             )
             decision = current.get(posting_id)
+            alike = decision is not None and self._judges_alike(
+                decision["matcher_version"], matcher_version
+            )
             same_content = decision is not None and (
                 last_edit is None or last_edit <= decision["seen_event_id"]
             )
             if (
                 decision is not None
-                and decision["matcher_version"] == matcher_version
+                and alike
                 and decision["outcome"] != "not_decided"
                 and same_content
             ):
@@ -500,7 +513,7 @@ class MemoryStore:
             elif (
                 decision is not None
                 and decision["cause"] in RETRIED_LAST
-                and decision["matcher_version"] == matcher_version
+                and alike
                 and same_content
             ):
                 priority = 3
@@ -525,7 +538,7 @@ class MemoryStore:
                     CurrentDecision(
                         decision["outcome"],
                         decision["cause"],
-                        decision["matcher_version"],
+                        alike,
                         decision["content_hash"],
                         decision["seen_event_id"],
                     )

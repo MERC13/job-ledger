@@ -62,6 +62,7 @@ OWNER_READS = {
     "label_sets",
     "label_items",
     "labels",
+    "matcher_versions",
 }
 OWNER_WRITES = {
     "owner_status": {"posting_id", "status", "applied_on", "reason"},

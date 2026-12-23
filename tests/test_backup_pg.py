@@ -57,6 +57,7 @@ TABLES = {
     "ratings",
     "outside_jobs",
     "outside_status",
+    "listed_jobs",
 }
 SEQUENCES = {
     "outside_jobs_outside_job_id_seq",
@@ -323,7 +324,7 @@ def test_the_dump_counts_what_pg_dump_reads_even_when_a_row_arrives_meanwhile(
     assert hidden
     assert not [a for a in dump_args if "postgresql://" in a or any(v in a for v in hidden)]
     assert outcome.lines[0] == (
-        f"counts taken in the dump's own snapshot: 27 tables, {counts.facts.rows} rows, 21 sequences"
+        f"counts taken in the dump's own snapshot: 28 tables, {counts.facts.rows} rows, 21 sequences"
     )
     assert outcome.warnings == []
 
@@ -477,7 +478,7 @@ def test_a_faithful_restore_matches_line_by_line(story: Any, url: str, tmp_path:
     assert outcome.lines[-1] == "result: the backup restores, and it matches what was dumped"
     rows = counts.facts.tables["postings"].rows
     assert f"postings: {rows} rows at dump, {rows} restored, same" in outcome.lines
-    assert "row-level security: on for 27 of 27 tables" in outcome.lines
+    assert "row-level security: on for 28 of 28 tables" in outcome.lines
     assert "append-only triggers: in place on 19 of 19 tables" in outcome.lines
     assert APPLIED in outcome.lines
     assert len(outcome.lines) == len(TABLES) + len(SEQUENCES) + 4
@@ -498,7 +499,7 @@ def test_a_faithful_restore_matches_line_by_line(story: Any, url: str, tmp_path:
             "alter table job_ledger.postings disable row level security",
             [
                 "postings: {n} rows at dump, {n} restored, row-level security differs",
-                "row-level security: on for 26 of 27 tables",
+                "row-level security: on for 27 of 28 tables",
             ],
         ),
         (

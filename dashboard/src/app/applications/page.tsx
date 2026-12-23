@@ -2,6 +2,7 @@ import { openSource } from "../../data/open";
 import type { TrackedPosting } from "../../data/types";
 import { count, postingPath, utcDate } from "../../rules/format";
 import { GROUPS } from "../../rules/stages";
+import { AddJob } from "../../ui/add-job";
 import Link from "../../ui/link";
 import { ExternalLink, NotReady, Tag } from "../../ui/parts";
 import { StageSelect } from "../../ui/stage-select";
@@ -76,13 +77,18 @@ export default async function ApplicationsPage() {
         Every job you gave a stage, the latest change first in each group. A new stage is saved as
         soon as you choose it; &quot;Not tracked&quot; takes a job off this page.
       </p>
+      <details className="add-job">
+        <summary>Add a job</summary>
+        <AddJob />
+      </details>
       <p>
         <Link href="/applications/import">Import from Simplify</Link>
       </p>
       {tracked.length === 0 ? (
         <p>
-          Nothing yet. Choose a stage next to a job on <Link href="/">Today</Link>, or import the
-          jobs you track in Simplify.
+          Nothing yet. Choose a stage next to a job on <Link href="/">Today</Link> or the{" "}
+          <Link href="/listed">Simplify list</Link>, add one here, or import the jobs you track in
+          Simplify.
         </p>
       ) : null}
       {GROUPS.map((group) => {

@@ -74,6 +74,7 @@ TABLES = {
     "ratings",
     "outside_jobs",
     "outside_status",
+    "listed_jobs",
 }
 VIEWS = {
     "run_totals",
@@ -102,6 +103,7 @@ MIGRATIONS = [
     "0012_application_stages",
     "0013_ratings",
     "0014_outside_jobs",
+    "0015_listed_jobs",
 ]
 # Every function the migrations make; none may be run by an API role.
 FUNCTIONS = ("reject_change()", "check_text_removal()", "grant_app_roles()")

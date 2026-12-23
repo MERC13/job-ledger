@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -169,6 +170,54 @@ def test_a_few_broken_or_repeated_entries_are_counted(broken: Any) -> None:
 def test_a_date_that_cannot_be_read_is_left_empty(date: Any) -> None:
     found = parse_list([list_entry(on_board(1), date_posted=date)])
     assert found.in_reach[0][0].posted_at is None
+
+
+# --- Which entries the owner reads ----------------------------------------------------
+
+
+def seeking(level: str) -> Any:
+    return replace(PREFS, data={**PREFS.data, "education": {"degree_level": level}})
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        ({}, True),
+        # The list has no word for "not stated" but leaves the field out, empty or N/A.
+        ({"terms": None}, True), ({"terms": []}, True), ({"terms": ["N/A"]}, True),
+        ({"terms": ["Fall 2026"]}, False), ({"terms": ["Summer 2026", "summer 2027"]}, True),
+        ({"degrees": []}, True), ({"degrees": "Master's"}, True),
+        ({"degrees": ["Master's", "PhD"]}, False), ({"degrees": ["Bachelor's", "PhD"]}, True),
+        ({"title": "Software Engineer"}, False), ({"locations": ["Paris, France"]}, False),
+    ],
+)  # fmt: skip
+def test_an_entry_suits_by_title_place_season_and_degree(
+    changes: dict[str, Any], expected: bool
+) -> None:
+    (entry,) = parse_list([list_entry("https://jobs.example.com/1", **changes)]).outside
+    assert entry.suits(seeking("bachelor's")) is expected
+
+
+def test_the_degree_is_the_one_in_the_preferences() -> None:
+    (entry,) = parse_list([list_entry("https://jobs.example.com/1", degrees=["PhD"])]).outside
+    for level, expected in (("PhD candidate", True), ("undergraduate", False), ("", True)):
+        assert entry.suits(seeking(level)) is expected, level
+    assert entry.suits(PREFS)
+
+
+@pytest.mark.parametrize(
+    ("category", "kind"),
+    [
+        ("Software", "software"), ("Software Engineering", "software"),
+        ("AI/ML/Data", "data"), ("Data Science, AI & Machine Learning", "data"),
+        ("Quant", "quant"), ("Quantitative Finance", "quant"), ("Hardware", "hardware"),
+        ("Product Management", "product"), ("Other", "other"), ("", "other"),
+        (None, "other"), (7, "other"),
+    ],
+)  # fmt: skip
+def test_the_lists_sections(category: Any, kind: str) -> None:
+    (entry,) = parse_list([list_entry("https://jobs.example.com/1", category=category)]).outside
+    assert entry.kind == kind
 
 
 @pytest.mark.parametrize("data", [{}, [], None, "text", {"entries": []}])

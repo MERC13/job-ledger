@@ -47,6 +47,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
           <span className="brand">job-ledger</span>
           <nav aria-label="Pages">
             <Link href="/">Today</Link>
+            <Link href="/listed">Simplify list</Link>
             <Link href="/applications">Applications</Link>
             <Link href="/decisions">Decisions</Link>
             <Link href="/receipts">Receipts</Link>

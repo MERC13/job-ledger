@@ -39,7 +39,7 @@ function RatingCells({ rating }: { rating: Rating | null }) {
 }
 
 /** The owner's other applications to the same company, so none is sent twice by mistake. */
-function AppliedHere({ applications }: { applications: TrackedPosting[] }) {
+export function AppliedHere({ applications }: { applications: TrackedPosting[] }) {
   const [latest, ...others] = applications;
   if (latest === undefined) {
     return null;

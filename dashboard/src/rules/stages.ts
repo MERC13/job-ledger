@@ -77,9 +77,14 @@ export function outsideJobId(postingId: string): string | null {
   return /^outside:([1-9]\d{0,17})$/.exec(postingId)?.[1] ?? null;
 }
 
+/** The public list's ID of a job that is only on it, or null when the ID is another kind. */
+export function listEntryId(postingId: string): string | null {
+  return /^listed:(.{1,300})$/.exec(postingId)?.[1] ?? null;
+}
+
 /** What the browser asks to save, once checked. */
 export interface StageChange {
-  /** A posting's ID, or "outside:N" (outsideJobId). */
+  /** A posting's ID, "outside:N" (outsideJobId), or "listed:ID" (listEntryId). */
   postingId: string;
   stage: Stage;
   /** YYYY-MM-DD for "applied", and null for every other stage. */

@@ -1,9 +1,9 @@
 // Jobs from the owner's own lists (SPEC.md, A130 to A133): reading Simplify's
 // tracker export, checking what a browser sends, and deciding which rows are
-// new and which are jobs this tool already holds. Nothing here touches the
-// network or the database.
+// new and which are jobs this tool already holds; and the job the owner types
+// in (A137). Nothing here touches the network or the database.
 
-import { isApplyDay, STAGES, TO_APPLY, type Stage } from "./stages";
+import { isApplyDay, OFFERED, STAGES, TO_APPLY, type Stage } from "./stages";
 
 /** At most this many jobs in one import; an export of a year holds a few hundred. */
 export const MAX_JOBS = 1_000;
@@ -80,7 +80,7 @@ const ENTITIES: Record<string, string> = {
 };
 
 /** One line of plain text, cut to a length; null when nothing is left. */
-function line(value: string | undefined, longest: number): string | null {
+export function line(value: string | undefined, longest: number): string | null {
   const text = (value ?? "")
     .replace(/&(?:amp|lt|gt|quot|#39);/g, (entity) => ENTITIES[entity] ?? entity)
     .replace(/[\u0000-\u001f\u007f-\u009f\s]+/g, " ")
@@ -94,7 +94,7 @@ function line(value: string | undefined, longest: number): string | null {
 const TRACKING = /^(utm_.*|ref|src|uid|p_in_ref)$/i;
 
 /** An http(s) address without tracking parts, or null. */
-function address(value: string | undefined): string | null {
+export function address(value: string | undefined): string | null {
   let url: URL;
   try {
     url = new URL((value ?? "").trim());
@@ -237,6 +237,57 @@ export function outsideJobsFrom(input: unknown, now: Date): OutsideJob[] | null 
   return jobs;
 }
 
+/** The stages a job can be added with. */
+export const ADDABLE: readonly Stage[] = OFFERED.filter((stage) => stage !== "cleared");
+
+/** Whether a job at this stage was applied to, so that it can have the day. */
+export function hasApplyDay(stage: Stage): boolean {
+  return stage !== "dismissed" && !TO_APPLY.includes(stage);
+}
+
+/** A job typed in on the site, once checked. */
+export interface AddedJob extends OutsideJob {
+  note: string | null;
+}
+
+/** As outside_jobs.note. */
+export const MAX_NOTE = 199;
+
+/** The job a browser sent, or what the owner should correct. */
+export function addedJobFrom(input: unknown, now: Date): AddedJob | { problem: string } {
+  const sent = (typeof input === "object" && input !== null ? input : {}) as Record<string, unknown>;
+  const text = (name: string, longest: number): string | null => {
+    const value = sent[name];
+    // One more than fits, so that a longer text is refused and never cut.
+    return typeof value === "string" ? line(value.slice(0, 5_000), longest + 1) : null;
+  };
+  const company = text("company", 200);
+  const title = text("title", 300);
+  if (company === null || title === null) {
+    return { problem: "Not added: it needs a company and a role." };
+  }
+  const link = text("url", 2_000);
+  // As people type an address: "jobs.example.com/1".
+  const url = link === null ? null : address(/^[a-z]+:/i.test(link) ? link : `https://${link}`);
+  if (link !== null && (url === null || !new URL(url).hostname.includes("."))) {
+    return { problem: "Not added: that link is not a web address. Leave it empty if there is none." };
+  }
+  const note = text("note", MAX_NOTE);
+  if (company.length > 200 || title.length > 300 || (note?.length ?? 0) > MAX_NOTE) {
+    return { problem: "Not added: the company, the role or the note is too long." };
+  }
+  const stage = ADDABLE.find((code) => code === sent.stage);
+  if (stage === undefined) {
+    return { problem: "Not added: that stage is not one this site can store." };
+  }
+  const day = sent.appliedOn ?? null;
+  if (day !== null && (!hasApplyDay(stage) || typeof day !== "string" || !isApplyDay(day, now))) {
+    return { problem: "Not added: that day is not one this site can store." };
+  }
+  const key = (url ?? `${company} | ${title}`).slice(0, 600);
+  return { key, company, title, location: null, url, stage, appliedOn: day, note };
+}
+
 const SUFFIXES = /\b(inc|llc|ltd|corp|corporation|co)\b\.?/g;
 
 /** The names a company may go by: "Example One / Two" is found as either. */
@@ -245,6 +296,19 @@ export function companyKeys(name: string): string[] {
     text.toLowerCase().replace(SUFFIXES, "").replace(/[^a-z0-9]/g, "");
   const parts = [name, ...name.split(/[/(]/)].map(plain).filter((key) => key !== "");
   return [...new Set(parts)];
+}
+
+/** Whether two jobs are one: the same link, or the same role under one of the company's names. */
+export function sameJob(
+  one: { company: string; title: string; url: string | null },
+  other: { company: string; title: string; url: string | null },
+): boolean {
+  if (one.url !== null && one.url === other.url) {
+    return true;
+  }
+  const role = (title: string) => title.toLowerCase().replace(/[^\p{L}\p{N}+#]+/gu, " ").trim();
+  const names = new Set(companyKeys(other.company));
+  return role(one.title) === role(other.title) && companyKeys(one.company).some((key) => names.has(key));
 }
 
 /** Finds the applications to a company, the latest day first, by any name it goes by. */

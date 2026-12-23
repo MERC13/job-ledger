@@ -2,6 +2,7 @@
 // and money stays the decimal text PostgreSQL gives, so nothing is rounded
 // before it is shown. Times are Date objects; the pages show them in UTC.
 
+import type { Kind } from "../rules/listed";
 import type { Stage } from "../rules/stages";
 
 export type RunStatus = "running" | "complete" | "complete_with_errors" | "failed";
@@ -112,6 +113,42 @@ export interface TrackedPosting {
   updatedAt: Date;
 }
 
+/** A job of the public list that is still to apply to (A134 to A136). */
+export interface ListedJob {
+  /** "listed:ID" (stages.listEntryId), or the posting's ID when this tool holds the job. */
+  postingId: string;
+  /** This tool holds it as a posting, not judged yet. */
+  held: boolean;
+  company: string;
+  title: string;
+  locations: string[];
+  url: string;
+  kind: Kind;
+  preferredLocation: boolean;
+  /** The list's own date, or the day this tool first saw it there. */
+  postedAt: Date;
+  stage: Stage;
+}
+
+export interface ListedPage {
+  rows: ListedJob[];
+  total: number;
+  page: number;
+  pageSize: number;
+  /** The jobs of each section that the search and the place let through. */
+  counts: { kind: Kind; count: number }[];
+  /** When the list was last read; null before the first time. */
+  readAt: Date | null;
+  /** Every job applied to, for "you applied here". */
+  applied: TrackedPosting[];
+  lastChange: TrackedPosting | null;
+}
+
+/** A typed job is stored, or was there already. */
+export type AddJobOutcome =
+  | { state: "added" }
+  | { state: "already"; company: string; title: string; stage: Stage };
+
 export type SetStageOutcome = "saved" | "unchanged" | "unknown_posting";
 
 export interface Freshness {
@@ -139,6 +176,8 @@ export interface TodayData {
   lastChange: TrackedPosting | null;
   /** Every job applied to, for "you applied here" next to a match. */
   applied: TrackedPosting[];
+  /** Software and AI/ML jobs posted within a week that only the public list has. */
+  listedThisWeek: number;
   /** Postings that passed the rules but were not judged: counts by cause. */
   notJudgedCounts: UndecidedCount[];
   /** The 100 newest of them. */

@@ -1,13 +1,16 @@
 // What the pages read, apart from where it comes from. The real dashboard
 // reads PostgreSQL (pg-source.ts).
 
-import type { OutsideJob, PlannedJob } from "../rules/outside";
+import type { ListedQuery } from "../rules/listed";
+import type { AddedJob, OutsideJob, PlannedJob } from "../rules/outside";
 import type { StageChange } from "../rules/stages";
 import type {
+  AddJobOutcome,
   CompaniesData,
   DecisionPage,
   DecisionQuery,
   Freshness,
+  ListedPage,
   PostingData,
   ReceiptsData,
   Run,
@@ -39,4 +42,8 @@ export interface DashboardSource {
   planJobs(jobs: readonly OutsideJob[]): Promise<PlannedJob[]>;
   /** Stores them, by the same plan, and says what it stored. */
   importJobs(jobs: readonly OutsideJob[]): Promise<PlannedJob[]>;
+  /** One page of the public list's jobs still to apply to, the newest first (A135). */
+  listed(query: ListedQuery, now: Date): Promise<ListedPage>;
+  /** Stores a job the owner typed in, already checked, unless it is here (A137). */
+  addJob(job: AddedJob): Promise<AddJobOutcome>;
 }

@@ -1,6 +1,6 @@
 import { openSource } from "../data/open";
 import type { BoardProblem, CompanyCoverage, TodayData } from "../data/types";
-import { count, postingPath } from "../rules/format";
+import { count } from "../rules/format";
 import { causeLabel, label } from "../rules/labels";
 import { first, type SearchParams } from "../rules/params";
 import {
@@ -16,10 +16,10 @@ import {
 } from "../rules/priority";
 import { GROUPS, stageLabel } from "../rules/stages";
 import { verdict, type Gap, type Verdict } from "../rules/verdict";
+import { LastChange } from "../ui/last-change";
 import Link from "../ui/link";
 import { MatchTable } from "../ui/matches";
 import { NotReady, PostingTable, RunLine } from "../ui/parts";
-import { StageSelect } from "../ui/stage-select";
 
 export const dynamic = "force-dynamic";
 
@@ -195,25 +195,11 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
     <>
       <h1>Apply next</h1>
       <Tracking data={data} />
-      {data.lastChange !== null ? (
-        <div className="last-change">
-          <span>
-            Last change:{" "}
-            {data.lastChange.outside ? (
-              data.lastChange.title
-            ) : (
-              <Link href={postingPath(data.lastChange.postingId)}>{data.lastChange.title}</Link>
-            )}
-            , {data.lastChange.company}
-          </span>
-          <StageSelect
-            postingId={data.lastChange.postingId}
-            stage={data.lastChange.stage}
-            appliedOn={data.lastChange.appliedOn}
-            title={data.lastChange.title}
-          />
-        </div>
-      ) : null}
+      <p>
+        <Link href="/listed">Simplify list</Link>: {count(data.listedThisWeek)} more software and
+        AI/ML jobs posted this week, beyond the matches below.
+      </p>
+      <LastChange change={data.lastChange} />
 
       <nav className="choices" aria-label="Which matches">
         {VIEWS.map((each) => (

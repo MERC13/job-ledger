@@ -1250,18 +1250,18 @@ def test_only_a_new_resume_lets_a_decision_stand(pg_conn: Any, part: str) -> Non
         queue = list(store.decision_candidates(run_id, other.id))
         if part == "profile_fingerprint":
             assert queue == []
-            # A posting that still waits is asked about, and known to be waiting already.
-            waiting = _row(
+            # A posting whose answer failed is tried again, still after every other.
+            failed = _row(
                 content_hash=content_hash,
                 seen_event_id=event_id,
                 outcome="not_decided",
-                cause="cap_reached",
+                cause="output_cut_off",
                 **FREE,
             )
-            store.record_decisions(run_id, START, version_id, [waiting])
+            store.record_decisions(run_id, START, version_id, [failed])
             queue = list(store.decision_candidates(run_id, other.id))
-        assert [candidate.current.judged_alike for candidate in queue] == [
-            part == "profile_fingerprint"
+        assert [(each.current.judged_alike, each.priority) for each in queue] == [
+            (True, 3) if part == "profile_fingerprint" else (False, 2)
         ]
 
 

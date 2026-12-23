@@ -15,6 +15,27 @@ export function utcDate(at: Date | null): string {
   return at === null ? "not set" : at.toISOString().slice(0, 10);
 }
 
+const SHORT_DAY = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+
+/** A day as people write it, "Dec 18", with its year when that is not this one: "Dec 18, 2026". */
+export function shortDay(day: Date | string, now: Date): string {
+  const at = typeof day === "string" ? new Date(`${day}T00:00:00Z`) : day;
+  const text = SHORT_DAY.format(at);
+  return at.getUTCFullYear() === now.getUTCFullYear() ? text : `${text}, ${at.getUTCFullYear()}`;
+}
+
+/** How long ago something happened: "just now", "5 hours ago", "3 days ago". */
+export function agoText(at: Date, now: Date): string {
+  const hours = Math.floor((now.getTime() - at.getTime()) / 3_600_000);
+  if (hours < 1) {
+    return "within the last hour";
+  }
+  if (hours < 48) {
+    return `${hours} ${hours === 1 ? "hour" : "hours"} ago`;
+  }
+  return `${Math.floor(hours / 24)} days ago`;
+}
+
 /** A share from 0 to 1 as a whole percentage. */
 export function percent(share: number): string {
   return `${(share * 100).toFixed(0)}%`;

@@ -8,6 +8,7 @@ import Link from "../../ui/link";
 import { NotReady, RunLine } from "../../ui/parts";
 
 export const dynamic = "force-dynamic";
+export const metadata = { title: "Receipts" };
 
 const RUNS_LISTED = 30;
 const STATES: Coverage[] = ["covered", "partial", "not_read", "not_covered"];
@@ -16,8 +17,8 @@ const STATES: Coverage[] = ["covered", "partial", "not_read", "not_covered"];
 const NOT_COMPUTED_HERE = [
   "The monthly budget, the matching share and the run cap: GitHub variables, which this site cannot read.",
   "The date the prices were checked, the token counts requested and the tokens per call: in the run's report on GitHub.",
-  "Postings logged \"not decided\" again without a new row (A54): counted only in the run's report on GitHub.",
-  "Text retention (A63): in the run's text-retention report on GitHub.",
+  "Postings logged \"not decided\" again without a new row: counted only in the run's report on GitHub.",
+  "Text retention: in the run's text-retention report on GitHub.",
 ];
 
 function Sum({ parts, total, totalName }: { parts: [string, number][]; total: number; totalName: string }) {
@@ -37,7 +38,7 @@ function Coverage61({ data }: { data: ReceiptsData }) {
   const companies = data.companyStates.reduce((sum, item) => sum + item.count, 0);
   return (
     <section>
-      <h2>Daily coverage (6.1)</h2>
+      <h2>Daily coverage</h2>
       <table className="figures">
         <tbody>
           <tr><th>Boards listed</th><td>{count(t.boardsListed)}</td></tr>
@@ -173,7 +174,7 @@ function Revealed({ data }: { data: ReceiptsData }) {
 function Spending65({ data }: { data: ReceiptsData }) {
   return (
     <section>
-      <h2>Spending (6.5)</h2>
+      <h2>Spending</h2>
       {data.spending.length > 0 ? (
         <div className="scroll">
           <table>
@@ -285,7 +286,7 @@ function MissRate62({ data }: { data: ReceiptsData }) {
   if (found === null || found.counts === null) {
     return (
       <section>
-        <h2>Estimated miss rate (6.2)</h2>
+        <h2>Estimated miss rate</h2>
         <p>
           {found === null
             ? "Not computed: this run was not compared with a public list."
@@ -297,7 +298,7 @@ function MissRate62({ data }: { data: ReceiptsData }) {
   const { counts: c, figures: f } = found;
   return (
     <section>
-      <h2>Estimated miss rate (6.2)</h2>
+      <h2>Estimated miss rate</h2>
       {f !== null ? (
         <p>
           The feeds missed at least about {percent(f.missedByFeeds)} of the jobs in scope on the systems this tool reads
@@ -394,11 +395,11 @@ export default async function ReceiptsPage({
         <h2>Later receipts</h2>
         <ul>
           <li>
-            Matcher precision and recall (6.3): worked out from the owner&apos;s hand labels and printed by the owner&apos;s
+            Matcher precision and recall: worked out from the owner&apos;s hand labels and printed by the owner&apos;s
             tool (accuracy).
           </li>
           <li>
-            Prep packet receipt (6.4): each packet ends with its own, printed by the owner&apos;s tool; the daily run&apos;s
+            Prep packet receipt: each packet ends with its own, printed by the owner&apos;s tool; the daily run&apos;s
             summary on GitHub adds them up.
           </li>
         </ul>

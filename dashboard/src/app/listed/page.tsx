@@ -1,6 +1,8 @@
+import Form from "next/form";
+
 import { openSource } from "../../data/open";
 import type { ListedJob, ListedPage as ListedData } from "../../data/types";
-import { count, postingPath, utcDate, utcTime } from "../../rules/format";
+import { agoText, count, postingPath, shortDay } from "../../rules/format";
 import {
   KINDS,
   listedHref,
@@ -12,13 +14,13 @@ import {
 import { address, appliedAt } from "../../rules/outside";
 import { MAX_QUERY_LENGTH, type SearchParams } from "../../rules/params";
 import { ageText } from "../../rules/priority";
-import { LastChange } from "../../ui/last-change";
+import { AppliedHere, JobEntry } from "../../ui/job-entry";
 import Link from "../../ui/link";
-import { AppliedHere } from "../../ui/matches";
-import { ExternalLink, NotReady, Pager, Tag } from "../../ui/parts";
-import { StageSelect } from "../../ui/stage-select";
+import { NotReady, Pager, Tag } from "../../ui/parts";
+import { StageControl } from "../../ui/stage-control";
 
 export const dynamic = "force-dynamic";
+export const metadata = { title: "Simplify list" };
 
 function Sections({ query, data }: { query: ListedQuery; data: ListedData }) {
   const counts = new Map(data.counts.map((each) => [each.kind, each.count]));
@@ -27,7 +29,7 @@ function Sections({ query, data }: { query: ListedQuery; data: ListedData }) {
     jobs: section.kinds.reduce((sum, kind) => sum + (counts.get(kind) ?? 0), 0),
   }));
   return (
-    <nav className="choices" aria-label="Which jobs">
+    <nav className="tabs" aria-label="Which jobs">
       {sections
         .filter((section) => section.jobs > 0 || section.key === query.section)
         .map((section) => (
@@ -36,61 +38,84 @@ function Sections({ query, data }: { query: ListedQuery; data: ListedData }) {
             href={listedHref({ ...query, section: section.key })}
             aria-current={section.key === query.section ? "true" : undefined}
           >
-            {section.title} ({count(section.jobs)})
+            {section.title} <span className="number">{count(section.jobs)}</span>
           </Link>
         ))}
     </nav>
   );
 }
 
-function JobTable({ data, query, now }: { data: ListedData; query: ListedQuery; now: Date }) {
-  const at = appliedAt(data.applied);
-  const row = (job: ListedJob) => (
-    <tr key={job.postingId}>
-      <td>
-        {job.held ? <Link href={postingPath(job.postingId)}>{job.title}</Link> : job.title}
-        <div>
-          {job.company}
-          {job.locations.length > 0 ? (
-            <span className="quiet" title={job.locations.join("; ")}>
-              , {placesText(job.locations)}
-            </span>
-          ) : null}
-        </div>
-        {job.preferredLocation ? <Tag kind="good">preferred location</Tag> : null}
-        {query.kinds.length > 1 ? <Tag>{KINDS[job.kind]}</Tag> : null}
-        <AppliedHere applications={at(job.company)} />
-      </td>
-      <td>
-        <p className="apply">
-          <ExternalLink href={address(job.url)}>Apply</ExternalLink>
-        </p>
-        <StageSelect
-          postingId={job.postingId}
-          stage={job.stage}
-          appliedOn={null}
-          title={job.title}
-        />
-      </td>
-      <td className="nowrap" title={utcDate(job.postedAt)}>
-        {ageText(job.postedAt, now)}
-      </td>
-    </tr>
-  );
+function Filters({ query }: { query: ListedQuery }) {
+  const places = [
+    { title: "All places", preferredOnly: false },
+    { title: "Preferred places", preferredOnly: true },
+  ];
   return (
-    <div className="scroll">
-      <table className="matches">
-        <thead>
-          <tr>
-            <th>Job</th>
-            <th>Apply and track</th>
-            <th>Posted</th>
-          </tr>
-        </thead>
-        <tbody>{data.rows.map(row)}</tbody>
-      </table>
+    <div className="toolbar">
+      <Form className="search" action="/listed" prefetch={false}>
+        {query.section !== "main" ? (
+          <input type="hidden" name="section" value={query.section} />
+        ) : null}
+        {query.preferredOnly ? <input type="hidden" name="preferred" value="1" /> : null}
+        <input
+          key={query.q}
+          type="search"
+          name="q"
+          aria-label="Search the list"
+          defaultValue={query.q ?? ""}
+          maxLength={MAX_QUERY_LENGTH}
+          placeholder="company, role or place"
+        />
+        <button type="submit">Search</button>
+        {query.q !== null ? <Link href={listedHref({ ...query, q: null })}>Clear</Link> : null}
+      </Form>
+      <nav className="tabs" aria-label="Which places">
+        {places.map((each) => (
+          <Link
+            key={each.title}
+            href={listedHref({ ...query, preferredOnly: each.preferredOnly })}
+            aria-current={each.preferredOnly === query.preferredOnly ? "true" : undefined}
+          >
+            {each.title}
+          </Link>
+        ))}
+      </nav>
     </div>
   );
+}
+
+function Jobs({ data, query, now }: { data: ListedData; query: ListedQuery; now: Date }) {
+  const at = appliedAt(data.applied);
+  const entry = (job: ListedJob) => (
+    <li key={job.postingId} className="entry">
+      <JobEntry
+        margin={<span title={shortDay(job.postedAt, now)}>{ageText(job.postedAt, now)}</span>}
+        title={job.title}
+        href={job.held ? postingPath(job.postingId) : null}
+        company={job.company}
+        place={placesText(job.locations)}
+        allPlaces={job.locations.join("; ")}
+        tags={
+          <>
+            {job.preferredLocation ? <Tag kind="good">preferred place</Tag> : null}
+            {query.kinds.length > 1 ? <Tag>{KINDS[job.kind]}</Tag> : null}
+          </>
+        }
+        notes={<AppliedHere applications={at(job.company)} now={now} />}
+        apply={{ href: address(job.url), text: "Apply", main: true }}
+        controls={
+          <StageControl
+            postingId={job.postingId}
+            stage={job.stage}
+            appliedOn={null}
+            title={job.title}
+            company={job.company}
+          />
+        }
+      />
+    </li>
+  );
+  return <ul className="ledger">{data.rows.map(entry)}</ul>;
 }
 
 export default async function ListedPage({
@@ -104,7 +129,7 @@ export default async function ListedPage({
   }
   const query = parseListedQuery(await searchParams);
   const now = new Date();
-  const data = await opened.source.listed(query, now);
+  const data = await opened.source.listed(query);
 
   if (data.readAt === null) {
     return (
@@ -117,51 +142,32 @@ export default async function ListedPage({
   return (
     <>
       <h1>Simplify list</h1>
-      <p className="quiet">
-        The internships of Simplify&apos;s GitHub list that suit your season, degree and country,
-        the newest first, last read {utcTime(data.readAt)}. Left out: jobs you applied to or put
-        aside, and jobs this tool judged itself, which are on <Link href="/">Today</Link> when they
-        match. Claude has not
-        read these, so they have no scores.
+      <p>
+        Internships from Simplify&apos;s GitHub list that suit your season, degree and country, the
+        newest first. Read {agoText(data.readAt, now)}.
       </p>
-      <LastChange change={data.lastChange} />
       <Sections query={query} data={data} />
-      <form className="filters" method="get" action="/listed">
-        {query.section !== "main" ? (
-          <input type="hidden" name="section" value={query.section} />
-        ) : null}
-        <label>
-          Search{" "}
-          <input
-            type="search"
-            name="q"
-            defaultValue={query.q ?? ""}
-            maxLength={MAX_QUERY_LENGTH}
-            placeholder="company, role or place"
-          />
-        </label>
-        <label>
-          <input
-            type="checkbox"
-            name="preferred"
-            value="1"
-            defaultChecked={query.preferredOnly}
-          />{" "}
-          preferred places only
-        </label>
-        <button type="submit">Show</button>
-        <Link href="/listed">Clear</Link>
-      </form>
+      <Filters query={query} />
       {data.rows.length > 0 ? (
-        <JobTable data={data} query={query} now={now} />
+        <Jobs data={data} query={query} now={now} />
       ) : (
-        <p>No jobs here.</p>
+        <p>
+          No jobs here. <Link href="/listed">Show the whole list</Link>.
+        </p>
       )}
       <Pager
         page={data.page}
         pages={Math.max(1, Math.ceil(data.total / data.pageSize))}
         hrefFor={(target) => listedHref(query, target)}
       />
+      <details>
+        <summary>What is left out</summary>
+        <p>
+          Jobs you applied to or put aside, and jobs this tool judged itself, which are on{" "}
+          <Link href="/">Apply next</Link> when they match. Claude has not read the jobs here, so
+          they have no scores.
+        </p>
+      </details>
     </>
   );
 }

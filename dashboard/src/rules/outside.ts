@@ -3,7 +3,7 @@
 // new and which are jobs this tool already holds; and the job the owner types
 // in (A137). Nothing here touches the network or the database.
 
-import { isApplyDay, OFFERED, STAGES, TO_APPLY, type Stage } from "./stages";
+import { hasApplyDay, isApplyDay, OFFERED, STAGES, TO_APPLY, type Stage } from "./stages";
 
 /** At most this many jobs in one import; an export of a year holds a few hundred. */
 export const MAX_JOBS = 1_000;
@@ -239,11 +239,6 @@ export function outsideJobsFrom(input: unknown, now: Date): OutsideJob[] | null 
 
 /** The stages a job can be added with. */
 export const ADDABLE: readonly Stage[] = OFFERED.filter((stage) => stage !== "cleared");
-
-/** Whether a job at this stage was applied to, so that it can have the day. */
-export function hasApplyDay(stage: Stage): boolean {
-  return stage !== "dismissed" && !TO_APPLY.includes(stage);
-}
 
 /** A job typed in on the site, once checked. */
 export interface AddedJob extends OutsideJob {

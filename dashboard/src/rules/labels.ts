@@ -71,8 +71,8 @@ const LABELS: Record<string, string> = {
   request_rejected: "request rejected",
   unavailable: "API unavailable",
   // Tags.
-  preferred_location: "preferred location",
-  term_not_stated: "term not stated",
+  preferred_location: "preferred place",
+  term_not_stated: "season not stated",
   eligibility_unclear: "eligibility unclear",
   location_unclear: "location unclear",
 };

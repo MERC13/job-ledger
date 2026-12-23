@@ -1,3 +1,5 @@
+import Form from "next/form";
+
 import { openSource } from "../../data/open";
 import { CATEGORIES, CAUSES, DECIDERS, OUTCOMES, RULE_NAMES } from "../../data/types";
 import { count, postingPath, short, utcTime } from "../../rules/format";
@@ -12,6 +14,7 @@ import Link from "../../ui/link";
 import { NotReady, Pager, Tag } from "../../ui/parts";
 
 export const dynamic = "force-dynamic";
+export const metadata = { title: "Decisions" };
 
 function Choice({
   name,
@@ -57,11 +60,16 @@ export default async function DecisionsPage({
       <h1>Decisions</h1>
       <p className="quiet">
         Every decision stored, newest first, including no-matches and earlier decisions that a later
-        one replaced (A83). The search looks in titles, companies, reasons and posting IDs.
-        &quot;Open postings only&quot; keeps postings still open on a board in the list, as Today
-        counts them.
+        one replaced. The search looks in titles, companies, reasons and posting IDs.
+        &quot;Open postings only&quot; keeps postings still open on a board in the list, as
+        Apply next counts them.
       </p>
-      <form className="filters" method="get" action="/decisions">
+      <Form
+        key={decisionQueryString(query, 1)}
+        className="filters"
+        action="/decisions"
+        prefetch={false}
+      >
         <label>
           Search{" "}
           <input
@@ -89,7 +97,7 @@ export default async function DecisionsPage({
         </label>
         <button type="submit">Show</button>
         <Link href="/decisions">Clear</Link>
-      </form>
+      </Form>
       <p>
         Found: {count(page.total)}
         {page.total > 0 && page.rows.length > 0

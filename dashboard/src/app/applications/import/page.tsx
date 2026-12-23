@@ -4,6 +4,7 @@ import Link from "../../../ui/link";
 import { NotReady } from "../../../ui/parts";
 
 export const dynamic = "force-dynamic";
+export const metadata = { title: "Import from Simplify" };
 
 export default async function ImportPage() {
   const opened = await openSource();

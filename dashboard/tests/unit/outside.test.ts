@@ -8,7 +8,6 @@ import {
   changeLabel,
   companyKeys,
   givesWay,
-  hasApplyDay,
   MAX_JOBS,
   outsideJobsFrom,
   parseCsv,
@@ -19,7 +18,7 @@ import {
   type Candidate,
   type OutsideJob,
 } from "../../src/rules/outside";
-import { outsideJobId } from "../../src/rules/stages";
+import { hasApplyDay, outsideJobId } from "../../src/rules/stages";
 
 const NOW = new Date("2027-01-15T20:00:00Z");
 const HEADER =

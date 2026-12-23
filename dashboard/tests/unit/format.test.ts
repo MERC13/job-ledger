@@ -1,7 +1,16 @@
 // How values are written on the pages (SPEC.md, A76 and A88).
 import { describe, expect, it } from "vitest";
 
-import { percent, postingIdFrom, postingPath, safeHref, usd, utcTime } from "../../src/rules/format";
+import {
+  agoText,
+  percent,
+  postingIdFrom,
+  postingPath,
+  safeHref,
+  shortDay,
+  usd,
+  utcTime,
+} from "../../src/rules/format";
 import { causeLabel, label } from "../../src/rules/labels";
 
 describe("percent", () => {
@@ -81,5 +90,26 @@ describe("other formats", () => {
     expect(label("partial")).toBe("partly covered");
     expect(label("some_new_code")).toBe("some new code");
     expect(causeLabel(null)).toBe("no decision yet");
+  });
+});
+
+describe("days and ages", () => {
+  const now = new Date("2027-01-15T20:00:00Z");
+
+  it.each([
+    ["2027-01-05", "Jan 5"],
+    ["2026-12-31", "Dec 31, 2026"],
+    [new Date("2027-01-14T23:59:00Z"), "Jan 14"],
+  ])("writes %j as %j", (day, expected) => {
+    expect(shortDay(day, now)).toBe(expected);
+  });
+
+  it.each([
+    ["2027-01-15T19:30:00Z", "within the last hour"],
+    ["2027-01-15T19:00:00Z", "1 hour ago"],
+    ["2027-01-13T21:00:00Z", "47 hours ago"],
+    ["2027-01-13T20:00:00Z", "2 days ago"],
+  ])("says how long ago %j was: %j", (at, expected) => {
+    expect(agoText(new Date(at), now)).toBe(expected);
   });
 });

@@ -7,13 +7,20 @@ import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { closePool, DatabaseError, withSnapshot, withWrite, WrongRoleError } from "../../src/data/db";
-import { NOT_JUDGED_SHOWN, PAGE_SIZE, PgSource } from "../../src/data/pg-source";
+import { PAGE_SIZE, PgSource } from "../../src/data/pg-source";
 import { settingsFrom, type ConnectionSettings } from "../../src/data/settings";
 import type { DecisionQuery } from "../../src/data/types";
 import { parseDecisionQuery } from "../../src/rules/params";
 import { parseListedQuery } from "../../src/rules/listed";
 import type { AddedJob, OutsideJob } from "../../src/rules/outside";
-import { OFFERED, TO_APPLY, type Stage } from "../../src/rules/stages";
+import {
+  OFFERED,
+  TO_APPLY,
+  undoSteps,
+  type SavedChange,
+  type Stage,
+  type StageChange,
+} from "../../src/rules/stages";
 import { utcDay } from "../../src/rules/schedule";
 import { verdict } from "../../src/rules/verdict";
 import {
@@ -83,6 +90,7 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
   let seeded: Seeded;
   let dashboardUrl: string;
   let source: PgSource;
+  const set = async (change: StageChange) => (await source.setStage(change)).state;
 
   beforeAll(async () => {
     admin = await connectAdmin(URL_TEXT as string);
@@ -302,11 +310,6 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
     // The vendor's date, four months before the first read, is the posted one.
     expect(today.matches[3]?.postedAt.toISOString()).toBe("2026-09-14T00:00:00.000Z");
     expect([today.dismissedMatches, today.matchesInProgress]).toEqual([1, 0]);
-    expect(today.stageCounts).toEqual([
-      { stage: "dismissed", count: 1 },
-      { stage: "shortlisted", count: 1 },
-    ]);
-    expect(today.lastChange).toMatchObject({ postingId: P.vision, stage: "shortlisted", isOpen: true });
     const first = today.matches[2];
     expect(first?.company).toBe("Example Alpha");
     expect(first?.url).toBe("https://boards.example.com/1001");
@@ -339,10 +342,6 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
     expect(today.notJudgedCounts).toEqual([
       { cause: "monthly_budget_reached", count: 1 },
       { cause: "no_description", count: 1 },
-    ]);
-    expect(today.notJudged.map((item) => [item.postingId, item.notDecidedCause])).toEqual([
-      [P.testEngineer, "monthly_budget_reached"],
-      [P.epsilon, "no_description"],
     ]);
   });
 
@@ -718,39 +717,6 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
 
   // The tests from here on add rows, so they come last, in this order.
 
-  it(`lists only the ${NOT_JUDGED_SHOWN} newest postings not judged, and counts them all`, async () => {
-    const extra = NOT_JUDGED_SHOWN + 1;
-    await admin.query(
-      `insert into job_ledger.postings
-         (posting_id, board_id, external_id, title, content_hash, meta_hash, status,
-          first_seen_at, last_seen_at, first_seen_run_id, last_seen_run_id)
-       select 'greenhouse:examplealpha:' || (3000 + i), $1, (3000 + i)::text, 'Waiting role ' || i,
-              'content-w' || i, 'meta-w' || i, 'open',
-              timestamptz '2027-01-15 14:00:00+00' + i * interval '1 second',
-              timestamptz '2027-01-15 14:00:00+00' + i * interval '1 second', $2, $2
-       from generate_series(1, $3::int) as i`,
-      [seeded.ids.alpha, seeded.runs.today, extra],
-    );
-    await admin.query(
-      `insert into job_ledger.decisions
-         (posting_id, run_id, decided_at, content_hash, seen_event_id, matcher_version, outcome,
-          not_decided_cause)
-       select 'greenhouse:examplealpha:' || (3000 + i), $1, timestamptz '2027-01-15 14:30:00+00',
-              'content-w' || i, 1, 'mv-example-0002', 'not_decided', 'monthly_budget_reached'
-       from generate_series(1, $2::int) as i`,
-      [seeded.runs.today, extra],
-    );
-    const today = await source.today(NOW);
-    expect(today.notJudgedCounts).toEqual([
-      { cause: "monthly_budget_reached", count: extra + 1 },
-      { cause: "no_description", count: 1 },
-    ]);
-    // Newest first seen first: 3101 down to 3002; 3001 and the older two are counted only.
-    expect(today.notJudged.map((item) => item.postingId)).toEqual(
-      Array.from({ length: NOT_JUDGED_SHOWN }, (_, index) => `greenhouse:examplealpha:${3000 + extra - index}`),
-    );
-  });
-
   it("counts a run that finished at exactly 00:00 UTC for the new day only (A77)", async () => {
     const added = await admin.query<{ id: string }>(
       `insert into job_ledger.runs (started_at, finished_at, status, triggered_by, code_version, boards_listed)
@@ -837,11 +803,11 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
 
     it("is stored as a new row, and a repeat stores nothing", async () => {
       const applied = { postingId: P.controls, stage: "applied", appliedOn: "2027-01-15" } as const;
-      expect(await source.setStage(applied)).toBe("saved");
-      expect(await source.setStage(applied)).toBe("unchanged");
-      expect(await source.setStage({ ...applied, appliedOn: "2027-01-14" })).toBe("saved");
-      expect(await source.setStage({ postingId: P.controls, stage: "oa_todo", appliedOn: null })).toBe("saved");
-      expect(await source.setStage({ postingId: P.controls, stage: "oa_todo", appliedOn: null })).toBe("unchanged");
+      expect(await set(applied)).toBe("saved");
+      expect(await set(applied)).toBe("unchanged");
+      expect(await set({ ...applied, appliedOn: "2027-01-14" })).toBe("saved");
+      expect(await set({ postingId: P.controls, stage: "oa_todo", appliedOn: null })).toBe("saved");
+      expect(await set({ postingId: P.controls, stage: "oa_todo", appliedOn: null })).toBe("unchanged");
       expect(await rows(P.controls)).toEqual([
         ["applied", "2027-01-15", null],
         ["applied", "2027-01-14", null],
@@ -857,43 +823,116 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
     });
 
     it("starts over when it is taken away", async () => {
-      expect(await source.setStage({ postingId: P.controls, stage: "cleared", appliedOn: null })).toBe("saved");
+      expect(await set({ postingId: P.controls, stage: "cleared", appliedOn: null })).toBe("saved");
       expect((await source.applications()).map((item) => item.postingId)).not.toContain(P.controls);
       expect((await source.today(NOW)).matches.map((item) => item.postingId)).toContain(P.controls);
-      expect(await source.setStage({ postingId: P.controls, stage: "interested", appliedOn: null })).toBe("saved");
+      expect(await set({ postingId: P.controls, stage: "interested", appliedOn: null })).toBe("saved");
       const tracked = (await source.applications()).find((item) => item.postingId === P.controls);
       expect(tracked).toMatchObject({ stage: "interested", appliedOn: null });
       // Nothing to take away stores nothing.
-      expect(await source.setStage({ postingId: P.firmware, stage: "cleared", appliedOn: null })).toBe("unchanged");
+      expect(await set({ postingId: P.firmware, stage: "cleared", appliedOn: null })).toBe("unchanged");
       expect(await rows(P.firmware)).toEqual([]);
     });
 
+    /** Saves a change and gives what the notice then holds. */
+    const saved = async (stage: Stage, appliedOn: string | null = null): Promise<SavedChange> => {
+      const result = await source.setStage({ postingId: P.controls, stage, appliedOn });
+      if (result.state !== "saved") {
+        throw new Error(result.state);
+      }
+      return { postingId: P.controls, before: result.before, after: result.after };
+    };
+    const undo = ({ postingId, before, after }: SavedChange) =>
+      source.undoStage(postingId, undoSteps(before, after), after);
+
+    it("comes with what was stored before it, and an undo puts that back", async () => {
+      await set({ postingId: P.controls, stage: "cleared", appliedOn: null });
+      const applied = { stage: "applied", appliedOn: "2027-01-05" };
+      expect(await saved("applied", "2027-01-05")).toMatchObject({
+        before: { stage: "cleared", appliedOn: null },
+        after: applied,
+      });
+      // The page of the next change can be older than the corrected day: the database is not.
+      await saved("applied", "2027-01-10");
+      const oa = await saved("oa_todo");
+      expect(oa).toMatchObject({
+        before: { stage: "applied", appliedOn: "2027-01-10" },
+        after: { stage: "oa_todo", appliedOn: "2027-01-10" },
+      });
+      expect(await undo(oa)).toMatchObject({ state: "saved", after: oa.before });
+      const taken = await saved("cleared");
+      expect(taken.after).toEqual({ stage: "cleared", appliedOn: null });
+      expect(await undo(taken)).toMatchObject({ state: "saved", after: oa.before });
+      expect((await source.posting(P.controls))?.appliedOn).toBe("2027-01-10");
+    });
+
+    it("has no day while it is still to apply to, whatever an earlier mistake stored", async () => {
+      const mistake = await saved("interested");
+      expect(mistake.after).toEqual({ stage: "interested", appliedOn: null });
+      expect((await source.posting(P.controls))?.appliedOn).toBeNull();
+      const find = async () => (await source.applications()).find((item) => item.postingId === P.controls);
+      expect(await find()).toMatchObject({ stage: "interested", appliedOn: null });
+      const applied = await saved("applied", "2027-01-14");
+      expect(await undo(applied)).toMatchObject({ state: "saved", after: mistake.after });
+      expect(await find()).toMatchObject({ stage: "interested", appliedOn: null });
+    });
+
+    it("is undone completely or not at all, and only while it is the latest change", async () => {
+      const change = await saved("dismissed");
+      const stored = await rows(P.controls);
+      const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        // The second row cannot be stored, so the first is not either.
+        const steps = [
+          { stage: "cleared", appliedOn: null },
+          { stage: "applied", appliedOn: "2027-02-30" },
+        ] as const;
+        await expect(source.undoStage(P.controls, steps, change.after)).rejects.toThrow(DatabaseError);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(await rows(P.controls)).toEqual(stored);
+
+      // Changed elsewhere since, as on a phone: that change stays.
+      await saved("rejected");
+      expect(await undo(change)).toEqual({
+        state: "changed_since",
+        now: { stage: "rejected", appliedOn: null },
+      });
+      expect((await rows(P.controls)).at(-1)).toEqual(["rejected", null, null]);
+      // The same stage with another day is another state too.
+      const day = await saved("applied", "2027-01-12");
+      await saved("applied", "2027-01-13");
+      expect(await undo(day)).toMatchObject({ state: "changed_since" });
+      expect(await source.undoStage("no:such:id", [day.before], day.after)).toEqual({ state: "unknown_posting" });
+    });
+
     it("can be set for a closed posting, and not for one that is not stored", async () => {
-      expect(await source.setStage({ postingId: P.closed, stage: "rejected", appliedOn: null })).toBe("saved");
+      expect(await set({ postingId: P.closed, stage: "rejected", appliedOn: null })).toBe("saved");
       const tracked = (await source.applications()).find((item) => item.postingId === P.closed);
       expect(tracked).toMatchObject({ stage: "rejected", isOpen: false });
-      expect(await source.setStage({ postingId: "' or 1=1 --", stage: "applied", appliedOn: "2027-01-15" })).toBe(
+      expect(await set({ postingId: "' or 1=1 --", stage: "applied", appliedOn: "2027-01-15" })).toBe(
         "unknown_posting",
       );
     });
 
     it("stores every stage the menu offers, and Today keeps only what is still to apply to", async () => {
-      expect(await source.setStage({ postingId: P.controls, stage: "cleared", appliedOn: null })).toBe("saved");
+      expect(await set({ postingId: P.controls, stage: "cleared", appliedOn: null })).toBe("saved");
       for (const stage of OFFERED.filter((each) => each !== "cleared")) {
         const appliedOn = stage === "applied" ? "2027-01-15" : null;
-        expect(await source.setStage({ postingId: P.controls, stage, appliedOn }), stage).toBe("saved");
+        expect(await set({ postingId: P.controls, stage, appliedOn }), stage).toBe("saved");
         const listed = (await source.today(NOW)).matches.some((item) => item.postingId === P.controls);
         expect(listed, stage).toBe(TO_APPLY.includes(stage));
       }
       expect(TO_APPLY).not.toContain("applied");
-      expect(await source.setStage({ postingId: P.controls, stage: "cleared", appliedOn: null })).toBe("saved");
+      expect(await set({ postingId: P.controls, stage: "cleared", appliedOn: null })).toBe("saved");
     });
 
     it("may be applied without a day, when the owner's list gives none", async () => {
       await admin.query("insert into job_ledger.owner_status (posting_id, status) values ($1, 'applied')", [P.controls]);
       const tracked = (await source.applications()).find((item) => item.postingId === P.controls);
       expect(tracked).toMatchObject({ stage: "applied", appliedOn: null, outside: false, note: null });
-      expect(await source.setStage({ postingId: P.controls, stage: "cleared", appliedOn: null })).toBe("saved");
+      expect(await set({ postingId: P.controls, stage: "cleared", appliedOn: null })).toBe("saved");
     });
 
     it("is all that the login can write, with the owner's own jobs", async () => {
@@ -970,7 +1009,8 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
 
     it("are stored once, with their day and stage, and one held here is tracked as the posting", async () => {
       expect((await source.today(NOW)).matches.map((item) => item.postingId)).toContain(P.firmware);
-      const before = (await source.today(NOW)).stageCounts.find((item) => item.stage === "applied")?.count ?? 0;
+      const inStageApplied = async () => (await source.applications()).filter((item) => item.stage === "applied").length;
+      const before = await inStageApplied();
       await source.importJobs(JOBS);
       const again = await source.importJobs(JOBS);
       expect(again.map((item) => item.change)).toEqual(["none", "none", "none", "none", "none"]);
@@ -1010,7 +1050,7 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
 
       const today = await source.today(NOW);
       expect(today.matches.map((item) => item.postingId)).not.toContain(P.firmware);
-      expect(today.stageCounts.find((item) => item.stage === "applied")?.count).toBe(before + 3);
+      expect(await inStageApplied()).toBe(before + 3);
       // Applied to, whatever came after; not the ones only saved.
       const applied = today.applied.map((item) => item.title);
       expect(applied).toEqual(
@@ -1029,9 +1069,9 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
         throw new Error("unreachable");
       }
       const oa = { postingId: applied.postingId, stage: "oa_todo", appliedOn: null } as const;
-      expect(await source.setStage(oa)).toBe("saved");
-      expect(await source.setStage(oa)).toBe("unchanged");
-      expect(await source.setStage({ ...oa, postingId: "outside:999999" })).toBe("unknown_posting");
+      expect(await set(oa)).toBe("saved");
+      expect(await set(oa)).toBe("unchanged");
+      expect(await set({ ...oa, postingId: "outside:999999" })).toBe("unknown_posting");
 
       // Applied to in the list since: the saved job moves on, the other stays.
       const later = JOBS.map((job) =>
@@ -1043,17 +1083,19 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
       expect(await find("Role applied Intern")).toMatchObject({ stage: "oa_todo", appliedOn: "2026-10-02" });
 
       // Taken away here, it stays away.
-      expect(await source.setStage({ postingId: saved.postingId, stage: "cleared", appliedOn: null })).toBe("saved");
+      expect(await set({ postingId: saved.postingId, stage: "cleared", appliedOn: null })).toBe("saved");
       expect(await find("Role saved Intern")).toBeUndefined();
       expect((await source.importJobs(later)).every((item) => item.change === "none")).toBe(true);
       expect(await find("Role saved Intern")).toBeUndefined();
 
-      // The latest change of all, by the clock of the invented story.
+      // The latest change of all comes first: later than the invented story's
+      // clock and than the real one, whichever is ahead when this runs.
       await admin.query(
-        "insert into job_ledger.outside_status (outside_job_id, status, recorded_at) values ($1, 'oa_done', $2)",
+        `insert into job_ledger.outside_status (outside_job_id, status, recorded_at)
+         values ($1, 'oa_done', greatest(now(), $2::timestamptz) + interval '1 minute')`,
         [applied.postingId.replace("outside:", ""), NOW],
       );
-      expect((await source.today(NOW)).lastChange).toMatchObject({
+      expect((await source.applications())[0]).toMatchObject({
         postingId: applied.postingId,
         outside: true,
         stage: "oa_done",
@@ -1061,13 +1103,13 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
     });
 
     it("never change a stage the owner gave the posting", async () => {
-      expect(await source.setStage({ postingId: P.controls, stage: "oa_done", appliedOn: null })).toBe("saved");
+      expect(await set({ postingId: P.controls, stage: "oa_done", appliedOn: null })).toBe("saved");
       const plan = await source.importJobs([
         outside("kept", { company: "Example Alpha", title: "Controls Intern, 50% travel" }),
       ]);
       expect(plan[0]?.posting?.postingId).toBe(P.controls);
       expect(await find("Controls Intern, 50% travel")).toMatchObject({ stage: "oa_done" });
-      expect(await source.setStage({ postingId: P.controls, stage: "cleared", appliedOn: null })).toBe("saved");
+      expect(await set({ postingId: P.controls, stage: "cleared", appliedOn: null })).toBe("saved");
     });
   });
 
@@ -1107,12 +1149,12 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
         [id(n), seeded.runs.today, postingId],
       );
     const titles = async (params: Record<string, string> = {}) =>
-      (await source.listed(query(params), NOW)).rows.map((row) => row.title);
+      (await source.listed(query(params))).rows.map((row) => row.title);
     const change = (n: number, stage: Stage, appliedOn: string | null = null) =>
-      source.setStage({ postingId: `listed:${id(n)}`, stage, appliedOn });
+      set({ postingId: `listed:${id(n)}`, stage, appliedOn });
 
     it("are empty before the first read", async () => {
-      expect(await source.listed(query(), NOW)).toMatchObject({ rows: [], total: 0, counts: [], readAt: null });
+      expect(await source.listed(query())).toMatchObject({ rows: [], total: 0, counts: [], readAt: null });
       expect((await source.today(NOW)).listedThisWeek).toBe(0);
     });
 
@@ -1133,7 +1175,7 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
       await entry(9);
       await reached(9, null);
 
-      const page = await source.listed(query(), NOW);
+      const page = await source.listed(query());
       expect(page.rows.map((row) => row.title)).toEqual([
         "Listed role 4",
         "Listed role 9",
@@ -1179,7 +1221,7 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
       expect(await titles({ q: "100%" })).toEqual(["Listed role 4"]);
       expect(await titles({ q: "ROLE 1" })).toEqual(["Listed role 1"]);
       expect(await titles({ q: "' or 1=1 --" })).toEqual([]);
-      const preferred = await source.listed(query({ section: "all", preferred: "1" }), NOW);
+      const preferred = await source.listed(query({ section: "all", preferred: "1" }));
       expect([preferred.total, preferred.counts]).toEqual([1, [{ kind: "data", count: 1 }]]);
     });
 
@@ -1191,8 +1233,8 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
          from generate_series(1, 51) as i`,
         [seeded.runs.today],
       );
-      const first = await source.listed(query({ section: "hardware" }), NOW);
-      const second = await source.listed(query({ section: "hardware", page: "2" }), NOW);
+      const first = await source.listed(query({ section: "hardware" }));
+      const second = await source.listed(query({ section: "hardware", page: "2" }));
       expect([first.rows.length, first.total, second.total]).toEqual([50, 51, 51]);
       expect(second.rows.map((row) => row.title)).toEqual(["Many 51"]);
       await admin.query("delete from job_ledger.listed_jobs where entry_id like 'many-%'");
@@ -1205,7 +1247,7 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
       expect(await change(1, "interested")).toBe("saved");
       expect(await change(1, "interested")).toBe("unchanged");
       // Still to apply to, so still on the list.
-      const listed = (await source.listed(query(), NOW)).rows.find((row) => row.title === "Listed role 1");
+      const listed = (await source.listed(query())).rows.find((row) => row.title === "Listed role 1");
       expect(listed).toMatchObject({ postingId: `listed:${id(1)}`, stage: "interested" });
       expect(await change(1, "applied", "2027-01-15")).toBe("saved");
       expect(await titles()).not.toContain("Listed role 1");
@@ -1219,7 +1261,7 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
         stage: "applied",
         appliedOn: "2027-01-15",
       });
-      expect((await source.listed(query(), NOW)).applied.map((item) => item.title)).toContain("Listed role 1");
+      expect((await source.listed(query())).applied.map((item) => item.title)).toContain("Listed role 1");
 
       // The same job in Simplify's export is known by its ID.
       const exported = {
@@ -1233,10 +1275,15 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
       } as const;
       expect((await source.planJobs([exported]))[0]?.change).toBe("none");
 
-      // Taken away, it is on the list again.
-      expect(await change(1, "cleared")).toBe("saved");
+      // Undone with the ID that the list's page still has.
+      const now = { stage: "applied", appliedOn: "2027-01-15" } as const;
+      expect(await source.undoStage(`listed:${id(1)}`, [{ stage: "cleared", appliedOn: null }], now)).toMatchObject({
+        state: "saved",
+        before: now,
+        after: { stage: "cleared", appliedOn: null },
+      });
       expect(await titles()).toContain("Listed role 1");
-      expect(await source.setStage({ postingId: "listed:no-such-entry", stage: "applied", appliedOn: "2027-01-15" })).toBe(
+      expect(await set({ postingId: "listed:no-such-entry", stage: "applied", appliedOn: "2027-01-15" })).toBe(
         "unknown_posting",
       );
     });
@@ -1294,7 +1341,7 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
       expect(await source.addJob(typed({ key: "k", url: null, company: "Example Omega, Inc.", title: "typed intern" }))).toEqual(already);
 
       // Taken off the page, it can be added again, on the row it has.
-      expect(await source.setStage({ postingId: found?.postingId ?? "", stage: "cleared", appliedOn: null })).toBe("saved");
+      expect(await set({ postingId: found?.postingId ?? "", stage: "cleared", appliedOn: null })).toBe("saved");
       expect(await source.addJob(typed({ stage: "applied", appliedOn: "2027-01-12" }))).toEqual({ state: "added" });
       expect(await find("Typed Intern")).toMatchObject({ postingId: found?.postingId, stage: "applied", appliedOn: "2027-01-12" });
     });

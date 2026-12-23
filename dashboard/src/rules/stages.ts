@@ -31,6 +31,56 @@ const CODES = Object.keys(STAGES) as Stage[];
 /** The menu's stages, in order: all but "shortlisted", which only the command-line tool sets. */
 export const OFFERED: readonly Stage[] = CODES.filter((code) => code !== "shortlisted");
 
+/** Whether a job at this stage was applied to, so that it can have the day. */
+export function hasApplyDay(stage: Stage): boolean {
+  return stage !== "dismissed" && !TO_APPLY.includes(stage);
+}
+
+/** The menu: every offered stage, under the part of an application it belongs to. */
+export const MENU: readonly { title: string; stages: readonly Stage[] }[] = [
+  { title: "Before applying", stages: ["cleared", "interested", "dismissed"] },
+  {
+    title: "Applied",
+    stages: [
+      "applied",
+      "oa_todo",
+      "oa_done",
+      "interview_upcoming",
+      "interview_1_done",
+      "interview_2_done",
+      "interview_3_done",
+      "offer_waiting",
+    ],
+  },
+  {
+    title: "Result",
+    stages: ["offer_given", "offer_accepted", "offer_declined", "rejected", "withdrawn"],
+  },
+];
+
+/**
+ * The stages that usually come next, each a button beside the menu, so that
+ * the common change takes one click. Nothing is offered where the next stage
+ * is a guess: an upcoming interview can be the first or the third.
+ */
+const USUAL_NEXT: Partial<Record<Stage, readonly Stage[]>> = {
+  cleared: ["applied", "dismissed"],
+  interested: ["applied", "dismissed"],
+  shortlisted: ["applied", "dismissed"],
+  applied: ["oa_todo", "rejected"],
+  oa_todo: ["oa_done"],
+  oa_done: ["interview_upcoming", "rejected"],
+  interview_1_done: ["interview_upcoming", "rejected"],
+  interview_2_done: ["interview_upcoming", "rejected"],
+  interview_3_done: ["offer_waiting", "rejected"],
+  offer_waiting: ["offer_given", "rejected"],
+  offer_given: ["offer_accepted", "offer_declined"],
+};
+
+export function usualNext(stage: Stage): readonly Stage[] {
+  return USUAL_NEXT[stage] ?? [];
+}
+
 /** No application yet and not put aside, so still a job to apply to (owner.UNDECIDED_STAGES). */
 export const TO_APPLY: readonly Stage[] = ["cleared", "interested", "shortlisted"];
 
@@ -47,6 +97,7 @@ export const GROUPS: readonly StageGroup[] = [
     title: "Needs you",
     stages: ["offer_given", "interview_upcoming", "oa_todo"],
   },
+  { key: "interested", title: "Interested", stages: ["interested", "shortlisted"] },
   {
     key: "waiting",
     title: "Waiting to hear back",
@@ -59,7 +110,6 @@ export const GROUPS: readonly StageGroup[] = [
       "applied",
     ],
   },
-  { key: "interested", title: "Interested, not applied yet", stages: ["interested", "shortlisted"] },
   {
     key: "finished",
     title: "Finished",
@@ -87,15 +137,78 @@ export interface StageChange {
   /** A posting's ID, "outside:N" (outsideJobId), or "listed:ID" (listEntryId). */
   postingId: string;
   stage: Stage;
-  /** YYYY-MM-DD for "applied", and null for every other stage. */
+  /** YYYY-MM-DD for "applied", or null when the day is not known; null for every other stage. */
   appliedOn: string | null;
 }
 
-/** What the save action answers; the message is for the owner. */
+/** A job's stage, and the day it was applied to when that is known, whatever the later stage. */
+export interface StageState {
+  stage: Stage;
+  appliedOn: string | null;
+}
+
+/** A job's state from what is stored: one still to apply to has no day, though a mistake may have left one. */
+export function stateOf(stage: Stage, appliedOn: string | null): StageState {
+  return { stage, appliedOn: TO_APPLY.includes(stage) ? null : appliedOn };
+}
+
+/**
+ * The day to save with a new stage: only "applied" has one. A stored day is
+ * kept, none is made up for an application whose day is not known, and a job
+ * not applied to until now gets today.
+ */
+export function dayToSave(next: Stage, now: StageState, today: string): string | null {
+  if (next !== "applied") {
+    return null;
+  }
+  return now.appliedOn ?? (hasApplyDay(now.stage) ? null : today);
+}
+
+/**
+ * What to save, in order, to put a job back as it was. Empty when nothing
+ * changed, or that stage is not one this site can store. Taking a stage away forgets the day of the
+ * application: going back from there stores the day again first, and going back
+ * to a job without a day takes the stage away first.
+ */
+export function undoSteps(before: StageState, after: StageState): StageState[] {
+  const same = before.stage === after.stage && before.appliedOn === after.appliedOn;
+  if (same || !OFFERED.includes(before.stage)) {
+    return [];
+  }
+  const back: StageState = {
+    stage: before.stage,
+    appliedOn: before.stage === "applied" ? before.appliedOn : null,
+  };
+  // Both say all there is to say about the day.
+  if (before.stage === "cleared" || before.stage === "applied") {
+    return [back];
+  }
+  if (before.appliedOn === null && after.appliedOn !== null) {
+    return [{ stage: "cleared", appliedOn: null }, back];
+  }
+  if (before.appliedOn !== null && after.stage === "cleared") {
+    return [{ stage: "applied", appliedOn: before.appliedOn }, back];
+  }
+  return [back];
+}
+
+/** A saved change of one job, as the notice needs it to undo it. */
+export interface SavedChange {
+  postingId: string;
+  before: StageState;
+  after: StageState;
+}
+
+/** What adding a job answers; the message is for the owner. */
 export interface SaveResult {
   saved: boolean;
   message: string | null;
 }
+
+/** What saving or undoing a stage answers: the states as the database has them. */
+export type StageResult =
+  | { saved: true; before: StageState; after: StageState }
+  | { saved: false; message: string };
 
 // As owner.MAX_ID.
 const MAX_ID = 1_000;
@@ -135,12 +248,44 @@ export function stageChangeFrom(input: unknown, now: Date): StageChange | null {
   if (offered === undefined) {
     return null;
   }
-  if (offered !== "applied") {
-    return appliedOn === null || appliedOn === undefined
-      ? { postingId, stage: offered, appliedOn: null }
-      : null;
+  // "Applied" says it when its day is not known, so that a missing day is no slip.
+  if (appliedOn === null || (appliedOn === undefined && offered !== "applied")) {
+    return { postingId, stage: offered, appliedOn: null };
   }
-  return typeof appliedOn === "string" && isApplyDay(appliedOn, now)
+  return offered === "applied" && typeof appliedOn === "string" && isApplyDay(appliedOn, now)
     ? { postingId, stage: offered, appliedOn }
     : null;
+}
+
+/** The change to undo that a browser sent, with what to save for it, or null when a part is not allowed. */
+export function stageUndoFrom(
+  input: unknown,
+  now: Date,
+): (SavedChange & { steps: StageState[] }) | null {
+  if (typeof input !== "object" || input === null) {
+    return null;
+  }
+  const { postingId, before, after } = input as Record<string, unknown>;
+  const [was, is] = [before, after].map((state) => stateFrom(state, now));
+  if (typeof postingId !== "string" || was == null || is == null) {
+    return null;
+  }
+  const steps = undoSteps(was, is);
+  const allowed = steps.every((step) => stageChangeFrom({ postingId, ...step }, now) !== null);
+  return steps.length > 0 && allowed ? { postingId, before: was, after: is, steps } : null;
+}
+
+function stateFrom(input: unknown, now: Date): StageState | null {
+  if (typeof input !== "object" || input === null) {
+    return null;
+  }
+  const { stage, appliedOn } = input as Record<string, unknown>;
+  const known = CODES.find((code) => code === stage);
+  if (known === undefined) {
+    return null;
+  }
+  if (appliedOn === null) {
+    return { stage: known, appliedOn };
+  }
+  return typeof appliedOn === "string" && isApplyDay(appliedOn, now) ? { stage: known, appliedOn } : null;
 }

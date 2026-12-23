@@ -32,6 +32,7 @@ pytestmark = pytest.mark.postgres
 IMAGE = "postgres:17@sha256:" + "cd" * 32
 # Every migration this code holds is applied before the dump.
 APPLIED = f"migrations: {len(load_migrations())} applied, each checksum matches the code"
+APPEND_ONLY = "append-only triggers: in place on 19 of 19 tables"
 TABLES = {
     "schema_migrations",
     "boards",
@@ -327,7 +328,8 @@ def test_the_dump_counts_what_pg_dump_reads_even_when_a_row_arrives_meanwhile(
     assert hidden
     assert not [a for a in dump_args if "postgresql://" in a or any(v in a for v in hidden)]
     assert outcome.lines[0] == (
-        f"counts taken in the dump's own snapshot: 28 tables, {counts.facts.rows} rows, 21 sequences"
+        f"counts taken in the dump's own snapshot: {len(TABLES)} tables, "
+        f"{counts.facts.rows} rows, {len(SEQUENCES)} sequences"
     )
     assert outcome.warnings == []
 
@@ -481,8 +483,8 @@ def test_a_faithful_restore_matches_line_by_line(story: Any, url: str, tmp_path:
     assert outcome.lines[-1] == "result: the backup restores, and it matches what was dumped"
     rows = counts.facts.tables["postings"].rows
     assert f"postings: {rows} rows at dump, {rows} restored, same" in outcome.lines
-    assert "row-level security: on for 28 of 28 tables" in outcome.lines
-    assert "append-only triggers: in place on 19 of 19 tables" in outcome.lines
+    assert f"row-level security: on for {len(TABLES)} of {len(TABLES)} tables" in outcome.lines
+    assert APPEND_ONLY in outcome.lines
     assert APPLIED in outcome.lines
     assert len(outcome.lines) == len(TABLES) + len(SEQUENCES) + 4
 
@@ -502,7 +504,7 @@ def test_a_faithful_restore_matches_line_by_line(story: Any, url: str, tmp_path:
             "alter table job_ledger.postings disable row level security",
             [
                 "postings: {n} rows at dump, {n} restored, row-level security differs",
-                "row-level security: on for 27 of 28 tables",
+                f"row-level security: on for {len(TABLES) - 1} of {len(TABLES)} tables",
             ],
         ),
         (
@@ -573,7 +575,7 @@ def _is_ok_line(line: str) -> bool:
     return (
         line.endswith(", same")
         or re.fullmatch(r"row-level security: on for (\d+) of \1 tables", line) is not None
-        or line == "append-only triggers: in place on 19 of 19 tables"
+        or line == APPEND_ONLY
         or line.startswith(APPLIED)
     )
 

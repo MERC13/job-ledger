@@ -26,6 +26,7 @@ from job_ledger.claude.messages import ApiFailure, ApiFailureKind
 from job_ledger.cli import discover, wiring
 from job_ledger.cli.shared import code_version
 from job_ledger.discovery.state import Sweep
+from job_ledger.migrate import load_migrations
 from job_ledger.models import BoardConfig
 from job_ledger.public_list.estimate import estimate
 from job_ledger.public_list.second_source import MissRateSummary
@@ -474,18 +475,8 @@ def test_migrate_applies_once_then_has_nothing_to_do(
     database: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert cli.main(["migrate"]) == cli.EXIT_OK
-    assert capsys.readouterr().out == (
-        "applied 0001_discovery\napplied 0002_daily_run\napplied 0003_listed_boards\n"
-        "applied 0004_decisions\napplied 0005_text_retention\napplied 0006_owner_status\n"
-        "applied 0007_prep_packets\napplied 0008_applications\n"
-        "applied 0009_labels\n"
-        "applied 0010_miss_rate\n"
-        "applied 0011_revealed_boards\n"
-        "applied 0012_application_stages\n"
-        "applied 0013_ratings\n"
-        "applied 0014_outside_jobs\n"
-        "applied 0015_listed_jobs\n"
-    )
+    applied = "".join(f"applied {migration.name}\n" for migration in load_migrations())
+    assert capsys.readouterr().out == applied
     assert cli.main(["migrate"]) == cli.EXIT_OK
     assert capsys.readouterr().out == "nothing to apply: the database is up to date\n"
 
@@ -495,9 +486,10 @@ def test_discover_before_migrate_stops_before_any_request(
     database: Any, companies: Path, wire: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert cli.main(["discover", "--companies", str(companies)]) == cli.EXIT_DATABASE
-    assert (
-        "15 migration(s) behind the code: run the migrate command first" in capsys.readouterr().err
+    waiting = (
+        f"{len(load_migrations())} migration(s) behind the code: run the migrate command first"
     )
+    assert waiting in capsys.readouterr().err
     assert wire.requests == []
 
 

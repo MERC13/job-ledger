@@ -557,7 +557,7 @@ def test_prune_text_against_postgresql(
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     # A database behind the code is refused.
     assert cli.main(["prune-text"]) == cli.EXIT_DATABASE
-    assert "15 migration(s) behind the code" in capsys.readouterr().err
+    assert f"{len(load_migrations())} migration(s) behind the code" in capsys.readouterr().err
     _closed_on_day_1(pg_conn)
     report_path = tmp_path / "report.json"
     assert cli.main(["prune-text", "--dry-run", "--report-json", str(report_path)]) == 0

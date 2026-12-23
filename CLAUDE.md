@@ -4,6 +4,7 @@ A job-search agent whose point is trust: it shows what it checked and estimates 
 
 - `SPEC.md` is the source of truth for scope, data model, receipts, milestones and the test plan. Its first section, "Assumptions to confirm", lists the choices made for the owner and says which ones the owner has confirmed. Update that section when a choice is confirmed or changed.
 - `NEXT_STEPS.md` is the owner's own to-do list.
+- `ARCHITECTURE.md` says what each folder holds, what runs when, and where a change goes. Read it before changing code, and keep it true.
 
 ## About me and limits
 

@@ -873,3 +873,24 @@ def test_the_dashboard_pins_exact_versions_in_a_committed_lockfile() -> None:
         assert lock["packages"][f"node_modules/{name}"]["version"] == version, name
     npmrc = (_DASHBOARD / ".npmrc").read_text(encoding="utf-8").splitlines()
     assert "save-exact=true" in npmrc
+
+
+def test_the_architecture_guide_names_every_folder_and_nothing_that_is_gone(
+    tracked: list[Path],
+) -> None:
+    text = (ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
+    named = set(re.findall(r"`([^`\s]+)`", text))
+    paths = {path.relative_to(ROOT).as_posix() for path in tracked if path.exists()}
+    package = "src/job_ledger/"
+    inside = {path.removeprefix(package) for path in paths if path.startswith(package)}
+    folders = {f"{path.split('/')[0]}/" for path in inside if "/" in path}
+    files = {path for path in inside if "/" not in path} - {"__init__.py"}
+    site = {f"{path.rsplit('/', 1)[0]}/" for path in paths if path.startswith("dashboard/src/")}
+    site = {"/".join(folder.split("/")[:3]) + "/" for folder in site}
+    workflows = {Path(path).name for path in paths if path.startswith(".github/workflows/")}
+    assert sorted((folders | files | site | workflows) - named) == []
+    # Whatever reads like a file or a folder is one.
+    places = [ROOT, ROOT / package, ROOT / ".github" / "workflows", ROOT / "dashboard/src/app"]
+    told = [name for name in named if re.search(r"/$|\.(?:py|ts|toml|yml|sql|md)$", name)]
+    gone = [name for name in told if not any((place / name).exists() for place in places)]
+    assert sorted(gone) == []

@@ -5,7 +5,7 @@
 // A Server Function is a public address of its own, so each call is checked
 // here, whatever page it came from. Who may call it is settled before this
 // code runs: Vercel Authentication stands in front of every request to every
-// address of this project (A79), and Next.js refuses a call whose Origin is
+// address of this project (A29), and Next.js refuses a call whose Origin is
 // not this site. What it can do is settled after: the database role may add a
 // row to owner_status and write nothing else (migration 0012).
 

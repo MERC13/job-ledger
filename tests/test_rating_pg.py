@@ -82,6 +82,20 @@ def test_both_stores_ask_for_the_same_ratings_in_the_same_order(conn: Any) -> No
     ]
 
 
+def test_the_database_asks_for_matches_only(conn: Any) -> None:
+    postings = [intern(n) for n in (1, 2, 3)]
+    outcomes = ("no_match", "match", "no_match")
+    summary = rate_once(
+        PgStore(conn), FakeClaude([rating_reply()]), postings=postings, outcomes=outcomes
+    )
+    assert (summary.requests, summary.rated) == (1, 1)
+    rated = conn.execute(
+        "select d.outcome from job_ledger.ratings r"
+        " join job_ledger.current_decisions d using (posting_id)"
+    ).fetchall()
+    assert rated == [("match",)]
+
+
 def test_a_rating_is_stored_with_its_call_and_the_newest_is_current(conn: Any) -> None:
     store = PgStore(conn)
     rate_once(store, FakeClaude([rating_reply(5, 4)]), postings=[intern(1)])

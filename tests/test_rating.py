@@ -212,6 +212,17 @@ def test_an_unusable_answer_is_stored_and_not_paid_for_again() -> None:
     assert rate_once(store, FakeClaude(), postings=postings, day=1).requests == 0
 
 
+def test_a_refusal_is_stored_under_its_own_cause() -> None:
+    store = MemoryStore()
+    replies = [
+        rating_reply(stop_reason="refusal", text=None),
+        rating_reply(stop_reason="max_tokens"),
+    ]
+    summary = rate_once(store, FakeClaude(replies), postings=[intern(1), intern(2)])
+    assert [row.not_rated_cause for row in rated(store)] == ["model_refused", "output_cut_off"]
+    assert summary.not_rated == {"model_refused": 1, "output_cut_off": 1, "output_invalid": 0}
+
+
 # --- the limits ---------------------------------------------------------------------------
 
 

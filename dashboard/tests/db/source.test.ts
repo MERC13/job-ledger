@@ -11,7 +11,7 @@ import { NOT_JUDGED_SHOWN, PAGE_SIZE, PgSource } from "../../src/data/pg-source"
 import { settingsFrom, type ConnectionSettings } from "../../src/data/settings";
 import type { DecisionQuery } from "../../src/data/types";
 import { parseDecisionQuery } from "../../src/rules/params";
-import { OFFERED } from "../../src/rules/stages";
+import { OFFERED, TO_APPLY } from "../../src/rules/stages";
 import { utcDay } from "../../src/rules/schedule";
 import { verdict } from "../../src/rules/verdict";
 import {
@@ -875,12 +875,16 @@ describe.skipIf(URL_TEXT === null)("PgSource as job_ledger_dashboard", () => {
       );
     });
 
-    it("stores every stage the menu offers", async () => {
+    it("stores every stage the menu offers, and Today keeps only what is still to apply to", async () => {
+      expect(await source.setStage({ postingId: P.controls, stage: "cleared", appliedOn: null })).toBe("saved");
       for (const stage of OFFERED.filter((each) => each !== "cleared")) {
         const appliedOn = stage === "applied" ? "2027-01-15" : null;
-        expect(await source.setStage({ postingId: P.firmware, stage, appliedOn }), stage).toBe("saved");
+        expect(await source.setStage({ postingId: P.controls, stage, appliedOn }), stage).toBe("saved");
+        const listed = (await source.today(NOW)).matches.some((item) => item.postingId === P.controls);
+        expect(listed, stage).toBe(TO_APPLY.includes(stage));
       }
-      expect(await source.setStage({ postingId: P.firmware, stage: "cleared", appliedOn: null })).toBe("saved");
+      expect(TO_APPLY).not.toContain("applied");
+      expect(await source.setStage({ postingId: P.controls, stage: "cleared", appliedOn: null })).toBe("saved");
     });
 
     it("is all that the login can write", async () => {

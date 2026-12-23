@@ -481,6 +481,7 @@ def test_migrate_applies_once_then_has_nothing_to_do(
         "applied 0011_revealed_boards\n"
         "applied 0012_application_stages\n"
         "applied 0013_ratings\n"
+        "applied 0014_outside_jobs\n"
     )
     assert cli.main(["migrate"]) == cli.EXIT_OK
     assert capsys.readouterr().out == "nothing to apply: the database is up to date\n"
@@ -492,7 +493,7 @@ def test_discover_before_migrate_stops_before_any_request(
 ) -> None:
     assert cli.main(["discover", "--companies", str(companies)]) == cli.EXIT_DATABASE
     assert (
-        "13 migration(s) behind the code: run the migrate command first" in capsys.readouterr().err
+        "14 migration(s) behind the code: run the migrate command first" in capsys.readouterr().err
     )
     assert wire.requests == []
 

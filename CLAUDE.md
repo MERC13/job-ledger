@@ -7,7 +7,7 @@ A job-search agent whose point is trust: it shows what it checked and estimates 
 
 ## About me and limits
 
-- This is for my own job search first and an interview demo second.
+- This is for my own job search. I don't need an interview demo (2026-12-22).
 - Free tiers only, and a spending cap on every Claude API run. My Claude plan ends 1 March 2027, so the finished pipeline must run without Claude Code. Keep the model name configurable.
 - Code that calls the Claude API with my key fails inside Anthropic's cloud sessions on default network settings. It runs in GitHub Actions or on my laptop, and tests mock it.
 - My resume and preferences stay in gitignored profile/. No personal data in commits, logs or fixtures. The repo stays private until I've checked its history.

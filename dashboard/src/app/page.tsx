@@ -198,8 +198,13 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
       {data.lastChange !== null ? (
         <div className="last-change">
           <span>
-            Last change: <Link href={postingPath(data.lastChange.postingId)}>{data.lastChange.title}</Link>,{" "}
-            {data.lastChange.company}
+            Last change:{" "}
+            {data.lastChange.outside ? (
+              data.lastChange.title
+            ) : (
+              <Link href={postingPath(data.lastChange.postingId)}>{data.lastChange.title}</Link>
+            )}
+            , {data.lastChange.company}
           </span>
           <StageSelect
             postingId={data.lastChange.postingId}
@@ -236,14 +241,14 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
       </nav>
 
       {matches.length > 0 ? (
-        <MatchTable matches={matches.slice(0, SHOWN)} now={now} />
+        <MatchTable matches={matches.slice(0, SHOWN)} applied={data.applied} now={now} />
       ) : (
         <p>No matches here.</p>
       )}
       {matches.length > SHOWN ? (
         <details>
           <summary>{count(matches.length - SHOWN)} more</summary>
-          <MatchTable matches={matches.slice(SHOWN)} now={now} />
+          <MatchTable matches={matches.slice(SHOWN)} applied={data.applied} now={now} />
         </details>
       ) : null}
 

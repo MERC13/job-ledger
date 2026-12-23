@@ -25,7 +25,11 @@ function TrackedTable({ postings }: { postings: TrackedPosting[] }) {
           {postings.map((posting) => (
             <tr key={posting.postingId}>
               <td>
-                <Link href={postingPath(posting.postingId)}>{posting.title}</Link>
+                {posting.outside ? (
+                  posting.title
+                ) : (
+                  <Link href={postingPath(posting.postingId)}>{posting.title}</Link>
+                )}
                 <div>
                   {posting.company}
                   {posting.location !== null ? (
@@ -33,6 +37,7 @@ function TrackedTable({ postings }: { postings: TrackedPosting[] }) {
                   ) : null}
                 </div>
                 {!posting.isOpen ? <Tag>posting closed</Tag> : null}
+                {posting.note !== null ? <div className="quiet">Note: {posting.note}</div> : null}
               </td>
               <td>
                 <StageSelect
@@ -45,7 +50,9 @@ function TrackedTable({ postings }: { postings: TrackedPosting[] }) {
               <td className="nowrap">{posting.appliedOn ?? ""}</td>
               <td className="nowrap">{utcDate(posting.updatedAt)}</td>
               <td className="nowrap">
-                <ExternalLink href={posting.applyUrl ?? posting.url}>Apply page</ExternalLink>
+                <ExternalLink href={posting.applyUrl ?? posting.url}>
+                  {posting.outside ? "Job page" : "Apply page"}
+                </ExternalLink>
               </td>
             </tr>
           ))}
@@ -69,9 +76,13 @@ export default async function ApplicationsPage() {
         Every job you gave a stage, the latest change first in each group. A new stage is saved as
         soon as you choose it; &quot;Not tracked&quot; takes a job off this page.
       </p>
+      <p>
+        <Link href="/applications/import">Import from Simplify</Link>
+      </p>
       {tracked.length === 0 ? (
         <p>
-          Nothing yet. Choose a stage next to a job on <Link href="/">Today</Link>.
+          Nothing yet. Choose a stage next to a job on <Link href="/">Today</Link>, or import the
+          jobs you track in Simplify.
         </p>
       ) : null}
       {GROUPS.map((group) => {

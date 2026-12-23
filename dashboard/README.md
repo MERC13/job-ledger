@@ -1,11 +1,12 @@
 # job-ledger dashboard
 
-A Next.js site that reads the job-ledger database on the server, as the role `job_ledger_dashboard`, and renders every page for each request (SPEC.md, section 2.6, A75 to A89 and A123 to A127). It stores one thing: the stage of an application, through the one Server Function in `src/app/actions.ts`. The role may add rows to `owner_status` and write nothing else.
+A Next.js site that reads the job-ledger database on the server, as the role `job_ledger_dashboard`, and renders every page for each request (SPEC.md, section 2.6, A75 to A89, A123 to A127 and A130 to A132). It stores the jobs the owner tracks and their stages, through the two Server Functions in `src/app/actions.ts`. The role may add rows to `owner_status`, `outside_jobs` and `outside_status` and write nothing else.
 
 | Page | Shows |
 | --- | --- |
 | Today (`/?show=catch-up&sort=chance`) | the open matches to apply to, best first, with a stage menu; then the verdict on today's run with its gaps, and the postings not judged |
-| Applications (`/applications`) | every posting with a stage, grouped by what it needs |
+| Applications (`/applications`) | every job with a stage, found here or elsewhere, grouped by what it needs |
+| Import (`/applications/import`) | what a Simplify tracker export would add, and a button that saves it |
 | Decisions (`/decisions`) | every decision, newest first, 50 a page, with a search and filters |
 | Receipts (`/receipts?run=ID`) | sections 6.1 and 6.5 for one run; what only GitHub holds reads "not computed here" |
 | Companies (`/companies?day=YYYY-MM-DD`) | one coverage state per company for one day |

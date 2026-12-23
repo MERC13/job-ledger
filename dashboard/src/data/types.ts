@@ -92,8 +92,12 @@ export interface OpenMatch extends ListedPosting {
 }
 
 /** A posting with a stage, open or closed. */
+/** A job with a stage: a posting this tool found, or one from the owner's own list (A130). */
 export interface TrackedPosting {
+  /** The posting's ID, or "outside:N" for a job this tool does not hold (stages.outsideJobId). */
   postingId: string;
+  /** From the owner's own list, so it has no page here and may be closed. */
+  outside: boolean;
   company: string;
   title: string;
   location: string | null;
@@ -103,6 +107,8 @@ export interface TrackedPosting {
   stage: Stage;
   /** The day of the latest application since the stage was last taken away. */
   appliedOn: string | null;
+  /** The owner's own words for the stage, from their list. */
+  note: string | null;
   updatedAt: Date;
 }
 
@@ -131,6 +137,8 @@ export interface TodayData {
   stageCounts: { stage: Stage; count: number }[];
   /** The posting whose stage was set last, if that was within a day. */
   lastChange: TrackedPosting | null;
+  /** Every job applied to, for "you applied here" next to a match. */
+  applied: TrackedPosting[];
   /** Postings that passed the rules but were not judged: counts by cause. */
   notJudgedCounts: UndecidedCount[];
   /** The 100 newest of them. */

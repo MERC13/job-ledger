@@ -69,6 +69,22 @@ OWNER_WRITES = {
     "label_items": {"label_set_id", "position", "posting_id", "decision_id", "stratum", "shown"},
     "labels": {"label_item_id", "is_match", "unsure", "rubric_fp"},
 }
+# The columns the dashboard writes: the owner's stages (A123) and jobs from
+# elsewhere (A130). The database says when.
+DASHBOARD_WRITES = {
+    "owner_status": {"posting_id", "status", "applied_on", "reason"},
+    "outside_jobs": {
+        "source",
+        "source_key",
+        "company",
+        "title",
+        "location",
+        "url",
+        "note",
+        "posting_id",
+    },
+    "outside_status": {"outside_job_id", "status", "applied_on"},
+}
 PRIVILEGES = ("select", "insert", "update", "delete", "truncate", "references", "trigger")
 S = scenario.STORY_ID
 
@@ -120,6 +136,7 @@ def story(pg_conn: Any) -> Any:
     scenario.stored_application(pg_conn)
     scenario.label_story(pg_conn)
     scenario.rating_story(pg_conn)
+    scenario.outside_story(pg_conn)
     return pg_conn
 
 
@@ -141,7 +158,7 @@ def test_owner_statuses_cannot_be_changed_or_removed(story: Any) -> None:
 @pytest.mark.parametrize(
     ("values", "error"),
     [
-        ("'applied', null, null", psycopg.errors.CheckViolation),
+        ("'applied', null, 'a reason'", psycopg.errors.CheckViolation),
         ("'shortlisted', date '2026-01-05', null", psycopg.errors.CheckViolation),
         ("'interested', null, 'a reason'", psycopg.errors.CheckViolation),
         ("'oa_todo', date '2026-01-05', null", psycopg.errors.CheckViolation),
@@ -170,6 +187,16 @@ def test_each_status_carries_exactly_its_detail(
 def test_every_stage_can_be_stored_and_a_dismissal_needs_no_reason(story: Any) -> None:
     for status in (*owner.STAGE_LABELS, "dismissed"):
         assert owner.record(story, S[1], owner.Mark(status)).status == status
+
+
+def test_applied_may_be_stored_without_a_day(story: Any) -> None:
+    """The owner's lists do not always say the day, and none is made up (A132)."""
+    story.execute(
+        "insert into job_ledger.owner_status (posting_id, status) values (%s, 'applied')", (S[1],)
+    )
+    stored = owner.current_status(story, S[1])
+    assert stored is not None and (stored.status, stored.applied_on) == ("applied", None)
+    assert owner.describe(stored) == "applied"
 
 
 def test_a_status_needs_a_stored_posting(story: Any) -> None:
@@ -325,7 +352,7 @@ def _privileges(conn: Any, role: str) -> set[tuple[str, str]]:
     }
 
 
-def test_the_dashboard_may_read_everything_and_add_a_status_and_nothing_else(pg_conn: Any) -> None:
+def test_the_dashboard_may_read_everything_and_add_only_the_owners_jobs(pg_conn: Any) -> None:
     migrate(pg_conn)
     assert _privileges(pg_conn, DASHBOARD) == {(name, "select") for name in TABLES | VIEWS}
     columns = pg_conn.execute(
@@ -333,11 +360,9 @@ def test_the_dashboard_may_read_everything_and_add_a_status_and_nothing_else(pg_
         " join pg_namespace n on n.oid = c.relnamespace"
         " where n.nspname = 'job_ledger' and a.attnum > 0 and not a.attisdropped"
     ).fetchall()
-    may_add = OWNER_WRITES["owner_status"]
     for table, column in columns:
         for privilege in ("insert", "update", "references"):
-            # The one thing it writes: the owner's stages (A123).
-            allowed = (table, privilege) == ("owner_status", "insert") and column in may_add
+            allowed = privilege == "insert" and column in DASHBOARD_WRITES.get(table, set())
             assert allowed == scalar(
                 pg_conn,
                 "select has_column_privilege(%s, %s, %s, %s)",
@@ -443,7 +468,7 @@ def test_the_dashboard_logged_in_reads_every_row_past_row_level_security(story: 
     assert seen == expected
 
 
-def test_the_dashboard_logged_in_can_add_a_status_and_write_nothing_else(story: Any) -> None:
+def test_the_dashboard_logged_in_can_add_the_owners_jobs_and_nothing_else(story: Any) -> None:
     columns = dict(
         story.execute(
             "select table_name, min(column_name) from information_schema.columns"
@@ -465,8 +490,9 @@ def test_the_dashboard_logged_in_can_add_a_status_and_write_nothing_else(story: 
             table = sql.Identifier("job_ledger", name)
             column = sql.Identifier(columns[name])
             row = sql.SQL("insert into {} default values").format(table)
-            if name == "owner_status":
-                row = sql.SQL("insert into {} (recorded_at) values (now())").format(table)
+            if name in DASHBOARD_WRITES:
+                clock = sql.Identifier("added_at" if name == "outside_jobs" else "recorded_at")
+                row = sql.SQL("insert into {} ({}) values (now())").format(table, clock)
             for statement in (
                 row,
                 sql.SQL("update {} set {} = {}").format(table, column, column),
@@ -481,6 +507,8 @@ def test_the_dashboard_logged_in_can_add_a_status_and_write_nothing_else(story: 
             "create view job_ledger.scratch as select 1 as one",
             "select job_ledger.grant_app_roles()",
             "select nextval('job_ledger.owner_status_owner_status_id_seq')",
+            "insert into job_ledger.outside_jobs (outside_job_id, source, source_key, company,"
+            " title) overriding system value values (99, 'simplify', 'k', 'c', 't')",
         ):
             assert refused(dashboard, statement) is psycopg.errors.InsufficientPrivilege, statement
         # A new stage is a new row; the database's clock says when.
@@ -490,8 +518,84 @@ def test_the_dashboard_logged_in_can_add_a_status_and_write_nothing_else(story: 
         assert scalar(dashboard, "show transaction_read_only") == "on"
         dashboard.execute("begin isolation level read committed read write")
         owner.record(dashboard, S[1], owner.Mark("oa_todo"))
+        dashboard.execute(
+            "with job as (insert into job_ledger.outside_jobs (source, source_key, company, title)"
+            " values ('simplify', 'k', 'Example Beta', 'Intern') returning outside_job_id)"
+            " select outside_job_id from job"
+        )
+        dashboard.execute(
+            "insert into job_ledger.outside_status (outside_job_id, status)"
+            " select outside_job_id, 'interested' from job_ledger.outside_jobs"
+            " where source_key = 'k'"
+        )
         dashboard.execute("commit")
     assert scalar(story, "select count(*) from job_ledger.owner_status") == 6
+    assert scalar(story, "select count(*) from job_ledger.outside_status") == 4
+
+
+# --- Jobs from elsewhere -------------------------------------------------------------
+
+
+def test_jobs_from_elsewhere_cannot_be_changed_or_removed(story: Any) -> None:
+    for statement in (
+        "update job_ledger.outside_jobs set title = 'x'",
+        "delete from job_ledger.outside_jobs",
+        "truncate job_ledger.outside_jobs cascade",
+        "update job_ledger.outside_status set status = 'cleared'",
+        "delete from job_ledger.outside_status",
+        "truncate job_ledger.outside_status",
+    ):
+        with pytest.raises(psycopg.errors.RestrictViolation, match="append-only"):
+            story.execute(statement)
+    current = story.execute(
+        "select status, applied_on from job_ledger.current_outside_status"
+    ).fetchall()
+    assert current == [("rejected", None)]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"source": "'elsewhere'"},
+        {"source_key": "''"},
+        {"source_key": "repeat('k', 601)"},
+        {"company": "''"},
+        {"company": "E'two\\nlines'"},
+        {"title": "repeat('t', 301)"},
+        {"title": "E'a\\rb'"},
+        {"location": "''"},
+        {"url": "'javascript:alert(1)'"},
+        {"note": "repeat('n', 200)"},
+        {"note": "E'two\\nlines'"},
+    ],
+)
+def test_a_job_from_elsewhere_is_one_line_of_plain_text_each(
+    story: Any, changes: dict[str, str]
+) -> None:
+    row = {"source": "'simplify'", "source_key": "'k'", "company": "'c'", "title": "'t'"}
+    insert = "insert into job_ledger.outside_jobs ({}) values ({})"
+    with pytest.raises(psycopg.errors.CheckViolation):
+        story.execute(insert.format(", ".join(row | changes), ", ".join((row | changes).values())))
+    story.execute(insert.format(", ".join(row), ", ".join(row.values())))
+    # The same job of the same list is stored once.
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        story.execute(insert.format(", ".join(row), ", ".join(row.values())))
+
+
+def test_a_stage_from_elsewhere_carries_a_day_only_when_applied(story: Any) -> None:
+    job = scalar(story, "select outside_job_id from job_ledger.outside_jobs where url is not null")
+    insert = (
+        "insert into job_ledger.outside_status (outside_job_id, status, applied_on)"
+        " values (%s, %s, %s)"
+    )
+    for status, day in (("rejected", START.date()), ("shortlisted", None), ("labeled", None)):
+        with pytest.raises(psycopg.errors.CheckViolation):
+            story.execute(insert, (job, status, day))
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        story.execute(insert, (job + 1000, "applied", None))
+    for status in (*owner.STAGE_LABELS, "dismissed", "cleared"):
+        if status != "shortlisted":
+            story.execute(insert, (job, status, None))
 
 
 def test_the_owner_logged_in_records_a_status_and_nothing_else(story: Any) -> None:

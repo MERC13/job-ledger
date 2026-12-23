@@ -1,7 +1,7 @@
 // What the pages read, apart from where it comes from. The real dashboard
-// reads PostgreSQL (pg-source.ts); the interview demo of milestone 9 is to
-// read invented fixtures through the same interface (SPEC.md, A30).
+// reads PostgreSQL (pg-source.ts).
 
+import type { OutsideJob, PlannedJob } from "../rules/outside";
 import type { StageChange } from "../rules/stages";
 import type {
   CompaniesData,
@@ -31,8 +31,12 @@ export interface DashboardSource {
   companies(day: string | null): Promise<CompaniesData>;
   /** One posting with its history; null when no posting has the ID. */
   posting(postingId: string): Promise<PostingData | null>;
-  /** Every posting with a stage, the latest change first. */
+  /** Every job with a stage, found here or elsewhere, the latest change first. */
   applications(): Promise<TrackedPosting[]>;
-  /** Stores a new stage, already checked; the one thing that is written (A123). */
+  /** Stores a new stage, already checked (A123). */
   setStage(change: StageChange): Promise<SetStageOutcome>;
+  /** What importing these jobs would store, storing nothing (A131). */
+  planJobs(jobs: readonly OutsideJob[]): Promise<PlannedJob[]>;
+  /** Stores them, by the same plan, and says what it stored. */
+  importJobs(jobs: readonly OutsideJob[]): Promise<PlannedJob[]>;
 }

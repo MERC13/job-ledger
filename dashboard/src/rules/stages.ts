@@ -72,8 +72,14 @@ export function stageLabel(stage: Stage): string {
   return STAGES[stage];
 }
 
+/** The number of a job from the owner's own list, or null when the ID is a posting's. */
+export function outsideJobId(postingId: string): string | null {
+  return /^outside:([1-9]\d{0,17})$/.exec(postingId)?.[1] ?? null;
+}
+
 /** What the browser asks to save, once checked. */
 export interface StageChange {
+  /** A posting's ID, or "outside:N" (outsideJobId). */
   postingId: string;
   stage: Stage;
   /** YYYY-MM-DD for "applied", and null for every other stage. */

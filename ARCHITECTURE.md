@@ -28,8 +28,8 @@ Vercel builds the site for every pull request and puts `main` live.
 
 ## The daily run, in order
 
-1. `cli/discover.py` checks every setting, then takes the lock that keeps a second run out.
-2. `discovery/` reads each board through `web/` and `boards/`, works out what is new, changed, closed or reopened (`discovery/sync.py`), and stores it.
+1. `cli/discover.py` checks every setting, before any request.
+2. `discovery/` starts the run, which takes the lock that keeps a second one out. It reads each board through `web/` and `boards/`, works out what is new, changed, closed or reopened (`discovery/sync.py`), and stores it.
 3. `cli/steps.py` runs the steps after the boards: compare with the public list (`public_list/`), make prep packets (`prep/`), draft applications (`applying/`), decide the open postings and rate the matches (`matching/`). A fault in one step lets the next ones run, and still fails the run.
 4. `report/` prints what was checked, what it cost and what was missed.
 
@@ -37,7 +37,7 @@ Vercel builds the site for every pull request and puts `main` live.
 
 | Folder | Holds |
 | --- | --- |
-| `cli/` | the command line: one file for each group of commands, and `cli/wiring.py`, the one place that opens the database, the web and the Claude API (tests replace them there) |
+| `cli/` | the command line: one file for each group of commands, and `cli/wiring.py`, where commands get the database, the web and the Claude API, and where tests replace them. Only the backup commands open their own connections, in `maintenance/backup.py` |
 | `boards/` | one adapter for each job-board system, the company list, and reading a pasted link |
 | `web/` | the limited HTTP client and robots.txt |
 | `discovery/` | one run over the boards, the rules for what changed, and the counts |
@@ -46,7 +46,7 @@ Vercel builds the site for every pull request and puts `main` live.
 | `applying/` | drafted applications: the questions, the answers, and the check of each sentence against the resume |
 | `public_list/` | the public list, its comparison with the boards, the estimated miss rate, and the boards it reveals |
 | `claude/` | every call to Claude: the only module that loads the SDK (`claude/client.py`), prices, spending limits, and strict reading of answers |
-| `storage/` | all of the run's SQL, one file for each feature; `storage/store.py` puts them together |
+| `storage/` | the run's SQL, one file for each feature; `storage/store.py` puts them together. The public list's SQL is in its own folder |
 | `report/` | the run's report, one file for each section |
 | `owner/` | what the owner's laptop commands do: marks, labels and their accuracy, the tailored resume |
 | `maintenance/` | backups, removal of old text, and the roles' passwords |
@@ -54,7 +54,7 @@ Vercel builds the site for every pull request and puts `main` live.
 
 The files beside the folders are shared by all of them: `models.py` (plain data types), `text.py` (cleaning and fingerprints), `stages.py` (the stages of an application), `errors.py` and `database.py` (which addresses are accepted). `__main__.py` starts the command line.
 
-In a feature's folder the file with the feature's own name is the run (`prep/prep.py`, `applying/drafts.py`, `matching/decide.py`); the files beside it say what Claude is asked and check what it answers, without touching the database or the network.
+Each step that calls Claude has one file that runs it: `matching/decide.py`, `matching/rating.py`, `prep/prep.py` and `applying/drafts.py`. Beside it are the files that say what Claude is asked and check what it answers, which touch neither the database nor the network, and the files that read pages from the web: `prep/sources.py` and `applying/forms.py`.
 
 ## The site: `dashboard/`
 
@@ -71,11 +71,16 @@ In a feature's folder the file with the feature's own name is the run (`prep/pre
 ## Where a change goes
 
 - **A new command.** A file in `cli/` with `add_commands`, and its name in `COMMAND_FILES` in `cli/app.py`.
-- **A new step of the daily run.** A folder for the feature; a setting, a method and a place in the order in `cli/steps.py`; a file in `storage/` for its SQL; a section of the report.
-- **A new section of the report.** A file in `report/`, and a mention in each of `to_dict`, `to_markdown` and `to_text` in `report/report.py`.
+- **A new step of the daily run.**
+  1. A folder for the feature, and a file in `storage/` for its SQL, added to `PgStore` in `storage/store.py`.
+  2. In `cli/steps.py`: its setting in `prepare`, a method, its place in `run_all`, and its result in `for_report` and `exit_code`.
+  3. The option that switches it on, in `cli/discover.py` and in `daily.yml`.
+  4. A section of the report.
+  5. If it calls Claude: a migration that adds its purpose to the check on `api_calls`, and a spending cap of its own.
+- **A new section of the report.** A file in `report/`, a mention in each of `to_dict`, `to_markdown` and `to_text` in `report/report.py`, and a higher `REPORT_VERSION` there and in the tests that name it.
 - **A new job-board system.** An adapter in `boards/`, listed in `boards/__init__.py`; its host in `web/http.py`; its links in `boards/links.py`; the shape of its posting IDs in `_ID_SHAPES` in `public_list/entries.py`, without which reading the public list fails; and a migration, because `second_source_entries` names the systems it accepts.
-- **A new table or column.** A new numbered file in `migrations/`, the SQL that uses it in `storage/`, and the lists at the top of `tests/test_store_pg.py`. Merging it changes the live database.
-- **A new stage of an application.** `stages.py`, `dashboard/src/rules/stages.ts` and a migration.
+- **A new table or column.** A new numbered file in `migrations/`, and the SQL that uses it. A new table also goes in the lists at the top of `tests/test_store_pg.py` and `tests/test_backup_pg.py`, gets an invented row in `tests/scenario.py` or `tests/backup_seed.py`, and, when rows are only ever added, a place in `APPEND_ONLY_TABLES` in `maintenance/backup.py`. Merging it changes the live database.
+- **A new stage of an application.** `stages.py`, with the sets below the names that it belongs to; `dashboard/src/rules/stages.ts`, with its place in the menu and in a group; and a migration that adds it to the checks on `owner_status` and `outside_status`.
 
 Some changes cost money: after a change to a prompt, an answer's schema or the text of the profile, the daily run judges every open posting again, or rates every match again. `tests/test_pins.py` fails when that would happen, and says what each change costs.
 

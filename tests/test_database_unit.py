@@ -14,7 +14,7 @@ from job_ledger.migrate import Migration, MigrationError, check_sequence, load_m
 
 @pytest.fixture
 def connections(monkeypatch: pytest.MonkeyPatch) -> list[tuple[dict[str, Any], dict[str, Any]]]:
-    """Capture what ``store.connect`` would pass to psycopg, without connecting."""
+    """Capture what ``database.connect`` would pass to psycopg, without connecting."""
     made: list[tuple[dict[str, Any], dict[str, Any]]] = []
 
     def fake_connect(info: str = "", **options: Any) -> object:

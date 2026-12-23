@@ -1,7 +1,7 @@
 // The daily runs: the newest ones, and the one that finished on a day.
 import "server-only";
 
-import { addDays, dayStart } from "../rules/schedule";
+import { DAY_MS, dayStart } from "../rules/schedule";
 import type { Query } from "./db";
 
 export type RunStatus = "running" | "complete" | "complete_with_errors" | "failed";
@@ -65,7 +65,10 @@ export async function lastCompleteRun(query: Query): Promise<Run | undefined> {
 
 /** The newest complete run that finished on a day (UTC). */
 export async function completeRunOn(query: Query, day: string): Promise<Run | undefined> {
-  return (await query<Run>(COMPLETE_BETWEEN, [dayStart(day), dayStart(addDays(day, 1))]))[0];
+  const start = dayStart(day);
+  // Not the start of the next day by name: the last day a page accepts has none.
+  const end = new Date(start.getTime() + DAY_MS);
+  return (await query<Run>(COMPLETE_BETWEEN, [start, end]))[0];
 }
 
 /** The newest run of any status. */

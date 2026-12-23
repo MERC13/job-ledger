@@ -1,4 +1,16 @@
-"""The Claude API itself, through the Anthropic SDK: the only module that loads it."""
+"""The Claude API itself, through the Anthropic SDK: the only module that loads it.
+
+Requests go to ``API_BASE_URL`` with the key they are given, whatever
+ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN, a profile or a stored sign-in
+says: the key cannot be sent elsewhere, and no other account can be billed.
+ANTHROPIC_CUSTOM_HEADERS, whose headers would replace the key's, must be
+unset. The SDK sends the key as a bearer token.
+
+A model call is sent once. The SDK's own retries would send it again after
+a timeout or an overloaded answer, and every attempt can be billed while the
+run records one call; a call that fails simply waits for a later run.
+Token counts are free, so they keep the SDK's retries.
+"""
 
 from __future__ import annotations
 

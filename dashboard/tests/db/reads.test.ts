@@ -288,7 +288,7 @@ describe.skipIf(NO_DATABASE)("the pages' reads", () => {
     ]);
   });
 
-  it("sums the 31-day window and the month as store._SPENDING does", async () => {
+  it("sums the 31-day window and the month as the daily run does", async () => {
     const receipts = await site.source.receipts(site.seeded.runs.today, NOW);
     // The call started exactly 31 days before NOW is outside the window;
     // the one at 00:00 UTC on the 1st is inside the month.
@@ -397,6 +397,8 @@ describe.skipIf(NO_DATABASE)("the pages' reads", () => {
       "covered",
       "covered",
     ]);
+    // The last day that the page's address accepts.
+    expect((await site.source.companies("9999-12-31")).run).toBeNull();
     const none = await site.source.companies("2027-01-13");
     expect(none).toEqual({ day: "2027-01-13", run: null, companies: [], latestDay: "2027-01-15" });
   });

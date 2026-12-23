@@ -1,7 +1,6 @@
 """The steps of the daily run that follow the boards, and what each one found.
 
-A new step is a setting read in ``prepare``, a method here and its place in
-``run_all``, and a section of the report (``report/report.py``).
+What a new step needs is listed in ARCHITECTURE.md, "Where a change goes".
 """
 
 from __future__ import annotations

@@ -264,7 +264,7 @@ def _moment(seconds: Any) -> datetime | None:
         return None
 
 
-# --- the comparison ---------------------------------------------------------------
+# --- the scope rule ---------------------------------------------------------------
 
 
 def in_scope(

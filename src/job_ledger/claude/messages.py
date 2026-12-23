@@ -1,22 +1,14 @@
-"""Calling the Claude API. This is the only module that imports the ``anthropic`` SDK.
-
-Requests go to ``API_BASE_URL`` with the key they are given, whatever
-ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN, a profile or a stored sign-in
-says: the key cannot be sent elsewhere, and no other account can be billed.
-ANTHROPIC_CUSTOM_HEADERS, whose headers would replace the key's, must be
-unset. The SDK sends the key as a bearer token.
+"""What a Claude call sends, gets back and fails with, and the checks of the key and the environment.
 
 A request sends only the model, the prompt, ``max_tokens`` and
 ``output_config``: no sampling settings, thinking settings, fallback models,
 tool choice or inference region (SPEC.md 6.5).
 
-A model call is sent once. The SDK's own retries would send it again after
-a timeout or an overloaded answer, and every attempt can be billed while the
-run records one call; a call that fails simply waits for a later run.
-Token counts are free, so they keep the SDK's retries.
-
 A failed request becomes an ``ApiFailure``: its kind, HTTP status and request
 ID, never the API's own message, which is not stored or printed.
+
+``client.py`` sends the requests; tests hand the pipeline a fake
+``ClaudeTransport`` instead.
 """
 
 from __future__ import annotations

@@ -1,7 +1,9 @@
 """What the commands reach the outside with: the database, the web and the Claude API.
 
 The commands use these as ``wiring.NAME``, so a test that replaces one here
-hands its fake to every command.
+hands its fake to every command. The backup commands are the exception: they
+open their own connections (``maintenance/backup.py``), and only their tools
+come from here.
 """
 
 from __future__ import annotations

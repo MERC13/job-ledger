@@ -43,7 +43,7 @@ def test_an_address_becomes_libpq_variables() -> None:
         "PGUSER": "owner.projectref",
         "PGPASSWORD": "s3cret-pw",
         "PGDATABASE": "privatedb",
-        # A remote host must use TLS, as store.connect insists.
+        # A remote host must use TLS, as database.connect insists.
         "PGSSLMODE": "require",
         "PGCONNECT_TIMEOUT": "15",
         "PGAPPNAME": "job-ledger-backup",

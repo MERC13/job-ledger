@@ -56,6 +56,6 @@ Never give a build or a local server the production address, and never write it 
 ## Change something
 
 - **A field on a page.** Add it to the type and the query in that page's file in `src/data/`, then show it in `src/app/`. `npm run typecheck` names every place that has to follow.
-- **A new page.** Add a file in `src/data/` with its types, its queries and its read function; a line in `src/data/source.ts`; and a folder in `src/app/`, with its link in `src/ui/site-nav.tsx`.
-- **A new stage.** Add it to `src/rules/stages.ts`, to `../src/job_ledger/stages.py`, and to the database with a migration. A test fails while the two lists differ.
-- **Something new to store.** It goes in `src/data/writes.ts`, behind a check in `src/rules/` of what the browser sent, and the role needs the right in a migration.
+- **A new page.** Add a file in `src/data/` with its types, its queries and its read function; a line in `src/data/source.ts`; a folder in `src/app/`, with its link in `src/ui/site-nav.tsx`; and its place in the lists of pages in `tests/unit/static.test.ts` and `scripts/check-build.mjs`.
+- **A new stage.** Add it to `src/rules/stages.ts`, to `../src/job_ledger/stages.py`, and, with a migration, to the check on both tables that store stages, `owner_status` and `outside_status`. In `stages.ts` it also needs its place in the menu and in a group. A test fails while the two lists differ.
+- **Something new to store.** A function in `src/data/writes.ts`, a line in `src/data/source.ts`, and a Server Function in `src/app/actions.ts` that first checks what the browser sent, with a check from `src/rules/`. `tests/unit/static.test.ts` lists every one of these on purpose. The role needs the right to add the row, in a migration.

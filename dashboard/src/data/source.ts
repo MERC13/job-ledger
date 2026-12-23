@@ -2,6 +2,9 @@
 // call is one transaction as job_ledger_dashboard (db.ts); the queries are in
 // the file of the page they are for. A new page is a file here with its types
 // and its read function, and a line below.
+//
+// IDs of type bigint stay strings, and money stays the decimal text PostgreSQL
+// gives, so nothing is rounded before it is shown. Times are Date objects.
 import "server-only";
 
 import type { DecisionQuery } from "../rules/decisions";

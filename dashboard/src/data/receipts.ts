@@ -118,7 +118,7 @@ export interface ReceiptsData {
   decisionsWritten: { outcome: string; decidedBy: string | null; count: number }[];
   notDecided: { cause: string; count: number }[];
   spending: PurposeSpending[];
-  /** Every purpose's calls started in the 31 days before now, as in store._SPENDING. */
+  /** Every purpose's calls started in the 31 days before now, as the daily run counts them (WINDOW). */
   window: { allUsd: string; matchingUsd: string; calls: number; since: Date };
   monthToDate: { allUsd: string; since: Date };
   matcherVersions: MatcherVersion[];
@@ -212,7 +212,8 @@ where run_id = $1 and error_kind is not null
 group by purpose, error_kind
 order by purpose, error_kind`;
 
-// The same sums as store._SPENDING (A48), with the window's ends passed in.
+// The same sums as _SPENDING in src/job_ledger/storage/decisions.py (A48), with
+// the window's ends passed in.
 const WINDOW = `
 select
     coalesce(sum(coalesce(cost_usd, reserved_usd)) filter (where started_at > $1), 0)::text

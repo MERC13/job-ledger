@@ -18,6 +18,7 @@ on:
       - "src/job_ledger/migrate.py"
       - "src/job_ledger/migrations/**"
       - "src/job_ledger/owner/owner.py"
+      - "src/job_ledger/stages.py"
       - "tests/backup_seed.py"
       - "tests/scenario.py"
       - "tests/fakes.py"

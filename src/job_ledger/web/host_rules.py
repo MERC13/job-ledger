@@ -68,7 +68,7 @@ def host_rules(host: str, client: RobotsClient, robots_agent: str) -> HostRules:
         )
     if delay is not None:
         client.set_min_interval(host, delay)
-    # The board's own address is checked before it is read (_refused); the
-    # client checks every further request, such as Lever's follow-ups.
+    # The board's own address is checked before it is read (_refused in
+    # discovery/discovery.py); the client checks every further request, such as Lever's follow-ups.
     client.set_robots_policy(host, policy)
     return HostRules(policy)

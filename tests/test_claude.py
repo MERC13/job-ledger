@@ -362,7 +362,7 @@ def test_a_token_count_is_free_so_it_is_retried() -> None:
 
 
 def test_the_production_transport_never_retries_a_model_call() -> None:
-    # Built as cli.make_transport builds it, with the default settings.
+    # Built as wiring.make_transport builds it, with the default settings.
     recorder = overloaded_then(message())
     client = anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(recorder))
     transport = AnthropicTransport(KEY, http_client=client)

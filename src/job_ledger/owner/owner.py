@@ -28,33 +28,6 @@ from job_ledger.stages import STAGE_LABELS
 
 URL_NAME = "OWNER_DATABASE_URL"
 ROLE = "job_ledger_owner"
-# The commands that write a status, and the one that only reads.
-WRITE_COMMANDS = ("shortlist", "applied", "dismiss", "unmark")
-READ_COMMAND = "marked"
-# The commands about prep packets: one adds an address, one prints a packet.
-SOURCE_COMMAND = "add-source"
-PACKET_COMMAND = "packet"
-# The commands about applications: one asks for drafts, one writes and prints
-# them, one records the owner's approval.
-DRAFT_COMMAND = "draft"
-APPLICATION_COMMAND = "application"
-APPROVE_COMMAND = "approve"
-# The commands about hand labels: one draws the sample, one asks for labels,
-# one prints the figures. None takes a posting ID.
-SAMPLE_COMMAND = "label-sample"
-LABEL_COMMAND = "label"
-ACCURACY_COMMAND = "accuracy"
-LABEL_COMMANDS = (SAMPLE_COMMAND, LABEL_COMMAND, ACCURACY_COMMAND)
-COMMANDS = (
-    *WRITE_COMMANDS,
-    READ_COMMAND,
-    SOURCE_COMMAND,
-    PACKET_COMMAND,
-    DRAFT_COMMAND,
-    APPLICATION_COMMAND,
-    APPROVE_COMMAND,
-    *LABEL_COMMANDS,
-)
 MAX_REASON = 199
 # A posting ID is "<system>:<board>:<posting>" (SPEC.md, 2.1); this only
 # keeps a pasted paragraph from being looked up.

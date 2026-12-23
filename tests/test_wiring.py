@@ -12,15 +12,15 @@ import sys
 
 import pytest
 
-from job_ledger import cli
 from job_ledger.applying.forms import FormReader
 from job_ledger.claude.client import AnthropicTransport
+from job_ledger.cli import wiring
 from job_ledger.maintenance.backup import DockerTools
 from job_ledger.prep.sources import PageReader
 
 AGENT = "job-ledger-tests/0 (+https://example.com)"
 # The real function, taken before conftest.py replaces it for each test.
-MAKE_TRANSPORT = cli.make_transport
+MAKE_TRANSPORT = wiring.make_transport
 
 
 def test_the_claude_client_can_be_built(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -29,13 +29,13 @@ def test_the_claude_client_can_be_built(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 def test_the_page_and_form_readers_can_be_built() -> None:
-    assert isinstance(cli.make_reader(["https://example.com/a"], user_agent=AGENT), PageReader)
-    assert isinstance(cli.make_forms(user_agent=AGENT), FormReader)
+    assert isinstance(wiring.make_reader(["https://example.com/a"], user_agent=AGENT), PageReader)
+    assert isinstance(wiring.make_forms(user_agent=AGENT), FormReader)
 
 
 def test_the_backup_tools_can_be_built() -> None:
     image = "postgres@sha256:" + "0" * 64
-    assert cli._tools(image) == DockerTools(image)
+    assert wiring.make_backup_tools(image) == DockerTools(image)
 
 
 def test_the_command_line_starts_without_the_claude_sdk() -> None:
@@ -47,3 +47,28 @@ def test_the_command_line_starts_without_the_claude_sdk() -> None:
         check=True,
     )
     assert loaded.stdout.strip() == "False"
+
+
+def test_every_module_can_be_the_first_one_loaded() -> None:
+    # Two files that load each other work or fail by which one is loaded first.
+    script = """
+import importlib, pkgutil, sys
+import job_ledger
+names = [m.name for m in pkgutil.walk_packages(job_ledger.__path__, "job_ledger.")]
+for name in names:
+    if name == "job_ledger.__main__":
+        continue
+    for loaded in [m for m in sys.modules if m.split(".")[0] == "job_ledger"]:
+        del sys.modules[loaded]
+    try:
+        importlib.import_module(name)
+    except ImportError as error:
+        print(name, error)
+print("modules:", len(names))
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=True
+    )
+    *failed, count = result.stdout.splitlines()
+    assert failed == []
+    assert int(count.removeprefix("modules: ")) > 60

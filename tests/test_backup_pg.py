@@ -20,6 +20,7 @@ from psycopg import sql
 
 import scenario
 from job_ledger import cli
+from job_ledger.cli import wiring
 from job_ledger.database import connect
 from job_ledger.maintenance import backup
 from job_ledger.maintenance.backup import BackupError, Counts, Facts
@@ -416,7 +417,7 @@ def test_the_dump_command_prints_names_and_numbers_only(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setenv("DATABASE_URL", url)
-    monkeypatch.setattr(cli, "_tools", lambda image: FakeTools(url))
+    monkeypatch.setattr(wiring, "make_backup_tools", lambda image: FakeTools(url))
     summary = tmp_path / "summary.md"
     out = tmp_path / "backup"
     args = ["--image", IMAGE, "--out", str(out), "--summary-file", str(summary)]
@@ -609,7 +610,9 @@ def test_the_check_command_exits_1_on_a_difference_and_writes_the_summary(
 ) -> None:
     _saved(story, tmp_path)
     damage = "delete from job_ledger.board_fetches"
-    monkeypatch.setattr(cli, "_tools", lambda image: FakeTools(url, restore=_restorer(url, damage)))
+    monkeypatch.setattr(
+        wiring, "make_backup_tools", lambda image: FakeTools(url, restore=_restorer(url, damage))
+    )
     monkeypatch.setenv("RESTORE_DATABASE_URL", url)
     summary = tmp_path / "summary.md"
     args = ["--dir", str(tmp_path), "--image", IMAGE, "--summary-file", str(summary)]
@@ -625,7 +628,9 @@ def test_the_check_command_passes_a_faithful_restore(
     story: Any, url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _saved(story, tmp_path)
-    monkeypatch.setattr(cli, "_tools", lambda image: FakeTools(url, restore=_restorer(url)))
+    monkeypatch.setattr(
+        wiring, "make_backup_tools", lambda image: FakeTools(url, restore=_restorer(url))
+    )
     monkeypatch.setenv("RESTORE_DATABASE_URL", url)
     assert cli.main(["backup-check", "--dir", str(tmp_path), "--image", IMAGE]) == cli.EXIT_OK
 

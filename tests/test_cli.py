@@ -23,6 +23,8 @@ from job_ledger import cli
 from job_ledger.applying.questions import make_question
 from job_ledger.boards.company_list import load_boards
 from job_ledger.claude.messages import ApiFailure, ApiFailureKind
+from job_ledger.cli import discover, wiring
+from job_ledger.cli.shared import code_version
 from job_ledger.discovery.state import Sweep
 from job_ledger.models import BoardConfig
 from job_ledger.public_list.estimate import estimate
@@ -105,7 +107,7 @@ def wire(monkeypatch: pytest.MonkeyPatch) -> Wire:
             transport=httpx.MockTransport(fake.handle), sleep=lambda seconds: None, **options
         )
 
-    monkeypatch.setattr(cli, "PoliteClient", fake_client)
+    monkeypatch.setattr(wiring, "PoliteClient", fake_client)
     for name in ("DATABASE_URL", "JOB_LEDGER_USER_AGENT", "GITHUB_SHA"):
         monkeypatch.delenv(name, raising=False)
     return fake
@@ -178,7 +180,7 @@ def test_an_output_that_cannot_be_written_is_reported_after_the_run(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     # The folder vanishes between the check and the write.
-    monkeypatch.setattr(cli, "_check_output", lambda path, option: None)
+    monkeypatch.setattr(discover, "check_output", lambda path, option: None)
     report_path = tmp_path / "report.json"
     missing = tmp_path / "gone" / "summary.md"
     code = cli.main(
@@ -228,7 +230,7 @@ def test_an_unexpected_error_has_its_own_exit_code(
     def broken(*args: Any, **kwargs: Any) -> Any:
         raise RuntimeError("a detail that could name a board")
 
-    monkeypatch.setattr(cli, "run_discovery", broken)
+    monkeypatch.setattr(discover, "run_discovery", broken)
     code = cli.main(["discover", "--companies", str(companies), "--dry-run"])
     assert code == cli.EXIT_INTERNAL
     error = capsys.readouterr().err
@@ -442,7 +444,7 @@ def test_a_database_error_does_not_print_the_address(
         raise psycopg.OperationalError(f"connection to {url} failed")
 
     monkeypatch.setenv("DATABASE_URL", "postgresql://owner:hunter2@db.example.net:5432/ledger")
-    monkeypatch.setattr(cli, "connect", refuse)
+    monkeypatch.setattr(wiring, "connect", refuse)
     assert cli.main(["discover", "--companies", str(companies)]) == cli.EXIT_DATABASE
     error = capsys.readouterr().err
     assert "database failure: OperationalError" in error
@@ -529,9 +531,9 @@ def test_discover_stores_what_it_read(
 
 def test_code_version_includes_the_commit_when_known(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("GITHUB_SHA", raising=False)
-    assert cli._code_version() == "0.1.0"
+    assert code_version() == "0.1.0"
     monkeypatch.setenv("GITHUB_SHA", "0123456789abcdef0123456789abcdef01234567")
-    assert cli._code_version() == "0.1.0+0123456789ab"
+    assert code_version() == "0.1.0+0123456789ab"
 
 
 # --- add-board ------------------------------------------------------------------
@@ -664,10 +666,10 @@ class MemoryDatabase:
         self.claude = FakeClaude()
         self.keys: list[str] = []
         monkeypatch.setenv("DATABASE_URL", "postgresql://localhost/unused_test")
-        monkeypatch.setattr(cli, "connect", lambda url: contextlib.nullcontext(object()))
-        monkeypatch.setattr(cli, "pending_migrations", lambda conn: [])
-        monkeypatch.setattr(cli, "PgStore", lambda conn: self.store)
-        monkeypatch.setattr(cli, "make_transport", self.transport)
+        monkeypatch.setattr(wiring, "connect", lambda url: contextlib.nullcontext(object()))
+        monkeypatch.setattr(wiring, "pending_migrations", lambda conn: [])
+        monkeypatch.setattr(wiring, "PgStore", lambda conn: self.store)
+        monkeypatch.setattr(wiring, "make_transport", self.transport)
 
     def transport(self, key: str) -> FakeClaude:
         self.keys.append(key)
@@ -749,7 +751,7 @@ def test_prep_runs_before_the_decisions_and_reports_counts_only(
     memory_db.store.mark(shortlisted, "shortlisted")
     memory_db.store.add_source(shortlisted, scenario.ABOUT_URL)
     # The boards were read moments ago, so this run reads none and decides nothing new.
-    monkeypatch.setattr(cli, "READ_FLOOR", timedelta(0))
+    monkeypatch.setattr(discover, "READ_FLOOR", timedelta(0))
     reader = scenario.FakeReader(scenario.page())
     agents: list[str] = []
 
@@ -757,7 +759,7 @@ def test_prep_runs_before_the_decisions_and_reports_counts_only(
         agents.append(user_agent)
         return reader(urls)
 
-    monkeypatch.setattr(cli, "make_reader", make_reader)
+    monkeypatch.setattr(wiring, "make_reader", make_reader)
     line = ("SENTINEL-CLAIM.", [scenario.cite(0, text, text)])
     memory_db.claude.replies = [
         scenario.cited_reply(line),
@@ -768,7 +770,7 @@ def test_prep_runs_before_the_decisions_and_reports_counts_only(
     capsys.readouterr()
     arguments = ["--report-json", str(report_path), "--summary-file", str(summary_path)]
     assert decide(companies, "--prep", *arguments) == cli.EXIT_OK
-    assert agents == [cli.DEFAULT_USER_AGENT]
+    assert agents == [DEFAULT_USER_AGENT]
     written = capsys.readouterr()
     report_text = report_path.read_text(encoding="utf-8")
     summary = summary_path.read_text(encoding="utf-8")
@@ -842,7 +844,7 @@ def test_a_refusal_during_prep_sets_the_exit_code(
     memory_db.claude.replies = [model_reply("match")] * 3
     assert decide(companies) == cli.EXIT_OK
     memory_db.store.mark(min(memory_db.store.postings), "shortlisted")
-    monkeypatch.setattr(cli, "READ_FLOOR", timedelta(0))
+    monkeypatch.setattr(discover, "READ_FLOOR", timedelta(0))
     memory_db.claude.replies = [ApiFailure(ApiFailureKind(kind), http_status=400)]
     assert decide(companies, "--prep") == code
 
@@ -865,7 +867,7 @@ def test_drafts_come_after_prep_and_before_the_decisions_and_are_reported_as_cou
     wanted = next(name for name in memory_db.store.postings if name.startswith("greenhouse:"))
     memory_db.store.mark(wanted, "shortlisted")
     memory_db.store.ask(wanted)
-    monkeypatch.setattr(cli, "READ_FLOOR", timedelta(0))
+    monkeypatch.setattr(discover, "READ_FLOOR", timedelta(0))
     question = make_question("SENTINEL-QUESTION: what did you build?", "textarea", required=True)
     forms = scenario.FakeForms({wanted.rsplit(":", 1)[1]: (question,)})
     agents: list[str] = []
@@ -874,7 +876,7 @@ def test_drafts_come_after_prep_and_before_the_decisions_and_are_reported_as_cou
         agents.append(user_agent)
         return forms()
 
-    monkeypatch.setattr(cli, "make_forms", make_forms)
+    monkeypatch.setattr(wiring, "make_forms", make_forms)
     order: list[str] = []
     for name in ("prep_requests", "application_requests", "decision_candidates"):
         real = getattr(memory_db.store, name, None)
@@ -896,7 +898,7 @@ def test_drafts_come_after_prep_and_before_the_decisions_and_are_reported_as_cou
     arguments = ["--report-json", str(report_path), "--summary-file", str(summary_path)]
     assert decide(companies, "--prep", "--draft", *arguments) == cli.EXIT_OK
     assert order[:2] == ["prep_requests", "application_requests"]
-    assert (agents, forms.closed) == ([cli.DEFAULT_USER_AGENT], True)
+    assert (agents, forms.closed) == ([DEFAULT_USER_AGENT], True)
     written = capsys.readouterr()
     report_text = report_path.read_text(encoding="utf-8")
     data = json.loads(report_text)["applying"]
@@ -967,7 +969,7 @@ def test_a_refusal_while_drafting_sets_the_exit_code(
     wanted = min(memory_db.store.postings)
     memory_db.store.mark(wanted, "applied")
     memory_db.store.ask(wanted, ("What did you build?",))
-    monkeypatch.setattr(cli, "READ_FLOOR", timedelta(0))
+    monkeypatch.setattr(discover, "READ_FLOOR", timedelta(0))
     memory_db.claude.replies = [ApiFailure(ApiFailureKind.NO_API_CREDIT, http_status=402)]
     assert decide(companies, "--draft") == cli.EXIT_API_REFUSED
 
@@ -1079,7 +1081,7 @@ def test_the_list_is_checked_after_the_boards_and_before_any_claude_call(
     assert decide(companies, "--miss-rate", *arguments) == cli.EXIT_OK
     (given,) = asked
     assert (given["conn"], given["run_id"]) == ("the run's connection", 1)
-    assert (given["url"], given["user_agent"]) == (scenario.LIST_URL, cli.DEFAULT_USER_AGENT)
+    assert (given["url"], given["user_agent"]) == (scenario.LIST_URL, DEFAULT_USER_AGENT)
     assert len(memory_db.store.decisions) == 3
     data = json.loads(report_path.read_text(encoding="utf-8"))["miss_rate"]
     assert (data["found_by_feeds"], data["found_by_list"], data["found_by_both"]) == (40, 25, 20)
@@ -1139,14 +1141,14 @@ def test_the_revealed_boards_are_read_after_the_owners_and_judged(
 
 def test_the_limit_for_one_host_grows_with_its_boards() -> None:
     few = [BoardConfig("Co", "greenhouse", f"co{n}") for n in range(50)]
-    assert cli._limits(few).max_requests_per_host == Limits.max_requests_per_host == 200
+    assert discover._limits(few).max_requests_per_host == Limits.max_requests_per_host == 200
     many = [BoardConfig("Co", "greenhouse", f"co{n}") for n in range(300)]
     more = [BoardConfig("Co", "ashby", f"co{n}") for n in range(100)]
     unread = [BoardConfig("Co", "workday", f"co{n}") for n in range(700)]
-    limits = cli._limits([*many, *more, *unread])
+    limits = discover._limits([*many, *more, *unread])
     assert limits.max_requests_per_host == 620
     assert limits.max_requests == 2 * 1_100 + 20
-    assert cli._limits([]).max_requests_per_host == 200
+    assert discover._limits([]).max_requests_per_host == 200
 
 
 def test_without_an_address_the_list_is_skipped_and_the_postings_are_decided(
@@ -1368,7 +1370,7 @@ def test_decide_stores_decisions_and_calls_in_postgres(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     claude = FakeClaude([model_reply("match"), model_reply("no_match", "level"), model_reply()])
-    monkeypatch.setattr(cli, "make_transport", lambda key: claude)
+    monkeypatch.setattr(wiring, "make_transport", lambda key: claude)
     assert cli.main(["migrate"]) == cli.EXIT_OK
     assert decide(companies, "--triggered-by", "test") == cli.EXIT_OK
     assert _count(database, "matcher_versions") == 1

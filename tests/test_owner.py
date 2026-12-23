@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from job_ledger import cli, stages
+from job_ledger.cli import passwords, wiring
 from job_ledger.errors import ConfigError
 from job_ledger.maintenance import roles
 from job_ledger.owner import owner
@@ -35,7 +36,7 @@ def _no_connection(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         opened.append(name)
         raise AssertionError("this test must not connect to a database")
 
-    monkeypatch.setattr(cli, "connect", refuse)
+    monkeypatch.setattr(wiring, "connect", refuse)
     monkeypatch.setattr(owner, "today", lambda: TODAY)
     for name in ("DATABASE_URL", owner.URL_NAME):
         monkeypatch.delenv(name, raising=False)
@@ -227,7 +228,7 @@ def test_an_unusable_owner_address_is_named_and_never_echoed(
     from job_ledger import database
 
     # The real connect, which refuses the address before reaching anything.
-    monkeypatch.setattr(cli, "connect", database.connect)
+    monkeypatch.setattr(wiring, "connect", database.connect)
     monkeypatch.setenv(owner.URL_NAME, url)
     with caplog.at_level(logging.DEBUG):
         assert cli.main(["shortlist", "greenhouse:exampleco:1", "--verbose"]) == cli.EXIT_USAGE
@@ -248,7 +249,7 @@ def test_a_database_failure_does_not_print_the_owner_address(
             f"connection to {url} failed: password authentication failed"
         )
 
-    monkeypatch.setattr(cli, "connect", refuse)
+    monkeypatch.setattr(wiring, "connect", refuse)
     monkeypatch.setenv(owner.URL_NAME, "postgresql://u:hunter2@db.example.net:5432/postgres")
     assert cli.main(["marked"]) == cli.EXIT_DATABASE
     error = capsys.readouterr().err
@@ -363,7 +364,7 @@ def test_role_password_asks_at_a_hidden_prompt_on_a_terminal(
         prompts.append(prompt)
         return PASSWORD
 
-    monkeypatch.setattr(cli.getpass, "getpass", hidden)
+    monkeypatch.setattr(passwords.getpass, "getpass", hidden)
     code, out, err = _role_password(
         monkeypatch, capsys, _Stdin("typed where it shows\n", tty=True), "job_ledger_owner"
     )
@@ -400,7 +401,7 @@ def test_role_password_stops_quietly_when_the_prompt_is_cancelled(
     def cancelled(prompt: str = "") -> str:
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(cli.getpass, "getpass", cancelled)
+    monkeypatch.setattr(passwords.getpass, "getpass", cancelled)
     code, out, err = _role_password(monkeypatch, capsys, _Stdin("", tty=True), "job_ledger_owner")
     assert (code, out) == (cli.EXIT_USAGE, "")
     assert "no password was given" in err

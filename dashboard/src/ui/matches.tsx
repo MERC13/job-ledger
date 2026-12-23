@@ -1,9 +1,11 @@
 // The table of matches to apply to: what the job is, how old the posting is,
 // Claude's two estimates with their reasons, and the menu that tracks it.
 
-import type { OpenMatch, Rating } from "../data/types";
+import type { OpenMatch, Rating, TrackedPosting } from "../data/types";
 import { postingPath, utcDate } from "../rules/format";
+import { appliedAt } from "../rules/outside";
 import { ageText, pointsOf } from "../rules/priority";
+import { stageLabel } from "../rules/stages";
 import Link from "./link";
 import { ExternalLink, Tag } from "./parts";
 import { StageSelect } from "./stage-select";
@@ -36,7 +38,39 @@ function RatingCells({ rating }: { rating: Rating | null }) {
   );
 }
 
-export function MatchTable({ matches, now }: { matches: OpenMatch[]; now: Date }) {
+/** The owner's other applications to the same company, so none is sent twice by mistake. */
+function AppliedHere({ applications }: { applications: TrackedPosting[] }) {
+  const [latest, ...others] = applications;
+  if (latest === undefined) {
+    return null;
+  }
+  const details = [latest.appliedOn, latest.stage === "applied" ? null : stageLabel(latest.stage)];
+  const text = details.filter((part) => part !== null).join(", ");
+  return (
+    <div className="applied-here">
+      You applied here: {latest.title}
+      {text !== "" ? ` (${text})` : ""}
+      {others.length > 0 ? (
+        <>
+          {" "}
+          and <Link href="/applications">{others.length} more</Link>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+export function MatchTable({
+  matches,
+  applied,
+  now,
+}: {
+  matches: OpenMatch[];
+  /** Every job applied to, at any company. */
+  applied: TrackedPosting[];
+  now: Date;
+}) {
+  const at = appliedAt(applied);
   return (
     <div className="scroll">
       <table className="matches">
@@ -66,6 +100,7 @@ export function MatchTable({ matches, now }: { matches: OpenMatch[]; now: Date }
                   {match.preferredLocation ? <Tag kind="good">preferred location</Tag> : null}
                   {match.termNotStated ? <Tag kind="warn">term not stated</Tag> : null}
                   {match.notPubliclyListed ? <Tag kind="warn">not publicly listed</Tag> : null}
+                  <AppliedHere applications={at(match.company)} />
                 </td>
                 <td>
                   <p className="apply">

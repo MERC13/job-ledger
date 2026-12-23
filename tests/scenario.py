@@ -899,6 +899,28 @@ def rating_story(conn: Any) -> Any:
     )
 
 
+# --- Jobs from the owner's own lists ------------------------------------------
+
+
+def outside_story(conn: Any) -> None:
+    """One job the tool does not hold, applied to and then rejected, and one it
+    holds as a posting. The dashboard writes these rows; here they are plain."""
+    conn.execute(
+        "insert into job_ledger.outside_jobs"
+        " (source, source_key, company, title, location, url, note, posting_id) values"
+        " ('simplify', 'https://jobs.example.com/1', 'Example Beta', 'Robotics Intern',"
+        "  'Example City', 'https://jobs.example.com/1', null, null),"
+        " ('spreadsheet', 'Story Co | Intern', 'Story Co', 'Intern', null, null,"
+        f"  'An invented note', '{STORY_ID[4]}')"
+    )
+    conn.execute(
+        "insert into job_ledger.outside_status (outside_job_id, status, applied_on)"
+        " select outside_job_id, each.status, each.applied_on from job_ledger.outside_jobs,"
+        " (values (1, 'applied', date '2026-01-05'), (2, 'oa_todo', null), (3, 'rejected', null))"
+        " as each (position, status, applied_on) where source = 'simplify' order by each.position"
+    )
+
+
 # --- Hand labels ------------------------------------------------------------
 
 

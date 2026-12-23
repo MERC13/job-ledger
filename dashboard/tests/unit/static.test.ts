@@ -28,6 +28,7 @@ const PAGES = SOURCES.filter((file) => /^src\/app\/(.+\/)?(page|layout)\.tsx$/.t
 describe("the source", () => {
   it("has the pages", () => {
     expect(PAGES.map((file) => file.name).sort()).toEqual([
+      "src/app/applications/import/page.tsx",
       "src/app/applications/page.tsx",
       "src/app/companies/page.tsx",
       "src/app/decisions/page.tsx",
@@ -61,10 +62,11 @@ describe("the source", () => {
     }
   });
 
-  it("has two client components, which import no data module", () => {
+  it("has three client components, which import no data module", () => {
     const client = SOURCES.filter((file) => /^["']use client["'];?$/m.test(file.text));
     expect(client.map((file) => file.name).sort()).toEqual([
       "src/app/error.tsx",
+      "src/ui/import-form.tsx",
       "src/ui/stage-select.tsx",
     ]);
     for (const file of client) {
@@ -72,20 +74,31 @@ describe("the source", () => {
     }
   });
 
-  it("writes in one place: one Server Function, which checks its input before the database", () => {
+  it("writes in one place: two Server Functions, which check their input before the database", () => {
     const server = SOURCES.filter((file) => /["']use server["']/.test(file.text));
     expect(server.map((file) => file.name)).toEqual(["src/app/actions.ts"]);
     const text = server[0]?.text ?? "";
-    expect(text.match(/^export /gm)).toHaveLength(1);
-    expect(text.indexOf("stageChangeFrom(input")).toBeGreaterThan(0);
-    expect(text.indexOf("stageChangeFrom(input")).toBeLessThan(text.indexOf("openSource()"));
-    // Only pg-source.ts writes, with one statement on one table.
+    const functions = text.split(/^(?=export )/m).slice(1);
+    expect(functions.map((body) => /^export async function (\w+)\(/.exec(body)?.[1])).toEqual([
+      "saveStage",
+      "importJobs",
+    ]);
+    for (const [index, check] of ["stageChangeFrom(input", "outsideJobsFrom(input"].entries()) {
+      const body = functions[index] ?? "";
+      expect(body.indexOf(check), check).toBeGreaterThan(0);
+      expect(body.indexOf(check), check).toBeLessThan(body.indexOf("openSource()"));
+    }
+    // Only pg-source.ts writes, and only adds rows to these three tables.
     const writes = SOURCES.flatMap((file) =>
       [...file.text.matchAll(/\b(insert into|update|delete from|truncate) (job_ledger\.\w+)/g)].map(
         (found) => `${file.name}: ${found[1]} ${found[2]}`,
       ),
     );
-    expect(writes).toEqual(["src/data/pg-source.ts: insert into job_ledger.owner_status"]);
+    expect([...new Set(writes)].sort()).toEqual([
+      "src/data/pg-source.ts: insert into job_ledger.outside_jobs",
+      "src/data/pg-source.ts: insert into job_ledger.outside_status",
+      "src/data/pg-source.ts: insert into job_ledger.owner_status",
+    ]);
     const callers = SOURCES.filter((file) => /withWrite\(/.test(file.text) && file.name !== "src/data/db.ts");
     expect(callers.map((file) => file.name)).toEqual(["src/data/pg-source.ts"]);
   });

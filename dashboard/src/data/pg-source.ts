@@ -1,11 +1,20 @@
 // The dashboard's reads from PostgreSQL. Every query is a text and its
 // values, run in one read-only transaction per call, as job_ledger_dashboard;
-// setStage alone writes, in a transaction of its own.
+// setStage and importJobs alone write, each in a transaction of its own.
 import "server-only";
 
 import { addDays, dayStart, DAY_MS, utcDay } from "../rules/schedule";
 import { likePattern } from "../rules/params";
-import { TO_APPLY, type Stage, type StageChange } from "../rules/stages";
+import {
+  companyKeys,
+  givesWay,
+  planImport,
+  type Candidate,
+  type OutsideJob,
+  type PlannedJob,
+  type StoredJob,
+} from "../rules/outside";
+import { outsideJobId, TO_APPLY, type Stage, type StageChange } from "../rules/stages";
 import { withSnapshot, withWrite, type Query } from "./db";
 import type { ConnectionSettings } from "./settings";
 import type { DashboardSource } from "./source";
@@ -157,7 +166,14 @@ where l.list = 'match' and s.status <> all($1::text[])`;
 
 const STAGE_COUNTS = `
 select s.status as stage, count(*)::int as count
-from job_ledger.current_owner_status s
+from (
+    select status from job_ledger.current_owner_status
+    union all
+    select s.status
+    from job_ledger.current_outside_status s
+    join job_ledger.outside_jobs j on j.outside_job_id = s.outside_job_id
+    where j.posting_id is null
+) s
 where s.status <> 'cleared'
 group by s.status
 order by s.status`;
@@ -173,25 +189,56 @@ const APPLIED_ON = (posting: string) => `(
     order by a.owner_status_id desc
     limit 1)`;
 
+// Postings with a stage, and jobs from the owner's own lists that this tool
+// does not hold (A130). A job that is also a posting has its stages in
+// owner_status, so it is listed once, as the posting.
 const TRACKED = `
 select
-    s.posting_id as "postingId", b.company_name as company, p.title, p.location, p.url,
-    p.apply_url as "applyUrl",
+    s.posting_id as "postingId", false as outside, b.company_name as company, p.title,
+    p.location, p.url, p.apply_url as "applyUrl",
     exists (
         select 1 from job_ledger.open_postings o where o.posting_id = s.posting_id) as "isOpen",
-    s.status as stage, ${APPLIED_ON("s.posting_id")} as "appliedOn", s.recorded_at as "updatedAt"
+    s.status as stage, ${APPLIED_ON("s.posting_id")} as "appliedOn",
+    (select j.note from job_ledger.outside_jobs j
+        where j.posting_id = s.posting_id and j.note is not null
+        order by j.outside_job_id desc limit 1) as note,
+    s.recorded_at as "updatedAt", s.owner_status_id as change
 from job_ledger.current_owner_status s
 join job_ledger.postings p on p.posting_id = s.posting_id
-join job_ledger.boards b on b.board_id = p.board_id`;
+join job_ledger.boards b on b.board_id = p.board_id
+union all
+select
+    'outside:' || j.outside_job_id, true, j.company, j.title, j.location, j.url, null,
+    true, s.status, (
+        select a.applied_on::text
+        from job_ledger.outside_status a
+        where a.outside_job_id = j.outside_job_id and a.status = 'applied'
+            and a.outside_status_id > coalesce((
+                select max(c.outside_status_id) from job_ledger.outside_status c
+                where c.outside_job_id = j.outside_job_id and c.status = 'cleared'), 0)
+        order by a.outside_status_id desc
+        limit 1),
+    j.note, s.recorded_at, s.outside_status_id
+from job_ledger.current_outside_status s
+join job_ledger.outside_jobs j on j.outside_job_id = s.outside_job_id
+where j.posting_id is null`;
 
-const APPLICATIONS = `${TRACKED}
-where s.status <> 'cleared'
-order by s.recorded_at desc, s.owner_status_id desc`;
+const TRACKED_COLUMNS = `
+    t."postingId", t.outside, t.company, t.title, t.location, t.url, t."applyUrl", t."isOpen",
+    t.stage, t."appliedOn", t.note, t."updatedAt"`;
+
+// An import stores many jobs at one moment: among those, the latest applied to first.
+const TRACKED_ORDER = `
+order by t."updatedAt" desc, t."appliedOn" desc nulls last, t.change desc, t."postingId"`;
+
+const APPLICATIONS = `
+select ${TRACKED_COLUMNS} from (${TRACKED}) t
+where t.stage <> 'cleared' ${TRACKED_ORDER}`;
 
 // A stage just taken away counts too, so that it can be put back.
-const LAST_CHANGE = `${TRACKED}
-where s.recorded_at > $1
-order by s.recorded_at desc, s.owner_status_id desc
+const LAST_CHANGE = `
+select ${TRACKED_COLUMNS} from (${TRACKED}) t
+where t."updatedAt" > $1 ${TRACKED_ORDER}
 limit 1`;
 
 const POSTING_EXISTS = `select 1 as found from job_ledger.postings p where p.posting_id = $1`;
@@ -205,6 +252,63 @@ left join job_ledger.current_owner_status s on s.posting_id = p.posting_id
 where p.posting_id = $1
     and (coalesce(s.status, 'cleared'), s.applied_on) is distinct from ($2::text, $3::date)
 returning owner_status_id::text as id`;
+
+const OUTSIDE_EXISTS = `
+select 1 as found from job_ledger.outside_jobs j
+where j.outside_job_id = $1::bigint and j.posting_id is null`;
+
+const SET_OUTSIDE_STAGE = `
+insert into job_ledger.outside_status (outside_job_id, status, applied_on)
+select j.outside_job_id, $2::text, $3::date
+from job_ledger.outside_jobs j
+left join job_ledger.current_outside_status s on s.outside_job_id = j.outside_job_id
+where j.outside_job_id = $1::bigint
+    and (coalesce(s.status, 'cleared'), s.applied_on) is distinct from ($2::text, $3::date)
+returning outside_status_id::text as id`;
+
+// The jobs of earlier imports with these keys, and each one's stage now.
+const STORED_JOBS = `
+select
+    j.source_key as key, j.outside_job_id::text as id, j.posting_id as "postingId",
+    coalesce(case when j.posting_id is null then s.status else o.status end, 'cleared') as stage
+from job_ledger.outside_jobs j
+left join job_ledger.current_outside_status s on s.outside_job_id = j.outside_job_id
+left join job_ledger.current_owner_status o on o.posting_id = j.posting_id
+where j.source = 'simplify' and j.source_key = any($1::text[])`;
+
+// Open postings of the companies in a list, but for those a job already names.
+const CANDIDATES = `
+select
+    p.posting_id as "postingId", b.company_name as company, p.title,
+    coalesce(s.status, 'cleared') as stage
+from job_ledger.open_postings p
+join job_ledger.boards b on b.board_id = p.board_id
+left join job_ledger.current_owner_status s on s.posting_id = p.posting_id
+where b.company_name = any($1::text[])
+    and not exists (
+        select 1 from job_ledger.outside_jobs j where j.posting_id = p.posting_id)
+order by p.posting_id`;
+
+const COMPANY_NAMES = `select distinct b.company_name as name from job_ledger.boards b order by 1`;
+
+const ADD_JOBS = `
+insert into job_ledger.outside_jobs
+    (source, source_key, company, title, location, url, posting_id)
+select 'simplify', j.key, j.company, j.title, j.location, j.url, j."postingId"
+from jsonb_to_recordset($1::jsonb) as j(
+    key text, company text, title text, location text, url text, "postingId" text)
+on conflict do nothing
+returning source_key as key, outside_job_id::text as id`;
+
+const ADD_OUTSIDE_STAGES = `
+insert into job_ledger.outside_status (outside_job_id, status, applied_on)
+select j.id::bigint, j.stage, j."appliedOn"::date
+from jsonb_to_recordset($1::jsonb) as j(id text, stage text, "appliedOn" text)`;
+
+const ADD_POSTING_STAGES = `
+insert into job_ledger.owner_status (posting_id, status, applied_on)
+select j.id, j.stage, j."appliedOn"::date
+from jsonb_to_recordset($1::jsonb) as j(id text, stage text, "appliedOn" text)`;
 
 const NOT_JUDGED_COUNTS = `
 select l.not_decided_cause as cause, count(*)::int as count
@@ -546,6 +650,29 @@ function matchOf(row: ListedPosting & RatingColumns): OpenMatch {
   };
 }
 
+interface StageRow {
+  id: string;
+  stage: Stage;
+  appliedOn: string | null;
+}
+
+/** The plan of an import, and the ID of each job already stored, by key. */
+async function planned(
+  query: Query,
+  jobs: readonly OutsideJob[],
+): Promise<{ plan: PlannedJob[]; ids: Map<string, string> }> {
+  const stored = await query<StoredJob & { id: string }>(STORED_JOBS, [jobs.map((job) => job.key)]);
+  const wanted = new Set(jobs.flatMap((job) => companyKeys(job.company)));
+  const names = (await query<{ name: string }>(COMPANY_NAMES))
+    .map((row) => row.name)
+    .filter((name) => companyKeys(name).some((key) => wanted.has(key)));
+  const candidates = await query<Candidate>(CANDIDATES, [names]);
+  return {
+    plan: planImport(jobs, stored, candidates),
+    ids: new Map(stored.map((job) => [job.key, job.id])),
+  };
+}
+
 export class PgSource implements DashboardSource {
   constructor(
     private readonly key: string,
@@ -585,6 +712,7 @@ export class PgSource implements DashboardSource {
       const [lastChange] = await query<TrackedPosting>(LAST_CHANGE, [
         new Date(now.getTime() - DAY_MS),
       ]);
+      const tracked = await query<TrackedPosting>(APPLICATIONS);
       const notJudgedCounts = await query<UndecidedCount>(NOT_JUDGED_COUNTS);
       const notJudged = await query<ListedPosting>(NOT_JUDGED);
       return {
@@ -597,6 +725,9 @@ export class PgSource implements DashboardSource {
         dismissedMatches: leftOut?.dismissed ?? 0,
         stageCounts,
         lastChange: lastChange ?? null,
+        applied: tracked.filter(
+          (each) => each.stage !== "dismissed" && !TO_APPLY.includes(each.stage),
+        ),
         notJudgedCounts,
         notJudged,
       };
@@ -807,17 +938,67 @@ export class PgSource implements DashboardSource {
   }
 
   setStage(change: StageChange): Promise<SetStageOutcome> {
+    const outside = outsideJobId(change.postingId);
+    const id = outside ?? change.postingId;
     return withWrite(this.key, this.settings, async (query) => {
-      const [found] = await query<{ found: number }>(POSTING_EXISTS, [change.postingId]);
+      const [found] = await query<{ found: number }>(
+        outside === null ? POSTING_EXISTS : OUTSIDE_EXISTS,
+        [id],
+      );
       if (found === undefined) {
         return "unknown_posting";
       }
-      const stored = await query<{ id: string }>(SET_STAGE, [
-        change.postingId,
-        change.stage,
-        change.appliedOn,
-      ]);
+      const stored = await query<{ id: string }>(
+        outside === null ? SET_STAGE : SET_OUTSIDE_STAGE,
+        [id, change.stage, change.appliedOn],
+      );
       return stored.length > 0 ? "saved" : "unchanged";
+    });
+  }
+
+  planJobs(jobs: readonly OutsideJob[]): Promise<PlannedJob[]> {
+    return this.read(async (query) => (await planned(query, jobs)).plan);
+  }
+
+  importJobs(jobs: readonly OutsideJob[]): Promise<PlannedJob[]> {
+    return withWrite(this.key, this.settings, async (query) => {
+      const { plan, ids } = await planned(query, jobs);
+      const added = plan.filter((job) => job.change === "add");
+      const rows = added.map((job) => ({ ...job, postingId: job.posting?.postingId ?? null }));
+      for (const row of await query<{ key: string; id: string }>(ADD_JOBS, [JSON.stringify(rows)])) {
+        ids.set(row.key, row.id);
+      }
+      // The day of the application first, then a later stage, so that the
+      // latest row is the current stage.
+      const outside: StageRow[][] = [[], []];
+      const postings: StageRow[][] = [[], []];
+      for (const job of plan) {
+        const id = ids.get(job.key);
+        // No ID: another import stored the job a moment ago, with its stages.
+        if (job.change === "none" || id === undefined) {
+          continue;
+        }
+        if (job.posting !== null && !givesWay(job.posting.stage, job.stage)) {
+          continue;
+        }
+        const target = job.posting?.postingId ?? id;
+        const [first, later] = job.posting === null ? outside : postings;
+        if (job.appliedOn !== null && job.stage !== "applied") {
+          first?.push({ id: target, stage: "applied", appliedOn: job.appliedOn });
+        }
+        later?.push({
+          id: target,
+          stage: job.stage,
+          appliedOn: job.stage === "applied" ? job.appliedOn : null,
+        });
+      }
+      for (const each of outside) {
+        await query(ADD_OUTSIDE_STAGES, [JSON.stringify(each)]);
+      }
+      for (const each of postings) {
+        await query(ADD_POSTING_STAGES, [JSON.stringify(each)]);
+      }
+      return plan;
     });
   }
 }

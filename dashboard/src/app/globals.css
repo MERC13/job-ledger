@@ -284,6 +284,12 @@ table.matches td:nth-child(5) {
   font-size: 13px;
 }
 
+.applied-here {
+  margin-top: 0.25rem;
+  font-size: 13px;
+  font-weight: 600;
+}
+
 .stage select,
 .stage input {
   max-width: 11rem;

@@ -55,8 +55,12 @@ TABLES = {
     "second_source_entries",
     "miss_rate_snapshots",
     "ratings",
+    "outside_jobs",
+    "outside_status",
 }
 SEQUENCES = {
+    "outside_jobs_outside_job_id_seq",
+    "outside_status_outside_status_id_seq",
     "ratings_rating_id_seq",
     "api_calls_api_call_id_seq",
     "application_approvals_approval_id_seq",
@@ -101,6 +105,7 @@ def story(pg_conn: Any) -> Iterator[Any]:
     scenario.stored_application(pg_conn)
     scenario.label_story(pg_conn)
     scenario.rating_story(pg_conn)
+    scenario.outside_story(pg_conn)
     scenario.miss_story(pg_conn)
     yield pg_conn
     pg_conn.execute(f"drop schema if exists {SAVED} cascade")
@@ -224,6 +229,8 @@ def test_the_facts_cover_every_table_and_sequence(story: Any) -> None:
             "label_items_label_item_id_seq": ("label_items", "label_item_id"),
             "label_sets_label_set_id_seq": ("label_sets", "label_set_id"),
             "labels_label_id_seq": ("labels", "label_id"),
+            "outside_jobs_outside_job_id_seq": ("outside_jobs", "outside_job_id"),
+            "outside_status_outside_status_id_seq": ("outside_status", "outside_status_id"),
             "owner_sources_owner_source_id_seq": ("owner_sources", "owner_source_id"),
             "owner_status_owner_status_id_seq": ("owner_status", "owner_status_id"),
             "posting_events_event_id_seq": ("posting_events", "event_id"),
@@ -316,7 +323,7 @@ def test_the_dump_counts_what_pg_dump_reads_even_when_a_row_arrives_meanwhile(
     assert hidden
     assert not [a for a in dump_args if "postgresql://" in a or any(v in a for v in hidden)]
     assert outcome.lines[0] == (
-        f"counts taken in the dump's own snapshot: 25 tables, {counts.facts.rows} rows, 19 sequences"
+        f"counts taken in the dump's own snapshot: 27 tables, {counts.facts.rows} rows, 21 sequences"
     )
     assert outcome.warnings == []
 
@@ -470,8 +477,8 @@ def test_a_faithful_restore_matches_line_by_line(story: Any, url: str, tmp_path:
     assert outcome.lines[-1] == "result: the backup restores, and it matches what was dumped"
     rows = counts.facts.tables["postings"].rows
     assert f"postings: {rows} rows at dump, {rows} restored, same" in outcome.lines
-    assert "row-level security: on for 25 of 25 tables" in outcome.lines
-    assert "append-only triggers: in place on 17 of 17 tables" in outcome.lines
+    assert "row-level security: on for 27 of 27 tables" in outcome.lines
+    assert "append-only triggers: in place on 19 of 19 tables" in outcome.lines
     assert APPLIED in outcome.lines
     assert len(outcome.lines) == len(TABLES) + len(SEQUENCES) + 4
 
@@ -491,28 +498,28 @@ def test_a_faithful_restore_matches_line_by_line(story: Any, url: str, tmp_path:
             "alter table job_ledger.postings disable row level security",
             [
                 "postings: {n} rows at dump, {n} restored, row-level security differs",
-                "row-level security: on for 24 of 25 tables",
+                "row-level security: on for 26 of 27 tables",
             ],
         ),
         (
             "drop trigger decisions_no_truncate on job_ledger.decisions",
             [
                 "decisions: {n} rows at dump, {n} restored, triggers differ",
-                "append-only triggers: in place on 16 of 17 tables",
+                "append-only triggers: in place on 18 of 19 tables",
             ],
         ),
         (
             "alter table job_ledger.posting_events disable trigger posting_events_append_only",
             [
                 "posting_events: {n} rows at dump, {n} restored, triggers differ",
-                "append-only triggers: in place on 16 of 17 tables",
+                "append-only triggers: in place on 18 of 19 tables",
             ],
         ),
         (
             "alter table job_ledger.decisions disable trigger decisions_no_truncate",
             [
                 "decisions: {n} rows at dump, {n} restored, triggers differ",
-                "append-only triggers: in place on 16 of 17 tables",
+                "append-only triggers: in place on 18 of 19 tables",
             ],
         ),
         (
@@ -562,7 +569,7 @@ def _is_ok_line(line: str) -> bool:
     return (
         line.endswith(", same")
         or re.fullmatch(r"row-level security: on for (\d+) of \1 tables", line) is not None
-        or line == "append-only triggers: in place on 17 of 17 tables"
+        or line == "append-only triggers: in place on 19 of 19 tables"
         or line.startswith(APPLIED)
     )
 

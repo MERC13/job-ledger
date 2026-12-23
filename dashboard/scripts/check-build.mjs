@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const NEXT = join(ROOT, ".next");
-const PAGES = ["/", "/applications", "/decisions", "/receipts", "/companies", "/postings/[id]"];
+const PAGES = ["/", "/applications", "/applications/import", "/decisions", "/receipts", "/companies", "/postings/[id]"];
 // Rendered at build time by Next.js itself, without the app's layout: the page
 // shown when the root layout fails. /_not-found renders the layout, so it is
 // not here.

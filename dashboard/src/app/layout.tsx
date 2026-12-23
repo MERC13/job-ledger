@@ -67,8 +67,8 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
         <main>{children}</main>
         <footer>
           <p>
-            Times are UTC. The stage of an application is the only thing this site stores; you send
-            each application yourself. {BACKUP_LINE}
+            Times are UTC. This site stores the jobs you track and their stages, and nothing else;
+            you send each application yourself. {BACKUP_LINE}
           </p>
         </footer>
       </body>

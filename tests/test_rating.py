@@ -150,6 +150,28 @@ def test_a_new_resume_with_new_preferences_rates_everything_again() -> None:
     assert rate_once(store, claude, postings=postings, day=1, environ=environ).requests == 2
 
 
+def test_a_rating_that_another_rater_replaced_does_not_stand() -> None:
+    # The dashboard shows a match's latest rating, so going back to what an
+    # older one was made with must rate again, with whichever resume.
+    prefs = scenario.STORY_PREFERENCES.replace("Software engineering", "Robotics engineering")
+    other = {"PREFERENCES_TOML": base64.b64encode(prefs.encode()).decode()}
+    haiku = {"CLAUDE_MODEL": "claude-haiku-5-5"}
+    for between in (other, haiku):
+        for resume in ({}, scenario.NEW_RESUME):
+            store = MemoryStore()
+            for day, environ in enumerate(({}, between, resume)):
+                claude = FakeClaude([rating_reply()])
+                once = rate_once(store, claude, postings=[intern(1)], day=day, environ=environ)
+                assert once.requests == 1, (day, list(between), list(resume))
+    # The same for a posting edited and then put back as it was.
+    store = MemoryStore()
+    for day, text in enumerate(("As it was.", "Rewritten.", "As it was.")):
+        postings = [intern(1, description_text=text)]
+        environ = scenario.NEW_RESUME if day == 2 else {}
+        claude = FakeClaude([rating_reply()])
+        assert rate_once(store, claude, postings=postings, day=day, environ=environ).requests == 1
+
+
 def test_raters_are_alike_in_all_but_the_resume() -> None:
     model = "claude-opus-5-5"
     alike = rating.raters_alike(model, "p", "q", ["p", "p-old"])

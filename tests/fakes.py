@@ -748,9 +748,10 @@ class MemoryStore:
     def rating_requests(self, rater_versions: Collection[str]) -> list[RatingRequest]:
         status = {posting_id: status for _, posting_id, status in self.owner_statuses}
         companies = {row["board_id"]: row["company_name"] for row in self.boards.values()}
+        latest = {row.posting_id: row for _, row in self.ratings}
         answered = {
             (row.posting_id, row.content_hash)
-            for _, row in self.ratings
+            for row in latest.values()
             if row.rater_version in rater_versions
         }
         current = self.current_decisions()

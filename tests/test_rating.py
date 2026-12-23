@@ -6,6 +6,7 @@ network. Every posting, profile line and answer is invented.
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 from datetime import UTC, datetime, timedelta
@@ -101,6 +102,62 @@ def test_a_rating_is_made_once_until_the_posting_or_the_rater_changes() -> None:
         store, FakeClaude([rating_reply()] * 2), postings=changed, day=3, settings=other
     )
     assert again.requests == 2
+
+
+def test_a_new_resume_rates_only_what_was_not_rated_yet() -> None:
+    store = MemoryStore()
+    postings = [intern(1), intern(2)]
+    rate_once(store, FakeClaude([rating_reply(), model_reply(text="no")]), postings=postings)
+    # Posting 2 is rewritten and posting 3 is new; posting 1 keeps its estimates.
+    postings = [intern(1), intern(2, description_text="Rewritten for summer 2027."), intern(3)]
+    claude = FakeClaude([rating_reply()] * 2)
+    summary = rate_once(store, claude, postings=postings, day=1, environ=scenario.NEW_RESUME)
+    assert summary.requests == 2
+    assert sorted(row.posting_id for row in rated(store)[2:]) == [ID[2], ID[3]]
+    # What is rated is rated with the new resume, and says so.
+    assert all("SENTINEL-NEW-RESUME" in str(request.system) for request in claude.create_calls)
+    raters = [
+        rating.rater_version(each.model, each.profile_fp, each.preferences_fp)
+        for each in (rate_settings(), rate_settings(**scenario.NEW_RESUME))
+    ]
+    assert raters[0] != raters[1]
+    assert [row.rater_version for row in rated(store)] == [raters[0]] * 2 + [raters[1]] * 2
+    # And back again: nothing to do either way, whichever resume is uploaded.
+    for day, environ in ((2, {}), (3, scenario.NEW_RESUME)):
+        claude = FakeClaude()
+        again = rate_once(store, claude, postings=postings, day=day, environ=environ)
+        assert (again.requests, claude.calls) == (0, [])
+
+
+def test_an_answer_that_failed_with_the_old_resume_is_not_paid_for_again() -> None:
+    store = MemoryStore()
+    postings = [intern(1)]
+    rate_once(store, FakeClaude([model_reply(text="no")]), postings=postings)
+    later = rate_once(store, FakeClaude(), postings=postings, day=1, environ=scenario.NEW_RESUME)
+    assert later.requests == 0
+
+
+def test_a_new_resume_with_new_preferences_rates_everything_again() -> None:
+    store = MemoryStore()
+    postings = [intern(1), intern(2)]
+    rate_once(store, FakeClaude([rating_reply()] * 2), postings=postings)
+    prefs = scenario.STORY_PREFERENCES.replace("Software engineering", "Robotics engineering")
+    environ = {
+        **scenario.NEW_RESUME,
+        "PREFERENCES_TOML": base64.b64encode(prefs.encode()).decode(),
+    }
+    claude = FakeClaude([rating_reply()] * 2)
+    assert rate_once(store, claude, postings=postings, day=1, environ=environ).requests == 2
+
+
+def test_raters_are_alike_in_all_but_the_resume() -> None:
+    model = "claude-opus-5-5"
+    alike = rating.raters_alike(model, "p", "q", ["p", "p-old"])
+    assert alike == {rating.rater_version(model, each, "q") for each in ("p", "p-old")}
+    for other in ("claude-haiku-5-5", "p-old", "q"), (model, "p-old", "q2"):
+        assert rating.rater_version(*other) not in alike
+    # The profile of this run counts even before a decision has recorded it.
+    assert rating.raters_alike(model, "p", "q", []) == {rating.rater_version(model, "p", "q")}
 
 
 def test_the_request_holds_the_company_the_dates_the_profile_and_the_posting() -> None:

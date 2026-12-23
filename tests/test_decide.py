@@ -704,8 +704,7 @@ def test_a_new_matcher_version_decides_open_postings_again_but_not_closed_ones()
 
 def new_resume(**environ: str) -> Any:
     """The story's settings with another resume, and nothing else changed."""
-    text = f"{scenario.STORY_PROFILE}- Added since: SENTINEL-NEW-RESUME\n"
-    return story_settings(PROFILE_TEXT=base64.b64encode(text.encode()).decode(), **environ)
+    return story_settings(**scenario.NEW_RESUME, **environ)
 
 
 def test_a_new_resume_judges_only_what_was_not_judged_yet() -> None:

@@ -82,7 +82,7 @@ Each step that calls Claude has one file that runs it: `matching/decide.py`, `ma
 - **A new table or column.** A new numbered file in `migrations/`, and the SQL that uses it. A new table also goes in the lists at the top of `tests/test_store_pg.py` and `tests/test_backup_pg.py`, gets an invented row in `tests/scenario.py` or `tests/backup_seed.py`, and, when rows are only ever added, a place in `APPEND_ONLY_TABLES` in `maintenance/backup.py`. Merging it changes the live database.
 - **A new stage of an application.** `stages.py`, with the sets below the names that it belongs to; `dashboard/src/rules/stages.ts`, with its place in the menu and in a group; and a migration that adds it to the checks on `owner_status` and `outside_status`.
 
-Some changes cost money: after a change to a prompt, an answer's schema or the preferences, the daily run judges every open posting again, or rates every match again. A new resume only rates the matches again (SPEC.md, A139). `tests/test_pins.py` fails when that would happen, and says what each change costs.
+Some changes cost money: after a change to a prompt, an answer's schema or the preferences, the daily run judges every open posting again, or rates every match again. A new resume does neither: it counts for what is new or changed (SPEC.md, A139). `tests/test_pins.py` fails when that would happen, and says what each change costs.
 
 ## Tests
 

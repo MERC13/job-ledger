@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -742,13 +742,16 @@ class MemoryStore:
 
     # --- ratings, with the same rules as the PostgreSQL store ---------------------
 
-    def rating_requests(self, rater_version: str) -> list[RatingRequest]:
+    def profile_fingerprints(self) -> set[str]:
+        return {each["version"].profile_fingerprint for each in self.matcher_versions.values()}
+
+    def rating_requests(self, rater_versions: Collection[str]) -> list[RatingRequest]:
         status = {posting_id: status for _, posting_id, status in self.owner_statuses}
         companies = {row["board_id"]: row["company_name"] for row in self.boards.values()}
         answered = {
             (row.posting_id, row.content_hash)
             for _, row in self.ratings
-            if row.rater_version == rater_version
+            if row.rater_version in rater_versions
         }
         current = self.current_decisions()
         found = []

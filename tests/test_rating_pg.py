@@ -35,12 +35,12 @@ def conn(pg_conn: Any) -> Any:
 
 
 def _story(store: Any, mark: Any) -> list[Any]:
-    """Three days, returning what each day was asked to rate, in order."""
+    """Five days, returning what each day was asked to rate, in order."""
     asked: list[Any] = []
     real = store.rating_requests
 
-    def noted(version: str) -> Any:
-        found = real(version)
+    def noted(versions: Any) -> Any:
+        found = real(versions)
         asked.append([(each.posting_id, each.content_hash, each.posted_at) for each in found])
         return found
 
@@ -62,6 +62,12 @@ def _story(store: Any, mark: Any) -> list[Any]:
     other = scenario.rate_settings(CLAUDE_MODEL="claude-haiku-5-5")
     again = FakeClaude([rating_reply(4, 4)] * 3)
     rate_once(store, again, postings=changed, day=2, settings=other)
+    # Another resume is not: only the posting that is new is rated (A139), and
+    # the first resume uploaded again finds nothing to do.
+    with_new = [*changed, intern(5)]
+    new_resume = FakeClaude([rating_reply(3, 2)])
+    rate_once(store, new_resume, postings=with_new, day=3, environ=scenario.NEW_RESUME)
+    rate_once(store, FakeClaude(), postings=with_new, day=4)
     return asked
 
 
@@ -79,6 +85,8 @@ def test_both_stores_ask_for_the_same_ratings_in_the_same_order(conn: Any) -> No
         [S[2], S[3], S[1], S[4]],
         [S[1]],
         [S[1], S[3], S[4]],
+        [S[5]],
+        [],
     ]
 
 

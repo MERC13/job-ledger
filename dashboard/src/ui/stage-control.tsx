@@ -6,7 +6,7 @@
 import type { KeyboardEvent } from "react";
 
 import {
-  hasApplyDay,
+  dayToSave,
   MENU,
   OFFERED,
   stageLabel,
@@ -18,24 +18,22 @@ import { localDay, nameOf, useSaveStage, type TrackedJob } from "./use-save-stag
 /** Keys that change a closed menu in some browsers, one saved stage for each press. */
 const STEPS_THROUGH = /^(Arrow(Up|Down|Left|Right)|Home|End|Page(Up|Down)|[a-z0-9])$/i;
 
-/** Opens the menu instead, so that a stage is saved only when it is chosen there. */
+/**
+ * Opens the menu instead, so that a stage is saved only when it is chosen
+ * there. A browser that cannot open it from here handles the key itself.
+ */
 function openMenu(event: KeyboardEvent<HTMLSelectElement>): void {
-  if (STEPS_THROUGH.test(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey) {
+  const plain = !event.ctrlKey && !event.metaKey && !event.altKey;
+  if (plain && STEPS_THROUGH.test(event.key) && "showPicker" in HTMLSelectElement.prototype) {
     event.preventDefault();
     event.currentTarget.showPicker();
   }
 }
 
 export function StageControl(job: TrackedJob) {
-  const { stage, appliedOn } = job;
   const name = nameOf(job);
   const { pending, shown, problem, save } = useSaveStage(job);
-
-  function choose(next: Stage): void {
-    // Going back to "Applied" keeps the stored day, and makes none up when it is not known.
-    const day = appliedOn ?? (hasApplyDay(stage) ? null : localDay());
-    save(next, next === "applied" ? day : null);
-  }
+  const choose = (next: Stage) => save(next, dayToSave(next, job, localDay()));
 
   return (
     <div className="stage" aria-busy={pending}>
@@ -56,6 +54,7 @@ export function StageControl(job: TrackedJob) {
       <select
         aria-label={`Stage of ${name}`}
         value={shown.stage}
+        disabled={pending}
         onKeyDown={openMenu}
         onChange={(event) => choose(event.target.value as Stage)}
       >

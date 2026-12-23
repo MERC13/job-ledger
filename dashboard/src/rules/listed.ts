@@ -4,7 +4,7 @@
 
 import { address, line, type OutsideJob } from "./outside";
 import { first, parsePage, parseSearch, type SearchParams } from "./params";
-import type { StageChange } from "./stages";
+import type { StageState } from "./stages";
 
 export const PAGE_SIZE = 50;
 
@@ -89,14 +89,14 @@ export interface ListEntry {
 }
 
 /** The entry as a tracked job, within what outside_jobs holds. */
-export function jobFromEntry(entry: ListEntry, change: StageChange): OutsideJob {
+export function jobFromEntry(entry: ListEntry, state: StageState): OutsideJob {
   return {
     key: `${TRACKER_LINK}${entry.entryId}`,
     company: line(entry.company, 200) ?? "(no company)",
     title: line(entry.title, 300) ?? "(no title)",
     location: line(placesText(entry.locations), 400),
     url: address(entry.url),
-    stage: change.stage,
-    appliedOn: change.appliedOn,
+    stage: state.stage,
+    appliedOn: state.appliedOn,
   };
 }

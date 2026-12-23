@@ -141,43 +141,74 @@ export interface StageChange {
   appliedOn: string | null;
 }
 
-/** A job's stage, and the day it was applied to when that is known, whatever the stage. */
+/** A job's stage, and the day it was applied to when that is known, whatever the later stage. */
 export interface StageState {
   stage: Stage;
   appliedOn: string | null;
 }
 
+/** A job's state from what is stored: one still to apply to has no day, though a mistake may have left one. */
+export function stateOf(stage: Stage, appliedOn: string | null): StageState {
+  return { stage, appliedOn: TO_APPLY.includes(stage) ? null : appliedOn };
+}
+
 /**
- * What to save, in order, to put a job back as it was. Empty when that stage is
- * not one this site can store. Taking a stage away forgets the day of the
+ * The day to save with a new stage: only "applied" has one. A stored day is
+ * kept, none is made up for an application whose day is not known, and a job
+ * not applied to until now gets today.
+ */
+export function dayToSave(next: Stage, now: StageState, today: string): string | null {
+  if (next !== "applied") {
+    return null;
+  }
+  return now.appliedOn ?? (hasApplyDay(now.stage) ? null : today);
+}
+
+/**
+ * What to save, in order, to put a job back as it was. Empty when nothing
+ * changed, or that stage is not one this site can store. Taking a stage away forgets the day of the
  * application: going back from there stores the day again first, and going back
  * to a job without a day takes the stage away first.
  */
 export function undoSteps(before: StageState, after: StageState): StageState[] {
-  if (!OFFERED.includes(before.stage)) {
+  const same = before.stage === after.stage && before.appliedOn === after.appliedOn;
+  if (same || !OFFERED.includes(before.stage)) {
     return [];
   }
   const back: StageState = {
     stage: before.stage,
     appliedOn: before.stage === "applied" ? before.appliedOn : null,
   };
-  if (before.stage === "cleared") {
+  // Both say all there is to say about the day.
+  if (before.stage === "cleared" || before.stage === "applied") {
     return [back];
   }
   if (before.appliedOn === null && after.appliedOn !== null) {
     return [{ stage: "cleared", appliedOn: null }, back];
   }
-  if (before.appliedOn !== null && before.stage !== "applied" && after.stage === "cleared") {
+  if (before.appliedOn !== null && after.stage === "cleared") {
     return [{ stage: "applied", appliedOn: before.appliedOn }, back];
   }
   return [back];
 }
 
-/** What the save action answers; the message is for the owner. */
+/** A saved change of one job, as the notice needs it to undo it. */
+export interface SavedChange {
+  postingId: string;
+  before: StageState;
+  after: StageState;
+}
+
+/** What adding a job answers; the message is for the owner. */
 export interface SaveResult {
   saved: boolean;
   message: string | null;
 }
+
+/** What saving or undoing a stage answers: the states as the database has them. */
+export type StageResult =
+  | { saved: true; before: StageState; after: StageState }
+  | { saved: false; message: string };
 
 // As owner.MAX_ID.
 const MAX_ID = 1_000;
@@ -224,4 +255,37 @@ export function stageChangeFrom(input: unknown, now: Date): StageChange | null {
   return offered === "applied" && typeof appliedOn === "string" && isApplyDay(appliedOn, now)
     ? { postingId, stage: offered, appliedOn }
     : null;
+}
+
+/** The change to undo that a browser sent, with what to save for it, or null when a part is not allowed. */
+export function stageUndoFrom(
+  input: unknown,
+  now: Date,
+): (SavedChange & { steps: StageState[] }) | null {
+  if (typeof input !== "object" || input === null) {
+    return null;
+  }
+  const { postingId, before, after } = input as Record<string, unknown>;
+  const [was, is] = [before, after].map((state) => stateFrom(state, now));
+  if (typeof postingId !== "string" || was == null || is == null) {
+    return null;
+  }
+  const steps = undoSteps(was, is);
+  const allowed = steps.every((step) => stageChangeFrom({ postingId, ...step }, now) !== null);
+  return steps.length > 0 && allowed ? { postingId, before: was, after: is, steps } : null;
+}
+
+function stateFrom(input: unknown, now: Date): StageState | null {
+  if (typeof input !== "object" || input === null) {
+    return null;
+  }
+  const { stage, appliedOn } = input as Record<string, unknown>;
+  const known = CODES.find((code) => code === stage);
+  if (known === undefined) {
+    return null;
+  }
+  if (appliedOn === null) {
+    return { stage: known, appliedOn };
+  }
+  return typeof appliedOn === "string" && isApplyDay(appliedOn, now) ? { stage: known, appliedOn } : null;
 }

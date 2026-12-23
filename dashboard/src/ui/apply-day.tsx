@@ -5,11 +5,14 @@
 
 import { useState } from "react";
 
+import { shortDay } from "../rules/format";
 import { localDay, nameOf, useSaveStage, type TrackedJob } from "./use-save-stage";
 
-export function ApplyDay({ job, text }: { job: TrackedJob; /** The day as shown. */ text: string }) {
-  const [open, setOpen] = useState(false);
-  const { problem, save } = useSaveStage(job);
+export function ApplyDay({ job, now }: { job: TrackedJob; now: Date }) {
+  const { shown, problem, save } = useSaveStage(job);
+  /** The day the field was opened with, "" when none was known; null when it is closed. */
+  const [opened, setOpened] = useState<string | null>(null);
+  const text = shown.appliedOn === null ? "Add day" : shortDay(shown.appliedOn, now);
   return (
     <span className="apply-day">
       <button
@@ -17,16 +20,16 @@ export function ApplyDay({ job, text }: { job: TrackedJob; /** The day as shown.
         className="plain"
         title="Change the day you applied"
         aria-label={`${text}: change the day you applied to ${nameOf(job)}`}
-        onClick={() => setOpen(true)}
+        onClick={() => setOpened(shown.appliedOn ?? "")}
       >
         {text}
       </button>
-      {open ? (
+      {opened !== null ? (
         <input
           type="date"
           autoFocus
           aria-label={`The day you applied to ${nameOf(job)}`}
-          defaultValue={job.appliedOn ?? ""}
+          defaultValue={opened}
           max={localDay()}
           onKeyDown={(event) => {
             if (event.key === "Escape") {
@@ -38,8 +41,8 @@ export function ApplyDay({ job, text }: { job: TrackedJob; /** The day as shown.
           }}
           onBlur={(event) => {
             const day = event.target.value;
-            setOpen(false);
-            if (day !== "" && day !== job.appliedOn) {
+            setOpened(null);
+            if (day !== "" && day !== opened) {
               save("applied", day);
             }
           }}

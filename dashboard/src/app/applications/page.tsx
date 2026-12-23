@@ -15,14 +15,13 @@ export const metadata = { title: "Applications" };
 
 /** When the job was applied to, or else when its stage was last changed. */
 function Day({ job, now }: { job: TrackedPosting; now: Date }) {
-  const day = job.appliedOn === null ? null : shortDay(job.appliedOn, now);
-  if (job.stage === "applied") {
-    const { postingId, title, company, stage, appliedOn } = job;
-    const control = <ApplyDay job={{ postingId, title, company, stage, appliedOn }} text={day ?? "Add day"} />;
+  const { postingId, title, company, stage, appliedOn } = job;
+  if (stage === "applied") {
+    const control = <ApplyDay job={{ postingId, title, company, stage, appliedOn }} now={now} />;
     return <MarginDay day={control} what="applied" />;
   }
-  return day !== null ? (
-    <MarginDay day={day} what="applied" />
+  return appliedOn !== null ? (
+    <MarginDay day={shortDay(appliedOn, now)} what="applied" />
   ) : (
     <MarginDay day={shortDay(job.updatedAt, now)} what="last change" />
   );
@@ -75,7 +74,10 @@ export default async function ApplicationsPage() {
         <AddJob />
       </details>
       {tracked.length > 0 ? (
-        <FilterList groups={groups} label="Which applications" />
+        <>
+          <p className="quiet">Each group shows its latest change first.</p>
+          <FilterList groups={groups} label="Which applications" />
+        </>
       ) : (
         <p>
           Nothing yet. Choose a stage next to a job on <Link href="/">Apply next</Link> or the{" "}

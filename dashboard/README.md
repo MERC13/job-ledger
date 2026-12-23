@@ -1,6 +1,6 @@
 # job-ledger dashboard
 
-A Next.js site that reads the job-ledger database on the server, as the role `job_ledger_dashboard`, and renders every page for each request (SPEC.md, section 2.6, A75 to A89, A123 to A127 and A130 to A138). It stores the jobs the owner tracks and their stages, through the three Server Functions in `src/app/actions.ts`. The role may add rows to `owner_status`, `outside_jobs` and `outside_status` and write nothing else.
+A Next.js site that reads the job-ledger database on the server, as the role `job_ledger_dashboard`, and renders every page for each request (SPEC.md, section 2.6, A75 to A89, A123 to A127 and A130 to A138). It stores the jobs the owner tracks and their stages, through the four Server Functions in `src/app/actions.ts`. The role may add rows to `owner_status`, `outside_jobs` and `outside_status` and write nothing else.
 
 | Page | Shows |
 | --- | --- |

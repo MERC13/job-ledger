@@ -22,7 +22,8 @@ import { NotReady } from "../ui/parts";
 import { VerdictBox } from "../ui/verdict";
 
 export const dynamic = "force-dynamic";
-export const metadata = { title: "Apply next" };
+// The layout's template leaves out the page beside it.
+export const metadata = { title: { absolute: "Apply next, job-ledger" } };
 
 /** The matches shown before "more". */
 const SHOWN = 20;
@@ -43,7 +44,7 @@ function WaitingOnYou({ tracked }: { tracked: TrackedPosting[] }) {
     .join(", ");
   return (
     <p className="waiting">
-      <Link href="/applications">Waiting on you</Link>: {named}
+      <Link href="/applications?show=action">Waiting on you</Link>: {named}
       {waiting.length > NAMED ? ` and ${count(waiting.length - NAMED)} more` : ""}.
     </p>
   );

@@ -115,8 +115,13 @@ input:not([type="checkbox"], [type="file"]) {
   margin: 0.75rem 0;
 }
 
-/* The search and the tabs of a long list stay in view. */
-@media (min-width: 45.01rem) {
+/* The search and the tabs of a long list stay in view, where the window has
+   room for them; a control reached by keyboard then stops below them. */
+@media (min-width: 45.01rem) and (min-height: 40rem) {
+  html:has(.toolbar.stays) {
+    scroll-padding-top: 10.5rem;
+  }
+
   .toolbar.stays {
     position: sticky;
     top: 0;

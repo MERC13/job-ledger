@@ -81,17 +81,19 @@ describe("the source", () => {
     }
   });
 
-  it("writes in one place: three Server Functions, which check their input before the database", () => {
+  it("writes in one place: four Server Functions, which check their input before the database", () => {
     const server = SOURCES.filter((file) => /["']use server["']/.test(file.text));
     expect(server.map((file) => file.name)).toEqual(["src/app/actions.ts"]);
     const text = server[0]?.text ?? "";
     const functions = text.split(/^(?=export )/m).slice(1);
     expect(functions.map((body) => /^export async function (\w+)\(/.exec(body)?.[1])).toEqual([
       "saveStage",
+      "undoStage",
       "importJobs",
       "addJob",
     ]);
-    for (const [index, check] of ["stageChangeFrom(input", "outsideJobsFrom(input", "addedJobFrom(input"].entries()) {
+    const checks = ["stageChangeFrom(input", "stageUndoFrom(input", "outsideJobsFrom(input", "addedJobFrom(input"];
+    for (const [index, check] of checks.entries()) {
       const body = functions[index] ?? "";
       expect(body.indexOf(check), check).toBeGreaterThan(0);
       expect(body.indexOf(check), check).toBeLessThan(body.indexOf("openSource()"));
@@ -124,6 +126,16 @@ describe("the source", () => {
     const importers = SOURCES.filter((file) => /from "next\/link"/.test(file.text));
     expect(importers.map((file) => file.name)).toEqual(["src/ui/link.tsx"]);
     expect(importers[0]?.text).toMatch(/<NextLink \{\.\.\.props\} prefetch=\{false\} \/>/);
+  });
+
+  it("searches without loading a new document, which would lose the notice with its Undo", () => {
+    const forms = SOURCES.filter((file) => /<form\b[^>]*\baction="/.test(file.text));
+    expect(forms.map((file) => file.name)).toEqual([]);
+    const searches = SOURCES.filter((file) => /from "next\/form"/.test(file.text));
+    expect(searches.map((file) => file.name).sort()).toEqual(["src/app/decisions/page.tsx", "src/app/listed/page.tsx"]);
+    for (const file of searches) {
+      expect(file.text, file.name).toMatch(/prefetch=\{false\}/);
+    }
   });
 
   it("never renders text from the database as HTML", () => {

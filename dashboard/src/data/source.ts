@@ -3,7 +3,7 @@
 
 import type { ListedQuery } from "../rules/listed";
 import type { AddedJob, OutsideJob, PlannedJob } from "../rules/outside";
-import type { StageChange } from "../rules/stages";
+import type { StageChange, StageState } from "../rules/stages";
 import type {
   AddJobOutcome,
   CompaniesData,
@@ -38,6 +38,8 @@ export interface DashboardSource {
   applications(): Promise<TrackedPosting[]>;
   /** Stores a new stage, already checked (A123). */
   setStage(change: StageChange): Promise<SetStageOutcome>;
+  /** Stores these stages in order, all or none, unless the job is no longer as "expected" (A138). */
+  undoStage(postingId: string, steps: readonly StageState[], expected: StageState): Promise<SetStageOutcome>;
   /** What importing these jobs would store, storing nothing (A131). */
   planJobs(jobs: readonly OutsideJob[]): Promise<PlannedJob[]>;
   /** Stores them, by the same plan, and says what it stored. */

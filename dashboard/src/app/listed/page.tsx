@@ -1,3 +1,5 @@
+import Form from "next/form";
+
 import { openSource } from "../../data/open";
 import type { ListedJob, ListedPage as ListedData } from "../../data/types";
 import { agoText, count, postingPath, shortDay } from "../../rules/format";
@@ -50,12 +52,13 @@ function Filters({ query }: { query: ListedQuery }) {
   ];
   return (
     <div className="toolbar">
-      <form className="search" method="get" action="/listed">
+      <Form className="search" action="/listed" prefetch={false}>
         {query.section !== "main" ? (
           <input type="hidden" name="section" value={query.section} />
         ) : null}
         {query.preferredOnly ? <input type="hidden" name="preferred" value="1" /> : null}
         <input
+          key={query.q}
           type="search"
           name="q"
           aria-label="Search the list"
@@ -65,7 +68,7 @@ function Filters({ query }: { query: ListedQuery }) {
         />
         <button type="submit">Search</button>
         {query.q !== null ? <Link href={listedHref({ ...query, q: null })}>Clear</Link> : null}
-      </form>
+      </Form>
       <nav className="tabs" aria-label="Which places">
         {places.map((each) => (
           <Link

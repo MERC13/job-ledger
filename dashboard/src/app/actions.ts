@@ -15,13 +15,19 @@ import { refresh } from "next/cache";
 
 import { openSource } from "../data/open";
 import { addedJobFrom, outsideJobsFrom, type ImportResult } from "../rules/outside";
-import { stageChangeFrom, stageLabel, type SaveResult } from "../rules/stages";
+import {
+  stageChangeFrom,
+  stageLabel,
+  stageUndoFrom,
+  type SaveResult,
+  type StageResult,
+} from "../rules/stages";
 
-function notSaved(message: string): SaveResult {
+function notSaved(message: string): { saved: false; message: string } {
   return { saved: false, message };
 }
 
-export async function saveStage(input: unknown): Promise<SaveResult> {
+export async function saveStage(input: unknown): Promise<StageResult> {
   const change = stageChangeFrom(input, new Date());
   if (change === null) {
     return notSaved("Not saved: that stage or date is not one this site can store.");
@@ -37,12 +43,38 @@ export async function saveStage(input: unknown): Promise<SaveResult> {
     // db.ts has logged the error's code; the server's message is never shown.
     return notSaved("Not saved: the database did not take it. Try again in a minute.");
   }
-  if (result === "unknown_posting") {
-    return notSaved("Not saved: this posting is not in the database.");
+  if (result.state === "unknown_posting" || result.state === "changed_since") {
+    return notSaved("Not saved: this job is not in the database.");
   }
   // The page is read again, so its lists and counts agree with the change.
   refresh();
-  return { saved: true, message: null };
+  return { saved: true, before: result.before, after: result.after };
+}
+
+/** Puts a job back as it was before a change, unless it has changed again since. */
+export async function undoStage(input: unknown): Promise<StageResult> {
+  const undo = stageUndoFrom(input, new Date());
+  if (undo === null) {
+    return notSaved("this site cannot store the stage it had.");
+  }
+  const opened = await openSource();
+  if (opened.state !== "ready") {
+    return notSaved("the database address is not set.");
+  }
+  let result;
+  try {
+    result = await opened.source.undoStage(undo.postingId, undo.steps, undo.after);
+  } catch {
+    return notSaved("the database did not take it. Try again in a minute.");
+  }
+  if (result.state === "unknown_posting") {
+    return notSaved("this job is not in the database.");
+  }
+  refresh();
+  if (result.state === "changed_since") {
+    return notSaved(`it has changed since, to "${stageLabel(result.now.stage)}".`);
+  }
+  return { saved: true, before: result.before, after: result.after };
 }
 
 /** Says what importing these jobs would store, and stores it when asked to. */

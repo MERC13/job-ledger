@@ -3,7 +3,7 @@
 // before it is shown. Times are Date objects; the pages show them in UTC.
 
 import type { Kind } from "../rules/listed";
-import type { Stage } from "../rules/stages";
+import type { Stage, StageState } from "../rules/stages";
 
 export type RunStatus = "running" | "complete" | "complete_with_errors" | "failed";
 
@@ -77,7 +77,6 @@ export interface ListedPosting {
   preferredLocation: boolean;
   termNotStated: boolean;
   notPubliclyListed: boolean;
-  notDecidedCause: string | null;
   reason: string | null;
   /** The vendor's date or the first read, whichever is earlier. */
   postedAt: Date;
@@ -147,7 +146,11 @@ export type AddJobOutcome =
   | { state: "added" }
   | { state: "already"; company: string; title: string; stage: Stage };
 
-export type SetStageOutcome = "saved" | "unchanged" | "unknown_posting";
+/** The job's state before and after, as stored; "changed_since" is an undo that came too late. */
+export type SetStageOutcome =
+  | { state: "saved" | "unchanged"; before: StageState; after: StageState }
+  | { state: "changed_since"; now: StageState }
+  | { state: "unknown_posting" };
 
 export interface Freshness {
   /** When the newest complete (or complete with errors) run finished. */
@@ -168,8 +171,6 @@ export interface TodayData {
   /** Open current matches with a later stage; they are on the Applications page. */
   matchesInProgress: number;
   dismissedMatches: number;
-  /** Every posting with a stage, by stage. */
-  stageCounts: { stage: Stage; count: number }[];
   /** Every job applied to, for "you applied here" next to a match. */
   applied: TrackedPosting[];
   /** Software and AI/ML jobs posted within a week that only the public list has. */

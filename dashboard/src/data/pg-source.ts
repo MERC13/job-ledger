@@ -1,6 +1,6 @@
 // The dashboard's reads from PostgreSQL. Every query is a text and its
 // values, run in one read-only transaction per call, as job_ledger_dashboard;
-// setStage, importJobs and addJob alone write, each in a transaction of its own.
+// setStage, undoStage, importJobs and addJob alone write, each in a transaction of its own.
 import "server-only";
 
 import { addDays, dayStart, DAY_MS, utcDay } from "../rules/schedule";
@@ -30,9 +30,11 @@ import {
   hasApplyDay,
   listEntryId,
   outsideJobId,
+  stateOf,
   TO_APPLY,
   type Stage,
   type StageChange,
+  type StageState,
 } from "../rules/stages";
 import { withSnapshot, withWrite, type Query } from "./db";
 import type { ConnectionSettings } from "./settings";
@@ -157,7 +159,7 @@ const LISTED = `
     l.posting_id as "postingId", l.company_name as company, l.title, l.location, l.url,
     l.apply_url as "applyUrl", l.preferred_location as "preferredLocation",
     l.term_not_stated as "termNotStated", l.not_publicly_listed as "notPubliclyListed",
-    l.not_decided_cause as "notDecidedCause", l.reason, l.first_seen_at as "firstSeenAt",
+    l.reason, l.first_seen_at as "firstSeenAt",
     least(p.vendor_date, p.first_seen_at) as "postedAt",
     l.decided_at as "decidedAt", coalesce(s.status, 'cleared') as stage`;
 
@@ -204,30 +206,18 @@ from (
 ) x
 where x.stage <> all($1::text[])`;
 
-const STAGE_COUNTS = `
-select s.status as stage, count(*)::int as count
-from (
-    select status from job_ledger.current_owner_status
-    union all
-    select s.status
-    from job_ledger.current_outside_status s
-    join job_ledger.outside_jobs j on j.outside_job_id = s.outside_job_id
-    where j.posting_id is null
-) s
-where s.status <> 'cleared'
-group by s.status
-order by s.status`;
-
 // The day of the latest application since the owner last took the status away.
-const APPLIED_ON = (posting: string) => `(
+const DAY_APPLIED = (log: "owner_status" | "outside_status", job: string, id: string) => `(
     select a.applied_on::text
-    from job_ledger.owner_status a
-    where a.posting_id = ${posting} and a.status = 'applied'
-        and a.owner_status_id > coalesce((
-            select max(c.owner_status_id) from job_ledger.owner_status c
-            where c.posting_id = ${posting} and c.status = 'cleared'), 0)
-    order by a.owner_status_id desc
+    from job_ledger.${log} a
+    where a.${job} = ${id} and a.status = 'applied'
+        and a.${log}_id > coalesce((
+            select max(c.${log}_id) from job_ledger.${log} c
+            where c.${job} = ${id} and c.status = 'cleared'), 0)
+    order by a.${log}_id desc
     limit 1)`;
+const APPLIED_ON = (posting: string) => DAY_APPLIED("owner_status", "posting_id", posting);
+const OUTSIDE_APPLIED_ON = (job: string) => DAY_APPLIED("outside_status", "outside_job_id", job);
 
 // Postings with a stage, and jobs from the owner's own lists that this tool
 // does not hold (A130). A job that is also a posting has its stages in
@@ -249,16 +239,7 @@ join job_ledger.boards b on b.board_id = p.board_id
 union all
 select
     'outside:' || j.outside_job_id, true, j.company, j.title, j.location, j.url, null,
-    true, s.status, (
-        select a.applied_on::text
-        from job_ledger.outside_status a
-        where a.outside_job_id = j.outside_job_id and a.status = 'applied'
-            and a.outside_status_id > coalesce((
-                select max(c.outside_status_id) from job_ledger.outside_status c
-                where c.outside_job_id = j.outside_job_id and c.status = 'cleared'), 0)
-        order by a.outside_status_id desc
-        limit 1),
-    j.note, s.recorded_at, s.outside_status_id
+    true, s.status, ${OUTSIDE_APPLIED_ON("j.outside_job_id")}, j.note, s.recorded_at, s.outside_status_id
 from job_ledger.current_outside_status s
 join job_ledger.outside_jobs j on j.outside_job_id = s.outside_job_id
 where j.posting_id is null`;
@@ -272,7 +253,11 @@ from (${TRACKED}) t
 where t.stage <> 'cleared'
 order by t."updatedAt" desc, t."appliedOn" desc nulls last, t.change desc, t."postingId"`;
 
-const POSTING_EXISTS = `select 1 as found from job_ledger.postings p where p.posting_id = $1`;
+const POSTING_STATE = `
+select coalesce(s.status, 'cleared') as stage, ${APPLIED_ON("p.posting_id")} as "appliedOn"
+from job_ledger.postings p
+left join job_ledger.current_owner_status s on s.posting_id = p.posting_id
+where p.posting_id = $1`;
 
 // One new row, and none when the stage and the day are already the stored ones.
 const SET_STAGE = `
@@ -284,8 +269,10 @@ where p.posting_id = $1
     and (coalesce(s.status, 'cleared'), s.applied_on) is distinct from ($2::text, $3::date)
 returning owner_status_id::text as id`;
 
-const OUTSIDE_EXISTS = `
-select 1 as found from job_ledger.outside_jobs j
+const OUTSIDE_STATE = `
+select coalesce(s.status, 'cleared') as stage, ${OUTSIDE_APPLIED_ON("j.outside_job_id")} as "appliedOn"
+from job_ledger.outside_jobs j
+left join job_ledger.current_outside_status s on s.outside_job_id = j.outside_job_id
 where j.outside_job_id = $1::bigint and j.posting_id is null`;
 
 const SET_OUTSIDE_STAGE = `
@@ -696,8 +683,6 @@ from job_ledger.current_ratings r
 join job_ledger.postings p on p.posting_id = r.posting_id
 where r.posting_id = $1`;
 
-const POSTING_APPLIED_ON = `select ${APPLIED_ON("$1")} as "appliedOn"`;
-
 interface RatingColumns {
   experience: number | null;
   experienceReason: string | null;
@@ -790,33 +775,79 @@ async function addOne(
   return row?.id;
 }
 
-/** Sets the stage of a job that only the public list has, which makes it a tracked job. */
-async function setListedStage(
+/** Every job with a stage, the latest change first. */
+async function trackedJobs(query: Query): Promise<TrackedPosting[]> {
+  const jobs = await query<TrackedPosting>(APPLICATIONS);
+  return jobs.map((job) => ({ ...job, ...stateOf(job.stage, job.appliedOn) }));
+}
+
+/** Where a job's stages are stored: with its posting, or with the owner's own job. */
+type Tracked = { kind: "posting" | "outside"; id: string };
+
+type Entry = ListEntry & { id: string | null; postingId: string | null };
+
+function trackedAs(entry: Entry | undefined): Tracked | null {
+  if (entry?.postingId != null) {
+    return { kind: "posting", id: entry.postingId };
+  }
+  return entry?.id != null ? { kind: "outside", id: entry.id } : null;
+}
+
+/** The job's state now; undefined when it is not stored. */
+async function stateIn(query: Query, { kind, id }: Tracked): Promise<StageState | undefined> {
+  const [row] = await query<StageState>(kind === "posting" ? POSTING_STATE : OUTSIDE_STATE, [id]);
+  return row === undefined ? undefined : stateOf(row.stage, row.appliedOn);
+}
+
+/**
+ * Stores stages of one job in order, in the caller's transaction. A job that
+ * only the public list has becomes a tracked one with its first stage. With
+ * "expected", nothing is stored when the job is no longer in that state.
+ */
+async function storeStages(
   query: Query,
-  entryId: string,
-  change: StageChange,
+  postingId: string,
+  steps: readonly StageState[],
+  expected: StageState | null,
 ): Promise<SetStageOutcome> {
-  type Entry = ListEntry & { id: string | null; postingId: string | null };
-  const [entry] = await query<Entry>(LIST_ENTRY, [entryId]);
-  if (entry === undefined) {
-    return "unknown_posting";
-  }
-  let id = entry.id;
-  if (id === null) {
-    if (change.stage === "cleared") {
-      return "unchanged";
+  const outside = outsideJobId(postingId);
+  const entryId = listEntryId(postingId);
+  let job: Tracked | null =
+    outside === null ? { kind: "posting", id: postingId } : { kind: "outside", id: outside };
+  let entry: Entry | undefined;
+  if (entryId !== null) {
+    [entry] = await query<Entry>(LIST_ENTRY, [entryId]);
+    if (entry === undefined) {
+      return { state: "unknown_posting" };
     }
-    id =
-      (await addOne(query, jobFromEntry(entry, change), null, "simplify")) ??
-      // Two clicks at once: the other one's row, now that it is there.
-      (await query<Entry>(LIST_ENTRY, [entryId]))[0]?.id ??
-      null;
+    job = trackedAs(entry);
   }
-  const stored = await query<{ id: string }>(
-    entry.postingId === null ? SET_OUTSIDE_STAGE : SET_STAGE,
-    [entry.postingId ?? id, change.stage, change.appliedOn],
-  );
-  return stored.length > 0 ? "saved" : "unchanged";
+  const before = job === null ? stateOf("cleared", null) : await stateIn(query, job);
+  if (before === undefined) {
+    return { state: "unknown_posting" };
+  }
+  if (expected !== null && (before.stage !== expected.stage || before.appliedOn !== expected.appliedOn)) {
+    return { state: "changed_since", now: before };
+  }
+  const first = steps.find((step) => step.stage !== "cleared");
+  if (job === null && entry !== undefined && entryId !== null && first !== undefined) {
+    const id = await addOne(query, jobFromEntry(entry, first), null, "simplify");
+    job =
+      id !== undefined
+        ? { kind: "outside", id }
+        : // Two clicks at once: the other one's row, now that it is there.
+          trackedAs((await query<Entry>(LIST_ENTRY, [entryId]))[0]);
+  }
+  if (job === null) {
+    return { state: "unchanged", before, after: before };
+  }
+  let stored = 0;
+  for (const { stage, appliedOn } of steps) {
+    const statement = job.kind === "posting" ? SET_STAGE : SET_OUTSIDE_STAGE;
+    stored += (await query<{ id: string }>(statement, [job.id, stage, appliedOn])).length;
+  }
+  const after = (await stateIn(query, job)) ?? before;
+  return { state: stored > 0 ? "saved" : "unchanged", before, after };
 }
 
 export class PgSource implements DashboardSource {
@@ -854,8 +885,7 @@ export class PgSource implements DashboardSource {
       const [leftOut] = await query<{ dismissed: number; inProgress: number }>(MATCHES_LEFT_OUT, [
         TO_APPLY,
       ]);
-      const stageCounts = await query<{ stage: Stage; count: number }>(STAGE_COUNTS);
-      const tracked = await query<TrackedPosting>(APPLICATIONS);
+      const tracked = await trackedJobs(query);
       const notJudgedCounts = await query<UndecidedCount>(NOT_JUDGED_COUNTS);
       const [listed] = await query<{ count: number }>(LISTED_SINCE, [
         TO_APPLY,
@@ -871,7 +901,6 @@ export class PgSource implements DashboardSource {
         matches: matches.map(matchOf),
         matchesInProgress: leftOut?.inProgress ?? 0,
         dismissedMatches: leftOut?.dismissed ?? 0,
-        stageCounts,
         applied: tracked.filter((each) => hasApplyDay(each.stage)),
         listedThisWeek: listed?.count ?? 0,
         notJudgedCounts,
@@ -1065,44 +1094,37 @@ export class PgSource implements DashboardSource {
       );
       const events = await query<PostingEvent>(POSTING_EVENTS, [postingId]);
       const ownerStatuses = await query<OwnerStatusRow>(OWNER_STATUSES, [postingId]);
-      const [applied] = await query<{ appliedOn: string | null }>(POSTING_APPLIED_ON, [postingId]);
+      const state = await stateIn(query, { kind: "posting", id: postingId });
       const [rated] = await query<RatingColumns>(POSTING_RATING, [postingId]);
       return {
         posting,
         decisions,
         events,
         ownerStatuses,
-        appliedOn: applied?.appliedOn ?? null,
+        appliedOn: state?.appliedOn ?? null,
         rating: rated === undefined ? null : ratingOf(rated),
       };
     });
   }
 
   applications(): Promise<TrackedPosting[]> {
-    return this.read((query) => query<TrackedPosting>(APPLICATIONS));
+    return this.read(trackedJobs);
   }
 
-  setStage(change: StageChange): Promise<SetStageOutcome> {
-    const outside = outsideJobId(change.postingId);
-    const id = outside ?? change.postingId;
-    const entryId = listEntryId(change.postingId);
-    return withWrite(this.key, this.settings, async (query) => {
-      if (entryId !== null) {
-        return setListedStage(query, entryId, change);
-      }
-      const [found] = await query<{ found: number }>(
-        outside === null ? POSTING_EXISTS : OUTSIDE_EXISTS,
-        [id],
-      );
-      if (found === undefined) {
-        return "unknown_posting";
-      }
-      const stored = await query<{ id: string }>(
-        outside === null ? SET_STAGE : SET_OUTSIDE_STAGE,
-        [id, change.stage, change.appliedOn],
-      );
-      return stored.length > 0 ? "saved" : "unchanged";
-    });
+  setStage({ postingId, stage, appliedOn }: StageChange): Promise<SetStageOutcome> {
+    return withWrite(this.key, this.settings, (query) =>
+      storeStages(query, postingId, [{ stage, appliedOn }], null),
+    );
+  }
+
+  undoStage(
+    postingId: string,
+    steps: readonly StageState[],
+    expected: StageState,
+  ): Promise<SetStageOutcome> {
+    return withWrite(this.key, this.settings, (query) =>
+      storeStages(query, postingId, steps, expected),
+    );
   }
 
   planJobs(jobs: readonly OutsideJob[]): Promise<PlannedJob[]> {

@@ -48,7 +48,7 @@ export function MatchList({
               margin={
                 <>
                   <strong
-                    title={`experience ${points.experience} + chance ${points.chance} + recent ${points.recent} + preferred location ${points.preferred}`}
+                    title={`experience ${points.experience} + chance ${points.chance} + recent ${points.recent} + preferred place ${points.preferred}`}
                   >
                     {points.total}
                     <span className="unseen"> points,</span>

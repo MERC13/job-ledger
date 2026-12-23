@@ -2,11 +2,13 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  dayToSave,
   GROUPS,
   isApplyDay,
   MENU,
   OFFERED,
   stageChangeFrom,
+  stageUndoFrom,
   STAGES,
   TO_APPLY,
   undoSteps,
@@ -48,17 +50,27 @@ describe("the stages", () => {
     expect(MENU.flatMap((group) => group.stages).sort()).toEqual([...OFFERED].sort());
   });
 
-  it("offer only other stages as the usual next ones, and none after the end", () => {
-    for (const stage of Object.keys(STAGES) as Stage[]) {
-      expect(usualNext(stage), stage).not.toContain(stage);
-      expect(usualNext(stage).every((next) => OFFERED.includes(next)), stage).toBe(true);
-    }
-    for (const stage of TO_APPLY) {
-      expect(usualNext(stage), stage).toEqual(["applied", "dismissed"]);
-    }
-    for (const stage of ["rejected", "withdrawn", "offer_accepted", "offer_declined", "dismissed"] as const) {
-      expect(usualNext(stage), stage).toEqual([]);
-    }
+  it.each([
+    ["cleared", ["applied", "dismissed"]],
+    ["interested", ["applied", "dismissed"]],
+    ["shortlisted", ["applied", "dismissed"]],
+    ["applied", ["oa_todo", "rejected"]],
+    ["oa_todo", ["oa_done"]],
+    ["oa_done", ["interview_upcoming", "rejected"]],
+    // The first or the third: the menu has them all.
+    ["interview_upcoming", []],
+    ["interview_1_done", ["interview_upcoming", "rejected"]],
+    ["interview_2_done", ["interview_upcoming", "rejected"]],
+    ["interview_3_done", ["offer_waiting", "rejected"]],
+    ["offer_waiting", ["offer_given", "rejected"]],
+    ["offer_given", ["offer_accepted", "offer_declined"]],
+    ["offer_accepted", []],
+    ["offer_declined", []],
+    ["rejected", []],
+    ["withdrawn", []],
+    ["dismissed", []],
+  ] as [Stage, Stage[]][])("offer after %s, as buttons, %j", (stage, next) => {
+    expect(usualNext(stage)).toEqual(next);
   });
 
   it("never offer the one that asks for a prep packet", () => {
@@ -129,6 +141,24 @@ describe("a change from the browser", () => {
   });
 });
 
+describe("the day saved with a stage", () => {
+  const today = "2027-01-15";
+
+  it("is today for a job not applied to until now, and only for that stage", () => {
+    for (const stage of [...TO_APPLY, "dismissed"] as const) {
+      expect(dayToSave("applied", { stage, appliedOn: null }, today), stage).toBe(today);
+    }
+    expect(dayToSave("oa_todo", { stage: "interested", appliedOn: null }, today)).toBeNull();
+    expect(dayToSave("rejected", { stage: "applied", appliedOn: "2027-01-05" }, today)).toBeNull();
+  });
+
+  it("is kept when it is known, and never made up when it is not", () => {
+    expect(dayToSave("applied", { stage: "rejected", appliedOn: "2027-01-05" }, today)).toBe("2027-01-05");
+    expect(dayToSave("applied", { stage: "rejected", appliedOn: null }, today)).toBeNull();
+    expect(dayToSave("applied", { stage: "oa_todo", appliedOn: null }, today)).toBeNull();
+  });
+});
+
 describe("undoing a change", () => {
   const day = "2027-01-10";
   const none = { stage: "cleared", appliedOn: null } as const;
@@ -156,6 +186,18 @@ describe("undoing a change", () => {
     expect(undoSteps(none, today)).toEqual([none]);
   });
 
+  it("says in one row that an application has no day, or another one", () => {
+    const undated = { stage: "applied", appliedOn: null } as const;
+    const dated = { stage: "applied", appliedOn: day } as const;
+    expect(undoSteps(undated, dated)).toEqual([undated]);
+    expect(undoSteps(dated, { stage: "applied", appliedOn: "2027-01-12" })).toEqual([dated]);
+    expect(undoSteps(dated, none)).toEqual([dated]);
+  });
+
+  it("is not offered when nothing changed", () => {
+    expect(undoSteps({ stage: "applied", appliedOn: day }, { stage: "applied", appliedOn: day })).toEqual([]);
+  });
+
   it("stores the day again when the stage was taken away, which forgets it", () => {
     expect(undoSteps({ stage: "rejected", appliedOn: day }, { stage: "cleared", appliedOn: day })).toEqual([
       { stage: "applied", appliedOn: day },
@@ -175,5 +217,40 @@ describe("undoing a change", () => {
         expect(stageChangeFrom({ postingId: ID, ...step }, NOW), stage).toEqual({ postingId: ID, ...step });
       }
     }
+  });
+});
+
+describe("an undo from the browser", () => {
+  const before = { stage: "interested", appliedOn: null };
+  const after = { stage: "applied", appliedOn: "2027-01-15" };
+
+  it("is taken with what to save for it", () => {
+    expect(stageUndoFrom({ postingId: ID, before, after, steps: ["x"] }, NOW)).toEqual({
+      postingId: ID,
+      before,
+      after,
+      steps: [{ stage: "cleared", appliedOn: null }, before],
+    });
+  });
+
+  it.each([
+    null,
+    "undo",
+    {},
+    { postingId: ID, before },
+    { postingId: ID, before, after: null },
+    { postingId: "", before, after },
+    { postingId: 7, before, after },
+    { postingId: ID, before: { stage: "hired", appliedOn: null }, after },
+    { postingId: ID, before: { stage: "toString", appliedOn: null }, after },
+    { postingId: ID, before: { stage: "interested" }, after },
+    { postingId: ID, before: { stage: "applied", appliedOn: "2027-02-30" }, after },
+    { postingId: ID, before, after: { stage: "applied", appliedOn: "2027-02-30" } },
+    { postingId: ID, before, after: { stage: "applied", appliedOn: 20270115 } },
+    // The site cannot store it, and nothing changed.
+    { postingId: ID, before: { stage: "shortlisted", appliedOn: null }, after },
+    { postingId: ID, before: after, after },
+  ])("is refused when it is %j", (input) => {
+    expect(stageUndoFrom(input, NOW)).toBeNull();
   });
 });

@@ -6,10 +6,13 @@
 import { useOptimistic, useState, useTransition } from "react";
 
 import { saveStage } from "../app/actions";
-import type { Stage, StageState } from "../rules/stages";
+import { stateOf, type Stage, type StageResult, type StageState } from "../rules/stages";
 import { useSavedNotice } from "./saved-notice";
 
-const NO_ANSWER = "Not saved: the site did not answer. Try again.";
+const NO_ANSWER: StageResult = {
+  saved: false,
+  message: "Not saved: the site did not answer. Try again.",
+};
 
 /** Today's date where the browser is, as the day an application was sent. */
 export function localDay(): string {
@@ -39,19 +42,15 @@ export function useSaveStage(job: TrackedJob) {
   /** "day" is the day of the application, for the stage "applied" only. */
   function save(next: Stage, day: string | null): void {
     setProblem(null);
-    const before = { stage, appliedOn };
-    const after = { stage: next, appliedOn: day ?? appliedOn };
     startTransition(async () => {
-      show(after);
-      let message: string | null = NO_ANSWER;
-      try {
-        message = (await saveStage({ postingId, stage: next, appliedOn: day })).message;
-      } catch {
-        // The message above says it; nothing about the failure is known here.
-      }
-      setProblem(message);
-      if (message === null) {
-        notify({ postingId, name: nameOf(job), before, after });
+      show(stateOf(next, next === "applied" ? day : appliedOn));
+      // Nothing is known here about why a call got no answer.
+      const result = await saveStage({ postingId, stage: next, appliedOn: day }).catch(() => NO_ANSWER);
+      if (result.saved) {
+        // What the database had, not this page: it can be older than that.
+        notify({ postingId, name: nameOf(job), before: result.before, after: result.after });
+      } else {
+        setProblem(result.message);
       }
     });
   }

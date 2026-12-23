@@ -36,8 +36,9 @@ const load = cache(async (written: string) => {
 });
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
-  const loaded = await load((await params).id);
-  return { title: (loaded.state === "ready" ? loaded.data?.posting.title : null) ?? "Job" };
+  // A read that fails is the page's to report; the tab only needs a name.
+  const loaded = await load((await params).id).catch(() => null);
+  return { title: (loaded?.state === "ready" ? loaded.data?.posting.title : null) ?? "Job" };
 }
 
 export default async function PostingPage({ params }: Props) {
@@ -122,7 +123,7 @@ export default async function PostingPage({ params }: Props) {
       </div>
       {stage === "applied" ? (
         <p>
-          Applied: <ApplyDay job={tracked} text={appliedOn ?? "add the day"} />
+          Applied: <ApplyDay job={tracked} now={new Date()} />
         </p>
       ) : null}
 

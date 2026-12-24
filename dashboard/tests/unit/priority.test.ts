@@ -1,4 +1,4 @@
-// The order of the matches and the views (A127).
+// The order of the jobs and the views (A127 and A140).
 import { describe, expect, it } from "vitest";
 
 import {
@@ -18,6 +18,7 @@ const NOW = new Date("2027-01-15T20:00:00Z");
 
 function match(postingId: string, days: number, scores: [number, number] | null, preferredLocation = false) {
   return {
+    source: "match" as const,
     postingId,
     postedAt: new Date(NOW.getTime() - days * 86_400_000),
     preferredLocation,
@@ -35,6 +36,14 @@ function match(postingId: string, days: number, scores: [number, number] | null,
   };
 }
 
+/** A job of the public list with these scores. */
+function listed(postingId: string, days: number, scores: [number, number] | null, preferredLocation = false) {
+  const { postedAt } = match(postingId, days, null);
+  const rough =
+    scores === null ? null : { fits: true, experience: scores[0], chance: scores[1], reason: "Why." };
+  return { source: "list" as const, postingId, postedAt, preferredLocation, rough };
+}
+
 const ids = (items: { postingId: string }[]) => items.map((item) => item.postingId);
 
 describe("the points", () => {
@@ -45,12 +54,26 @@ describe("the points", () => {
       chance: 40,
       recent: 10,
       preferred: 10,
+      rough: 0,
     });
     expect(pointsOf(match("a", 200, [1, 1]), NOW).total).toBe(16);
   });
 
   it("count an unrated match as 3 and 3", () => {
     expect(pointsOf(match("a", 0, null), NOW)).toEqual(pointsOf(match("a", 0, [3, 3]), NOW));
+  });
+
+  it("are 8 fewer for a rough score, with or without one yet", () => {
+    expect(pointsOf(listed("a", 0, [5, 5], true), NOW)).toEqual({
+      total: 92,
+      experience: 40,
+      chance: 40,
+      recent: 10,
+      preferred: 10,
+      rough: 8,
+    });
+    expect(pointsOf(listed("a", 200, [1, 1]), NOW).total).toBe(8);
+    expect(pointsOf(listed("a", 0, null), NOW)).toEqual(pointsOf(listed("a", 0, [3, 3]), NOW));
   });
 
   it("fade with age, evenly over 90 days, and never by more than 10", () => {
@@ -80,6 +103,20 @@ describe("the order", () => {
     expect(ids(list)).toEqual(["a", "b", "c", "d"]);
   });
 
+  it("puts a match before a listed job with the same numbers, and a better listed job before both", () => {
+    const list = [listed("a", 0, [4, 4]), listed("b", 0, [5, 5]), match("c", 0, [4, 4])];
+    expect(ids(sorted(list, "best", NOW))).toEqual(["b", "c", "a"]);
+    expect(ids(sorted(list, "experience", NOW))).toEqual(["b", "c", "a"]);
+    expect(ids(sorted(list, "chance", NOW))).toEqual(["b", "c", "a"]);
+  });
+
+  it("gives a tie to the match, however new the listed job is", () => {
+    const list = [listed("a", 0, [4, 4]), match("b", 72, [4, 4])];
+    expect(list.map((job) => pointsOf(job, NOW).total)).toEqual([66, 66]);
+    expect(ids(sorted(list, "best", NOW))).toEqual(["b", "a"]);
+    expect(ids(sorted(list, "newest", NOW))).toEqual(["a", "b"]);
+  });
+
   it("is the same whatever order equal postings come in", () => {
     const list = [match("b", 1, null), match("a", 1, null)];
     expect(ids(sorted(list, "best", NOW))).toEqual(["a", "b"]);
@@ -95,13 +132,17 @@ describe("the views", () => {
     match("old-good", 95, [2, 4]),
     match("old-poor", 95, [5, 2]),
     match("old-unrated", 95, null),
+    listed("listed-new", 1, [1, 1]),
+    listed("listed-good", 8, [1, 3]),
+    listed("listed-poor", 8, [5, 2]),
+    listed("listed-unscored", 8, null),
   ];
   const seen = (view: "all" | "new" | "catch-up") => ids(list.filter((item) => inView(item, view, NOW)));
 
   it("show everything, the last week, or older jobs with a decent chance", () => {
-    expect(seen("all")).toHaveLength(6);
-    expect(seen("new")).toEqual(["today", "six"]);
-    expect(seen("catch-up")).toEqual(["seven", "old-good", "old-unrated"]);
+    expect(seen("all")).toHaveLength(10);
+    expect(seen("new")).toEqual(["today", "six", "listed-new"]);
+    expect(seen("catch-up")).toEqual(["seven", "old-good", "old-unrated", "listed-good", "listed-unscored"]);
   });
 
   it("are read from the address, and anything else is the usual one", () => {
@@ -110,6 +151,8 @@ describe("the views", () => {
     expect([parseView("x"), parseView(undefined), parseSort("x")]).toEqual(["all", "all", "best"]);
     expect(todayHref("all", "best")).toBe("/");
     expect(todayHref("catch-up", "chance")).toBe("/?show=catch-up&sort=chance");
+    expect(todayHref("all", "best", 1)).toBe("/");
+    expect(todayHref("new", "best", 3)).toBe("/?show=new&page=3");
   });
 });
 

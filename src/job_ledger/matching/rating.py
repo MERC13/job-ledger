@@ -29,6 +29,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Any, Protocol
 
 from job_ledger.claude.budget import (
@@ -59,7 +60,7 @@ INSTRUCTIONS_REVISION = 1
 EFFORT = "medium"
 # Thinking and the answer together.
 MAX_TOKENS = 4_000
-# No rating is started after this long: the job has 90 minutes for everything.
+# No rating is started after this long: the job has 110 minutes for everything.
 TIME_LIMIT = timedelta(minutes=10)
 SCORES = (1, 2, 3, 4, 5)
 # A reason must be shorter than this, as the database holds it.
@@ -147,7 +148,10 @@ class RatingRow:
 
 @dataclass(frozen=True)
 class RateSettings:
-    """What rating needs from the environment. The secrets are left out of the repr."""
+    """What rating the matches, or the public list's jobs (rough.py), needs from the environment.
+
+    The secrets are left out of the repr.
+    """
 
     model: str
     limits: Limits
@@ -196,10 +200,14 @@ class RatingStore(CallStore, Protocol):
 
 def rate_settings(match: MatchSettings, environ: Mapping[str, str]) -> RateSettings:
     """Rating's settings: matching's model, budget, key and profile, with its own run cap."""
+    return settings_with_cap(match, rate_run_cap_from_env(environ))
+
+
+def settings_with_cap(match: MatchSettings, run_cap: Decimal) -> RateSettings:
     budget = match.limits.budget
     return RateSettings(
         model=match.model,
-        limits=Limits(rate_run_cap_from_env(environ), budget, share=budget, share_clamped=False),
+        limits=Limits(run_cap, budget, share=budget, share_clamped=False),
         profile_fp=match.profile_fp,
         preferences_fp=match.preferences_fp,
         profile_text=match.profile_text,
@@ -211,10 +219,12 @@ def rate_settings(match: MatchSettings, environ: Mapping[str, str]) -> RateSetti
 # --- the request and its answer ------------------------------------------------------
 
 
-def system_blocks(profile_text: str, prefs: Preferences) -> tuple[Mapping[str, Any], ...]:
-    """The fixed prefix, which the API caches between the postings of a run."""
+def system_blocks(
+    instructions: str, profile_text: str, prefs: Preferences
+) -> tuple[Mapping[str, Any], ...]:
+    """The fixed prefix, which the API caches between the calls of a run."""
     return (
-        {"type": "text", "text": INSTRUCTIONS},
+        {"type": "text", "text": instructions},
         {"type": "text", "text": f"<preferences>\n{prompt_view(prefs)}\n</preferences>"},
         {
             "type": "text",
@@ -268,8 +278,12 @@ def rater_version(model: str, profile_fp: str, preferences_fp: str) -> str:
         "profile": profile_fp,
         "preferences": preferences_fp,
     }
+    return fingerprint(RATER_VERSION_PREFIX, parts)
+
+
+def fingerprint(prefix: str, parts: Mapping[str, Any]) -> str:
     payload = json.dumps(parts, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return f"{RATER_VERSION_PREFIX}:{hashlib.sha256(payload.encode('utf-8')).hexdigest()}"
+    return f"{prefix}:{hashlib.sha256(payload.encode('utf-8')).hexdigest()}"
 
 
 def raters_alike(
@@ -362,7 +376,7 @@ class _Run(MeteredRun):
         rater = (settings.model, settings.profile_fp, settings.preferences_fp)
         self.version = rater_version(*rater)
         self.alike = raters_alike(*rater, self.store.profile_fingerprints())
-        self.system = system_blocks(settings.profile_text, settings.preferences)
+        self.system = system_blocks(INSTRUCTIONS, settings.profile_text, settings.preferences)
         self.lower = lower_bound_usd(settings.model, MAX_TOKENS)
         self.requests = 0
         self.stored: list[RatingRow] = []

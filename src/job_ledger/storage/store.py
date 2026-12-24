@@ -13,7 +13,10 @@ from job_ledger.storage.decisions import PgDecisions
 from job_ledger.storage.prep import PgPrep
 from job_ledger.storage.ratings import PgRatings
 from job_ledger.storage.retention import PgRetention
+from job_ledger.storage.rough import PgRoughRatings
 
 
-class PgStore(PgBoards, PgDecisions, PgPrep, PgApplications, PgRatings, PgRetention):
+class PgStore(
+    PgBoards, PgDecisions, PgPrep, PgApplications, PgRatings, PgRoughRatings, PgRetention
+):
     """Everything the pipeline stores, through one connection. Each part is in its own file."""

@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { OutsideJob } from "../../src/rules/outside";
-import type { StageChange } from "../../src/rules/stages";
+import { hasApplyDay, type StageChange } from "../../src/rules/stages";
 import { NOW, P } from "./seed";
 import { NO_DATABASE, useSite } from "./site";
 
@@ -89,7 +89,7 @@ describe.skipIf(NO_DATABASE)("jobs from the owner's own list", () => {
     expect(today.matches.map((item) => item.postingId)).not.toContain(P.firmware);
     expect(await inStageApplied()).toBe(before + 3);
     // Applied to, whatever came after; not the ones only saved.
-    const applied = today.applied.map((item) => item.title);
+    const applied = today.tracked.filter((item) => hasApplyDay(item.stage)).map((item) => item.title);
     expect(applied).toEqual(
       expect.arrayContaining(["Role applied Intern", "Role rejected Intern", "Role undated Intern", "Firmware Intern"]),
     );

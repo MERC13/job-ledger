@@ -1,8 +1,10 @@
-// Which match to apply to first (SPEC.md, 2.7 and A127): Claude's two
+// Which job to apply to first (SPEC.md, 2.7, A127 and A140): Claude's two
 // estimates, a little for how recent the posting is, and the owner's preferred
-// places. Every match that is still open is listed, however old: the owner is
-// catching up on the season, so age moves a posting by 10 points at most.
+// places. Every job that is still open is listed, however old: the owner is
+// catching up on the season, so age moves a posting by 10 points at most. A
+// job of the public list gives up a few points, as nobody read its posting.
 
+import type { RoughScore } from "../data/public-list";
 import type { Rating } from "../data/ratings";
 import type { OpenMatch } from "../data/today";
 import { DAY_MS } from "./schedule";
@@ -13,8 +15,10 @@ export const POINTS_PER_STEP = 8;
 export const RECENT_POINTS = 10;
 export const RECENT_DAYS = 90;
 export const PREFERRED_POINTS = 10;
-/** The scores a match counts with until it is rated: the middle. */
+/** The scores a job counts with until it has some: the middle. */
 export const UNRATED_SCORE = 3;
+/** What a job of the public list gives up, one step of a score: nobody read its posting. */
+export const ROUGH_POINTS = 8;
 /** A posting is new for a week; after that it is one to catch up on. */
 export const NEW_DAYS = 7;
 /** The lowest chance that still makes an older posting worth catching up on. */
@@ -26,6 +30,8 @@ export interface Points {
   chance: number;
   recent: number;
   preferred: number;
+  /** What a rough score gives up; 0 for a match. */
+  rough: number;
 }
 
 /** Whole days since the posting went up; 0 for a date still to come. */
@@ -38,17 +44,25 @@ export function ageText(postedAt: Date, now: Date): string {
   return days === 0 ? "today" : days === 1 ? "1 day ago" : `${days} days ago`;
 }
 
-type Ranked = Pick<OpenMatch, "postingId" | "postedAt" | "preferredLocation"> & {
-  rating: Rating | null;
-};
+/** What the order needs of a match, or of a job of the public list. */
+type Ranked = Pick<OpenMatch, "postingId" | "postedAt" | "preferredLocation"> &
+  ({ source: "match"; rating: Rating | null } | { source: "list"; rough: RoughScore | null });
 
-export function pointsOf(posting: Ranked, now: Date): Points {
-  const experience = POINTS_PER_STEP * (posting.rating?.experience ?? UNRATED_SCORE);
-  const chance = POINTS_PER_STEP * (posting.rating?.chance ?? UNRATED_SCORE);
-  const left = Math.max(0, 1 - ageInDays(posting.postedAt, now) / RECENT_DAYS);
+/** The two scores of a job, or null while it has none. */
+export function scoresOf(job: Ranked): { experience: number; chance: number } | null {
+  return job.source === "match" ? job.rating : job.rough;
+}
+
+export function pointsOf(job: Ranked, now: Date): Points {
+  const scores = scoresOf(job);
+  const experience = POINTS_PER_STEP * (scores?.experience ?? UNRATED_SCORE);
+  const chance = POINTS_PER_STEP * (scores?.chance ?? UNRATED_SCORE);
+  const left = Math.max(0, 1 - ageInDays(job.postedAt, now) / RECENT_DAYS);
   const recent = Math.round(RECENT_POINTS * left);
-  const preferred = posting.preferredLocation ? PREFERRED_POINTS : 0;
-  return { total: experience + chance + recent + preferred, experience, chance, recent, preferred };
+  const preferred = job.preferredLocation ? PREFERRED_POINTS : 0;
+  const rough = job.source === "list" ? ROUGH_POINTS : 0;
+  const total = experience + chance + recent + preferred - rough;
+  return { total, experience, chance, recent, preferred, rough };
 }
 
 export const VIEWS = ["all", "new", "catch-up"] as const;
@@ -59,15 +73,16 @@ export const VIEW_LABELS: Record<View, string> = {
   "catch-up": "Catch up",
 };
 
-export function inView(posting: Ranked, view: View, now: Date): boolean {
+export function inView(job: Ranked, view: View, now: Date): boolean {
   if (view === "all") {
     return true;
   }
-  const isNew = ageInDays(posting.postedAt, now) < NEW_DAYS;
+  const isNew = ageInDays(job.postedAt, now) < NEW_DAYS;
   if (view === "new") {
     return isNew;
   }
-  return !isNew && (posting.rating === null || posting.rating.chance >= DECENT_CHANCE);
+  const scores = scoresOf(job);
+  return !isNew && (scores === null || scores.chance >= DECENT_CHANCE);
 }
 
 export const SORTS = ["best", "newest", "experience", "chance"] as const;
@@ -79,15 +94,15 @@ export const SORT_LABELS: Record<Sort, string> = {
   chance: "Chance",
 };
 
-/** The postings in the chosen order; equal ones by total, then newest, then ID. */
-export function sorted<T extends Ranked>(postings: readonly T[], sort: Sort, now: Date): T[] {
-  const keyed = postings.map((posting) => ({ posting, points: pointsOf(posting, now) }));
+/** The jobs in the chosen order; equal ones by total, then matches first, then newest, then ID. */
+export function sorted<T extends Ranked>(jobs: readonly T[], sort: Sort, now: Date): T[] {
+  const keyed = jobs.map((job) => ({ job, points: pointsOf(job, now) }));
   const first = (item: (typeof keyed)[number]): number => {
     switch (sort) {
       case "best":
         return item.points.total;
       case "newest":
-        return item.posting.postedAt.getTime();
+        return item.job.postedAt.getTime();
       case "experience":
         return item.points.experience;
       case "chance":
@@ -98,10 +113,11 @@ export function sorted<T extends Ranked>(postings: readonly T[], sort: Sort, now
     (a, b) =>
       first(b) - first(a) ||
       b.points.total - a.points.total ||
-      b.posting.postedAt.getTime() - a.posting.postedAt.getTime() ||
-      (a.posting.postingId < b.posting.postingId ? -1 : 1),
+      a.points.rough - b.points.rough ||
+      b.job.postedAt.getTime() - a.job.postedAt.getTime() ||
+      (a.job.postingId < b.job.postingId ? -1 : 1),
   );
-  return keyed.map((item) => item.posting);
+  return keyed.map((item) => item.job);
 }
 
 function oneOf<T extends string>(allowed: readonly T[], value: string | undefined, usual: T): T {
@@ -116,11 +132,12 @@ export function parseSort(value: string | undefined): Sort {
   return oneOf(SORTS, value, "best");
 }
 
-/** The address of Today with a view and an order, without the usual ones. */
-export function todayHref(view: View, sort: Sort): string {
+/** The address of Apply next with a view and an order, without the usual ones; a change starts at page 1. */
+export function todayHref(view: View, sort: Sort, page = 1): string {
   const params = new URLSearchParams();
   if (view !== "all") params.set("show", view);
   if (sort !== "best") params.set("sort", sort);
+  if (page > 1) params.set("page", String(page));
   const text = params.toString();
   return text === "" ? "/" : `/?${text}`;
 }

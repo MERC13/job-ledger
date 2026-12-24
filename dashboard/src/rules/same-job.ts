@@ -15,6 +15,16 @@ export function companyKeys(name: string): string[] {
   return [...new Set(parts)];
 }
 
+/**
+ * A job's role under each name of its company. Two jobs with one of these in
+ * common are the same role at the same company, so a map of them finds a job's
+ * twins without comparing every pair.
+ */
+export function roleKeys({ company, title }: { company: string; title: string }): string[] {
+  const role = title.toLowerCase().replace(/[^\p{L}\p{N}+#]+/gu, " ").trim();
+  return companyKeys(company).map((key) => `${key}|${role}`);
+}
+
 /** Whether two jobs are one: the same link, or the same role under one of the company's names. */
 export function sameJob(
   one: { company: string; title: string; url: string | null },
@@ -23,9 +33,8 @@ export function sameJob(
   if (one.url !== null && one.url === other.url) {
     return true;
   }
-  const role = (title: string) => title.toLowerCase().replace(/[^\p{L}\p{N}+#]+/gu, " ").trim();
-  const names = new Set(companyKeys(other.company));
-  return role(one.title) === role(other.title) && companyKeys(one.company).some((key) => names.has(key));
+  const keys = new Set(roleKeys(other));
+  return roleKeys(one).some((key) => keys.has(key));
 }
 
 /** Finds the applications to a company, the latest day first, by any name it goes by. */

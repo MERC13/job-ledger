@@ -72,7 +72,7 @@ log = logging.getLogger(__name__)
 
 PURPOSE = "matching"
 # Model calls stop after this long, so a slow model cannot run into the
-# job's own time limit (90 minutes).
+# job's own time limit (110 minutes).
 TIME_LIMIT = timedelta(minutes=20)
 # Free rows are written in batches of this many.
 BATCH_SIZE = 1_000

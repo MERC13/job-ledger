@@ -50,7 +50,7 @@ export class Source {
     return this.read(readFreshness);
   }
 
-  /** Everything the Today page shows, as of now. */
+  /** Everything the Apply next page shows, as of now. */
   today(now: Date): Promise<TodayData> {
     return this.read((query) => readToday(query, now));
   }

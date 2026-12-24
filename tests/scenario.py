@@ -906,6 +906,171 @@ def rating_story(conn: Any) -> Any:
     )
 
 
+# --- Rough scores of the public list's jobs ---------------------------------
+
+
+def rough_settings(**environ: str) -> Any:
+    from job_ledger.matching import rough
+
+    return rough.rough_settings(story_settings(**environ), environ)
+
+
+def rough_item(number: int, fits: bool = True, experience: int = 4, chance: int = 3) -> Any:
+    """One job of a rough answer."""
+    return {
+        "number": number,
+        "reason": "An invented reason: the title names the work.",
+        "fits": fits,
+        "experience": experience,
+        "chance": chance,
+    }
+
+
+def rough_reply(*items: Any, **changes: Any) -> Any:
+    """An answer about several jobs: each a number, for ``rough_item``, or the item itself.
+
+    ``text`` replaces the JSON answer when given.
+    """
+    from fakes import model_reply
+
+    jobs = [rough_item(item) if isinstance(item, int) else item for item in items]
+    return model_reply(**{"text": json.dumps({"jobs": jobs}), **changes})
+
+
+def store_with_list(conn: Any) -> Any:
+    """The PostgreSQL store, with what the list's step, the owner and the site write.
+
+    The names are the in-memory store's, so one story can be told to both.
+    """
+    from job_ledger.owner import owner
+    from job_ledger.public_list.entries import TRACKER_LINK
+    from job_ledger.storage.store import PgStore
+
+    class ListStore(PgStore):
+        def keep_list(self, run_id: int, jobs: Any, at: datetime) -> None:
+            for job in jobs:
+                url = f"https://jobs.example.com/{job.entry_id}"
+                values = (job.entry_id, url, job.company, job.title, job.posted_at, at, at, run_id)
+                conn.execute(
+                    "insert into job_ledger.listed_jobs (entry_id, url, company_name, title,"
+                    " posted_at, first_listed_at, last_listed_at, last_run_id, locations, kind,"
+                    " preferred_location) values (%s, %s, %s, %s, %s, %s, %s, %s, '[]', %s, false)"
+                    " on conflict (entry_id) do update set last_run_id = excluded.last_run_id,"
+                    " last_listed_at = excluded.last_listed_at",
+                    (*values, job.kind),
+                )
+                if job.posting_id is not None:
+                    conn.execute(
+                        "insert into job_ledger.second_source_entries (entry_id, url, company_name,"
+                        " title, posted_at, first_listed_at, last_listed_at, last_run_id, locations,"
+                        " ats, region, external_id, posting_id) values"
+                        " (%s, %s, %s, %s, %s, %s, %s, %s, '[]', 'greenhouse', 'global', '1', %s)"
+                        " on conflict (entry_id) do update set last_run_id = excluded.last_run_id",
+                        (*values, job.posting_id),
+                    )
+
+        def mark(self, posting_id: str, status: str) -> None:
+            applied_on = START.date() if status == "applied" else None
+            owner.record(conn, posting_id, owner.Mark(status, applied_on))
+
+        def track(self, entry_id: str, status: str, posting_id: str | None = None) -> None:
+            conn.execute(
+                "with tracked as (insert into job_ledger.outside_jobs"
+                " (source, source_key, company, title, posting_id)"
+                " values ('simplify', %s, 'Listed Co', 'Intern', %s) returning outside_job_id)"
+                " insert into job_ledger.outside_status (outside_job_id, status)"
+                " select outside_job_id, %s from tracked",
+                (TRACKER_LINK + entry_id, posting_id, status),
+            )
+
+    return ListStore(conn)
+
+
+def rough_once(
+    store: Any,
+    claude: Any,
+    jobs: Any = None,
+    *,
+    environ: Mapping[str, str] | None = None,
+    settings: Any = None,
+    day: int = 0,
+    postings: Any = (),
+    outcomes: Any = None,
+    before: Any = None,
+    sleep: Any = lambda seconds: None,
+    **options: Any,
+) -> Any:
+    """One daily run: read the story board, the list, decide, and score the list's jobs.
+
+    Returns the RoughSummary. ``jobs`` are what the list names, or None when it
+    could not be read. Without ``outcomes`` no posting is judged, as when the
+    matching cap is spent. ``environ`` changes the settings of both steps, and
+    ``settings`` the scores' alone. ``before`` is called just before the scores.
+    """
+    from fakes import FakeClaude, model_reply
+    from job_ledger.matching.decide import run_decisions
+    from job_ledger.matching.rough import run_roughs
+
+    moment = PREP_NOW + timedelta(days=day)
+    judged = dict(environ or {}) if outcomes else {**(environ or {}), "MATCH_RUN_CAP_USD": "0"}
+    summaries: list[Any] = []
+
+    def finish(run_id: int) -> None:
+        if jobs is not None:
+            store.keep_list(run_id, jobs, moment)
+        run_decisions(
+            store=store,
+            run_id=run_id,
+            settings=story_settings(**judged),
+            transport_factory=lambda key: FakeClaude([model_reply(each) for each in outcomes]),
+            now=lambda: moment,
+        )
+        if before is not None:
+            before()
+        summaries.append(
+            run_roughs(
+                store=store,
+                run_id=run_id,
+                settings=rough_settings(**(environ or {})) if settings is None else settings,
+                transport_factory=lambda key: claude,
+                now=lambda: moment,
+                sleep=sleep,
+                **options,
+            )
+        )
+
+    run_discovery(
+        [DECIDED],
+        client=CountingClient(),
+        store=store,
+        now=lambda: moment,
+        triggered_by="test",
+        code_version="test",
+        request_cap=22,
+        adapters={"greenhouse": FakeSource(boards={"storyco": list(postings)}).adapter()},
+        read_floor=timedelta(0),
+        before_finish=finish,
+    )
+    return summaries[0]
+
+
+def rough_story(conn: Any) -> Any:
+    """Score the jobs of the list stored so far. Run after ``miss_story``, so that every
+    table of the schema has rows."""
+    from fakes import FakeClaude
+    from job_ledger.matching.rough import run_roughs
+    from job_ledger.storage.store import PgStore
+
+    (run_id,) = conn.execute("select max(run_id) from job_ledger.runs").fetchone()
+    return run_roughs(
+        store=PgStore(conn),
+        run_id=run_id,
+        settings=rough_settings(),
+        transport_factory=lambda key: FakeClaude([rough_reply(1)] * 20),
+        now=lambda: LIST_START + timedelta(minutes=10),
+    )
+
+
 # --- Jobs from the owner's own lists ------------------------------------------
 
 

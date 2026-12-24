@@ -42,8 +42,21 @@ export function RunLine({ run }: { run: Run }) {
   );
 }
 
-export function Tag({ children, kind = "plain" }: { children: ReactNode; kind?: string }) {
-  return <span className={`tag tag-${kind}`}>{children}</span>;
+export function Tag({
+  children,
+  kind = "plain",
+  title,
+}: {
+  children: ReactNode;
+  kind?: string;
+  /** What the tag means, for a pointer that rests on it. */
+  title?: string;
+}) {
+  return (
+    <span className={`tag tag-${kind}`} title={title}>
+      {children}
+    </span>
+  );
 }
 
 export function ExternalLink({

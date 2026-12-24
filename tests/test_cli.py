@@ -18,7 +18,7 @@ import psycopg
 import pytest
 
 import scenario
-from fakes import FakeClaude, MemoryStore, model_reply
+from fakes import FakeClaude, ListJob, MemoryStore, model_reply
 from job_ledger import cli
 from job_ledger.applying.questions import make_question
 from job_ledger.boards.company_list import load_boards
@@ -615,6 +615,8 @@ DECIDE_VARIABLES = (
     "CLAUDE_MONTHLY_BUDGET_USD",
     "MATCH_MONTHLY_CAP_USD",
     "PREP_RUN_CAP_USD",
+    "RATE_RUN_CAP_USD",
+    "ROUGH_RUN_CAP_USD",
     "SECOND_SOURCE_URL",
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_CUSTOM_HEADERS",
@@ -688,7 +690,7 @@ def test_decide_judges_the_open_postings_and_reports_the_spending(
     assert memory_db.keys == [KEY]
     assert len(memory_db.claude.create_calls) == 3
     data = json.loads(report_path.read_text(encoding="utf-8"))
-    assert data["report_version"] == 9
+    assert data["report_version"] == 10
     assert data["decisions"]["computed"] is True
     assert data["decisions"]["candidates"] == 3
     assert data["decisions"]["model"] == {"match": 2, "no_match": 1}
@@ -1197,6 +1199,131 @@ def test_a_fault_while_comparing_fails_the_run_after_the_decisions(
     assert decide(companies, "--miss-rate", "--prep", "--draft") == cli.EXIT_INTERNAL
     assert len(memory_db.store.decisions) == 3
     assert memory_db.store.runs[1]["status"] == "failed"
+
+
+# --- discover --rough --------------------------------------------------------------
+
+LISTED_JOBS = [
+    ListJob("entry-1", company="SENTINEL-CO", title="SENTINEL-TITLE one"),
+    ListJob("entry-2", company="SENTINEL-CO", title="SENTINEL-TITLE two", kind="hardware"),
+]
+
+
+@pytest.fixture
+def the_list(memory_db: MemoryDatabase, monkeypatch: pytest.MonkeyPatch) -> list[ListJob]:
+    """The jobs that the list's step stores in a run; tests change it in place."""
+    jobs = list(LISTED_JOBS)
+
+    def check(**given: Any) -> MissRateSummary:
+        memory_db.store.keep_list(given["run_id"], jobs, scenario.START)
+        return a_miss_rate()
+
+    monkeypatch.setenv("SECOND_SOURCE_URL", scenario.LIST_URL)
+    monkeypatch.setattr("job_ledger.public_list.second_source.run_miss_rate", check)
+    monkeypatch.setattr("job_ledger.public_list.revealed.boards_to_read", no_revealed_board)
+    monkeypatch.setattr(MemoryStore, "connection", None, raising=False)
+    return jobs
+
+
+def test_the_rough_scores_come_last_and_are_reported_as_counts(
+    companies: Path,
+    memory_db: MemoryDatabase,
+    the_list: list[ListJob],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    first = {**scenario.rough_item(1), "reason": "SENTINEL-WHY builds a service."}
+    memory_db.claude.replies = [
+        *[model_reply("match")] * 3,
+        *[scenario.rating_reply(4, 4)] * 3,
+        scenario.rough_reply(first, scenario.rough_item(2, fits=False)),
+    ]
+    report_path, summary_path = tmp_path / "report.json", tmp_path / "summary.md"
+    arguments = ["--report-json", str(report_path), "--summary-file", str(summary_path)]
+    assert decide(companies, "--miss-rate", "--rate", "--rough", *arguments) == cli.EXIT_OK
+    purposes = [call["purpose"] for call in memory_db.store.api_calls.values()]
+    assert purposes == ["matching"] * 3 + ["rating"] * 3 + ["rough_rating"]
+    assert [row.title for _, row in memory_db.store.roughs] == [job.title for job in the_list]
+    written = capsys.readouterr()
+    report_text = report_path.read_text(encoding="utf-8")
+    data = json.loads(report_text)["rough"]
+    assert (data["computed"], data["jobs_to_score"], data["scored"]) == (True, 2, 2)
+    assert (data["fits"], data["other"]) == (1, 1)
+    assert data["spending"]["run_cap_usd"] == "5.00"
+    assert "Rough:    2 listed jobs to score, 2 scored" in written.out
+    everything = report_text + summary_path.read_text(encoding="utf-8") + written.out + written.err
+    for private in ("SENTINEL", *memory_db.store.postings):
+        assert private not in everything
+
+
+def test_rough_needs_decide_the_list_and_a_cap_that_can_be_read(
+    companies: Path,
+    wire: Wire,
+    memory_db: MemoryDatabase,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    arguments = ["discover", "--companies", str(companies), "--rough"]
+    assert cli.main(arguments) == cli.EXIT_USAGE
+    assert "--rough uses the settings of --decide" in capsys.readouterr().err
+    assert decide(companies, "--rough") == cli.EXIT_USAGE
+    assert "--rough scores the jobs that --miss-rate stores" in capsys.readouterr().err
+    monkeypatch.setenv("SECOND_SOURCE_URL", scenario.LIST_URL)
+    monkeypatch.setenv("ROUGH_RUN_CAP_USD", "lots")
+    assert decide(companies, "--miss-rate", "--rough") == cli.EXIT_USAGE
+    assert "ROUGH_RUN_CAP_USD" in capsys.readouterr().err
+    assert wire.requests == []
+
+
+@pytest.mark.parametrize(
+    ("name", "reason"),
+    [
+        ("SECOND_SOURCE_URL", "SECOND_SOURCE_URL is not set"),
+        ("PROFILE_TEXT", "PROFILE_TEXT is empty"),
+    ],
+)
+def test_without_the_list_or_the_profile_nothing_is_scored(
+    companies: Path,
+    memory_db: MemoryDatabase,
+    the_list: list[ListJob],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+    reason: str,
+) -> None:
+    # Jobs that an earlier day stored are left alone too.
+    memory_db.store.keep_list(0, the_list, scenario.START)
+    monkeypatch.setenv(name, "")
+    memory_db.claude.replies = [model_reply("match")] * 3
+    assert decide(companies, "--miss-rate", "--rough") == cli.EXIT_OK
+    assert f"Rough:    not computed ({reason})" in capsys.readouterr().out
+    assert memory_db.store.roughs == []
+
+
+def test_a_list_that_cannot_be_read_today_still_has_its_waiting_jobs_scored(
+    companies: Path,
+    memory_db: MemoryDatabase,
+    the_list: list[ListJob],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unread = MissRateSummary.skipped("the list could not be read")
+    monkeypatch.setattr(
+        "job_ledger.public_list.second_source.run_miss_rate", lambda **given: unread
+    )
+    memory_db.store.keep_list(0, the_list, scenario.START)
+    memory_db.claude.replies = [*[model_reply("match")] * 3, scenario.rough_reply(1, 2)]
+    assert decide(companies, "--miss-rate", "--rough") == cli.EXIT_OK
+    assert len(memory_db.store.roughs) == 2
+
+
+def test_a_refusal_while_scoring_sets_the_exit_code(
+    companies: Path, memory_db: MemoryDatabase, the_list: list[ListJob]
+) -> None:
+    refused = ApiFailure(ApiFailureKind.NO_API_CREDIT, http_status=402)
+    memory_db.claude.replies = [*[model_reply("match")] * 3, refused]
+    assert decide(companies, "--miss-rate", "--rough") == cli.EXIT_API_REFUSED
+    assert len(memory_db.store.decisions) == 3
+    assert memory_db.store.roughs == []
 
 
 def test_decide_cannot_be_a_dry_run(

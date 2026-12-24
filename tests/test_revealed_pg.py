@@ -292,6 +292,22 @@ def test_the_owners_postings_are_judged_before_revealed_ones(conn: Any) -> None:
     assert [candidate.waiting for candidate in queue] == [False] + [True] * 12
 
 
+def test_what_the_list_names_goes_before_the_owners_other_postings(conn: Any) -> None:
+    # SPEC.md, A143. Intern 11 is on the owner's board alone, and the newest of all.
+    source, entries = story()
+    source.boards["listco"].append(listed_intern(11, vendor_date=LIST_START - timedelta(hours=1)))
+    daily(conn, source, entries)
+    daily(conn, source, entries, days=1)
+    queue = [each.posting_id for each in PgStore(conn).decision_candidates(2, "version")]
+    # The list's jobs on the owner's board, its job on a revealed one, then the rest.
+    assert {each.split(":")[1] for each in queue[:10]} == {"listco"}
+    assert queue[10:] == [
+        f"greenhouse:newco:{number(21)}",
+        f"greenhouse:listco:{number(11)}",
+        f"greenhouse:newco:{number(23)}",
+    ]
+
+
 @pytest.mark.parametrize(
     "statement",
     [

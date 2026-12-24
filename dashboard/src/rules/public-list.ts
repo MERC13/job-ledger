@@ -1,5 +1,6 @@
-// The public list's jobs (SPEC.md, A134 to A136): the sections a visitor can
-// choose, the page's address, and how a listed job becomes a tracked one.
+// The public list's jobs (SPEC.md, A134 to A136 and A140): the sections a
+// visitor can choose, the page's address, and how a listed job becomes a
+// tracked one.
 // Nothing here touches the network or the database.
 
 import { address, line, type OutsideJob } from "./outside";
@@ -22,8 +23,11 @@ export type Kind = keyof typeof KINDS;
 
 const ALL = Object.keys(KINDS) as Kind[];
 
-/** What the page shows first, and Today counts: software with AI, ML and data. */
+/** What the page shows first: software with AI, ML and data. */
 export const MAIN_KINDS: readonly Kind[] = ["software", "data"];
+
+/** The sections whose jobs are on Apply next even before they have a rough score (A140). */
+export const LIKELY_KINDS: readonly Kind[] = ["software", "data", "quant"];
 
 /** The page's choices, in order. */
 export const SECTIONS: readonly { key: string; title: string; kinds: readonly Kind[] }[] = [
@@ -37,6 +41,8 @@ export interface ListedQuery {
   kinds: readonly Kind[];
   q: string | null;
   preferredOnly: boolean;
+  /** Only the jobs that Apply next leaves out. */
+  restOnly: boolean;
   page: number;
 }
 
@@ -48,22 +54,32 @@ export function parseListedQuery(params: SearchParams): ListedQuery {
     kinds: section?.kinds ?? MAIN_KINDS,
     q: parseSearch(first(params.q)),
     preferredOnly: first(params.preferred) === "1",
+    restOnly: first(params.rest) === "1",
     page: parsePage(first(params.page)),
   };
 }
 
 /** The page's address for a query with some parts changed; a change starts at page 1. */
 export function listedHref(
-  query: Pick<ListedQuery, "section" | "q" | "preferredOnly">,
+  query: Pick<ListedQuery, "section" | "q" | "preferredOnly" | "restOnly">,
   page = 1,
 ): string {
   const params = new URLSearchParams();
   if (query.section !== "main") params.set("section", query.section);
   if (query.q !== null) params.set("q", query.q);
   if (query.preferredOnly) params.set("preferred", "1");
+  if (query.restOnly) params.set("rest", "1");
   if (page > 1) params.set("page", String(page));
   const text = params.toString();
   return text === "" ? "/listed" : `/listed?${text}`;
+}
+
+/** The list's jobs that Apply next leaves out, in every section. */
+export const REST_HREF = listedHref({ section: "all", q: null, preferredOnly: false, restOnly: true });
+
+/** Every job of the list with this title, or with it as a part of a longer one. */
+export function titleHref(title: string): string {
+  return listedHref({ section: "all", q: title, preferredOnly: false, restOnly: false });
 }
 
 /** The places of a job in one line: the first few, and how many more. */

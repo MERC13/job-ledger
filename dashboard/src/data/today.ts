@@ -1,14 +1,14 @@
-// The Today page: whether today's run is complete, and the open matches still to apply to.
+// The Apply next page, called Today before: whether today's run is complete, the
+// open matches still to apply to, and the public list's jobs beside them.
 import "server-only";
 
-import { NEW_DAYS } from "../rules/priority";
 import { TRACKER_LINK } from "../rules/public-list";
-import { addDays, DAY_MS, utcDay } from "../rules/schedule";
-import { hasApplyDay, TO_APPLY, type Stage } from "../rules/stages";
+import { addDays, utcDay } from "../rules/schedule";
+import { TO_APPLY, type Stage } from "../rules/stages";
 import { readApplications, type TrackedPosting } from "./applications";
 import { dayRun, type DayRun } from "./coverage";
 import type { Query } from "./db";
-import { countListedSince } from "./public-list";
+import { readForApplyNext, type LeftOnList, type ListedJob } from "./public-list";
 import { RATING, ratingOf, type Rating, type RatingColumns } from "./ratings";
 import { completeRunOn, lastCompleteRun, latestRun, type Run } from "./runs";
 
@@ -51,10 +51,11 @@ export interface TodayData {
   /** Open current matches with a later stage; they are on the Applications page. */
   matchesInProgress: number;
   dismissedMatches: number;
-  /** Every job applied to, for "you applied here" next to a match. */
-  applied: TrackedPosting[];
-  /** Software and AI/ML jobs posted within a week that only the public list has. */
-  listedThisWeek: number;
+  /** The public list's jobs that belong beside them, repeats too (A140). */
+  listed: ListedJob[];
+  leftOnList: LeftOnList;
+  /** Every job with a stage: for "you applied here", and for the repeats to leave out. */
+  tracked: TrackedPosting[];
   /** Postings that passed the rules but were not judged: counts by cause. */
   notJudgedCounts: UndecidedCount[];
 }
@@ -149,7 +150,7 @@ export async function readToday(query: Query, now: Date): Promise<TodayData> {
   ]);
   const tracked = await readApplications(query);
   const notJudgedCounts = await query<UndecidedCount>(NOT_JUDGED_COUNTS);
-  const listedThisWeek = await countListedSince(query, new Date(now.getTime() - NEW_DAYS * DAY_MS));
+  const { listed, leftOnList } = await readForApplyNext(query);
   return {
     lastComplete,
     previousDay,
@@ -158,8 +159,9 @@ export async function readToday(query: Query, now: Date): Promise<TodayData> {
     matches: matches.map(matchOf),
     matchesInProgress: leftOut?.inProgress ?? 0,
     dismissedMatches: leftOut?.dismissed ?? 0,
-    applied: tracked.filter((each) => hasApplyDay(each.stage)),
-    listedThisWeek,
+    listed,
+    leftOnList,
+    tracked,
     notJudgedCounts,
   };
 }

@@ -7,8 +7,8 @@ import { count, postingIdFrom, short, usd, utcDate, utcTime } from "../../../rul
 import { label } from "../../../rules/labels";
 import { stageLabel, TO_APPLY } from "../../../rules/stages";
 import { ApplyDay } from "../../../ui/apply-day";
+import { Scores } from "../../../ui/job-list";
 import Link from "../../../ui/link";
-import { Scores } from "../../../ui/match-list";
 import { ExternalLink, NotReady, Tag } from "../../../ui/parts";
 import { StageControl } from "../../../ui/stage-control";
 

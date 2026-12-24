@@ -27,6 +27,7 @@ from job_ledger.matching.decide import (
 )
 from job_ledger.matching.matcher import REASON_CATEGORIES, MatcherVersion, posting_text
 from job_ledger.matching.rating import RatingRequest, RatingRow
+from job_ledger.matching.rough import RoughJob, RoughRow
 from job_ledger.matching.rules import RuleName
 from job_ledger.models import (
     READ_OUTCOMES,
@@ -39,6 +40,7 @@ from job_ledger.models import (
     make_posting,
 )
 from job_ledger.prep.prep import PacketRow, PrepRequest
+from job_ledger.public_list.entries import MAIN_SECTIONS, SECTIONS
 from job_ledger.stages import DRAFTABLE, ENDS_PREP, UNDECIDED_STAGES
 from job_ledger.storage.connection import RunInProgress, RunLockError
 from job_ledger.storage.decisions import RemovedTextError
@@ -210,6 +212,18 @@ class CountingClient:
         self.policies[host] = policy
 
 
+@dataclass(frozen=True)
+class ListJob:
+    """A job of the public list as it is stored, and the posting its link leads to."""
+
+    entry_id: str
+    company: str = "Listed Co"
+    title: str = "Software Engineering Intern"
+    kind: str = "software"
+    posted_at: datetime | None = START
+    posting_id: str | None = None
+
+
 class MemoryStore:
     """An in-memory store with the same rules as the PostgreSQL one."""
 
@@ -233,6 +247,12 @@ class MemoryStore:
         self.asked: list[tuple[int, str, tuple[str, ...] | None]] = []
         self.applications: list[tuple[int, ApplicationRow]] = []
         self.ratings: list[tuple[int, RatingRow]] = []
+        # The public list by entry ID: each job with the run that last found it and
+        # when it was first found, the stage and the posting of a job the owner
+        # tracks, and the rough scores with the run that stored each.
+        self.listed: dict[str, tuple[ListJob, int, datetime]] = {}
+        self.tracked: dict[str, tuple[str, str | None]] = {}
+        self.roughs: list[tuple[int, RoughRow]] = []
         # Text retention: the text_holds view, the run lock, the database's
         # clock and the sizes it reports, and the VACUUMs run.
         self.text_holds: set[str] = set()
@@ -473,7 +493,8 @@ class MemoryStore:
     def decision_candidates(self, run_id: int, matcher_version: str) -> list[Candidate]:
         edits = ("changed", "reopened")
         current = self.current_decisions()
-        found: list[tuple[int, bool, float, str, Candidate]] = []
+        found: list[tuple[int, bool, bool, float, str, Candidate]] = []
+        on_public_list = {job.posting_id for job, _ in self._newest_list()}
         origins = {row["board_id"]: row["origin"] for row in self.boards.values()}
         for posting_id in self.listed_open_ids():
             row = self.postings[posting_id]
@@ -547,9 +568,12 @@ class MemoryStore:
                 ),
             )
             revealed = origins[row["board_id"]] == "public_list"
-            found.append((priority, revealed, -recency.timestamp(), posting_id, candidate))
-        found.sort(key=lambda item: item[:4])
-        return [item[4] for item in found]
+            not_named = posting_id not in on_public_list
+            found.append(
+                (priority, not_named, revealed, -recency.timestamp(), posting_id, candidate)
+            )
+        found.sort(key=lambda item: item[:5])
+        return [item[5] for item in found]
 
     def spending(self, *, since: datetime, month_start: datetime) -> SpendTotals:
         def counted(call: dict[str, Any]) -> Decimal:
@@ -782,6 +806,57 @@ class MemoryStore:
     def record_rating(self, run_id: int, rating: RatingRow) -> int:
         self.ratings.append((run_id, rating))
         return len(self.ratings)
+
+    # --- the public list and its rough scores, with the same rules as the PostgreSQL store
+
+    def keep_list(self, run_id: int, jobs: Sequence[ListJob], at: datetime) -> None:
+        """What reading the public list does: store the jobs it names."""
+        for job in jobs:
+            _, _, first = self.listed.get(job.entry_id, (None, None, at))
+            self.listed[job.entry_id] = (job, run_id, first)
+
+    def track(self, entry_id: str, status: str, posting_id: str | None = None) -> None:
+        """What the site does: store the stage of a listed job as one of the owner's own."""
+        self.tracked[entry_id] = (status, posting_id)
+
+    def _newest_list(self) -> list[tuple[ListJob, datetime]]:
+        newest = max((run_id for _, run_id, _ in self.listed.values()), default=None)
+        return [(job, first) for job, run_id, first in self.listed.values() if run_id == newest]
+
+    def rough_requests(self, rater_versions: Collection[str]) -> list[RoughJob]:
+        status = {posting_id: status for _, posting_id, status in self.owner_statuses}
+        latest = {(row.company_name, row.title): row.rater_version for _, row in self.roughs}
+        current = self.current_decisions()
+        found: dict[tuple[str, str], tuple[int, datetime]] = {}
+        for job, first in self._newest_list():
+            stage, tracked_as = self.tracked.get(job.entry_id, ("cleared", None))
+            posting_id = job.posting_id or tracked_as
+            stages = [stage]
+            if posting_id is not None:
+                outcome = current.get(posting_id, {}).get("outcome", "not_decided")
+                row = self.postings[posting_id]
+                read = any(
+                    b["board_id"] == row["board_id"] and b["listed"] for b in self.boards.values()
+                )
+                waits = outcome == "not_decided" or (outcome == "match" and not read)
+                if row["status"] != "open" or not waits:
+                    continue
+                stages.append(status.get(posting_id, "cleared"))
+            key = (job.company, job.title)
+            if not set(stages) <= set(UNDECIDED_STAGES) or latest.get(key) in rater_versions:
+                continue
+            section, posted = SECTIONS.index(job.kind), job.posted_at or first
+            if key in found:
+                section, posted = min(section, found[key][0]), max(posted, found[key][1])
+            found[key] = (section, posted)
+        ordered = sorted(
+            (section >= len(MAIN_SECTIONS), -posted.timestamp(), *key, SECTIONS[section])
+            for key, (section, posted) in found.items()
+        )
+        return [RoughJob(company, title, section) for _, _, company, title, section in ordered]
+
+    def record_roughs(self, run_id: int, rows: Sequence[RoughRow]) -> None:
+        self.roughs += [(run_id, row) for row in rows]
 
     # --- text retention, with the same rules as the PostgreSQL store -------------
 

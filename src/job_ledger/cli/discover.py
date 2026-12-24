@@ -98,6 +98,12 @@ def add_commands(commands: Any) -> None:
         help="first compare the boards with the public list at SECOND_SOURCE_URL and estimate "
         "what discovery misses (needs --decide)",
     )
+    discover.add_argument(
+        "--rough",
+        action="store_true",
+        help="last, have Claude estimate the same for each job of the public list from its company "
+        "and title, within ROUGH_RUN_CAP_USD (needs --decide and --miss-rate)",
+    )
     add_verbose(discover)
     discover.set_defaults(run=_discover)
 
@@ -115,6 +121,10 @@ def _discover(args: argparse.Namespace) -> int:
         raise ConfigError("--rate uses the settings of --decide, so give both")
     if args.miss_rate and not args.decide:
         raise ConfigError("--miss-rate uses the settings of --decide, so give both")
+    if args.rough and not args.decide:
+        raise ConfigError("--rough uses the settings of --decide, so give both")
+    if args.rough and not args.miss_rate:
+        raise ConfigError("--rough scores the jobs that --miss-rate stores, so give both")
     companies = read_list_text(args.companies)
     boards = parse_list_text(companies)
     user_agent = read_user_agent()

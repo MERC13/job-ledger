@@ -8,7 +8,9 @@ import {
   MAIN_KINDS,
   parseListedQuery,
   placesText,
+  REST_HREF,
   SECTIONS,
+  titleHref,
 } from "../../src/rules/public-list";
 import { outsideJobsFrom } from "../../src/rules/simplify";
 import { listEntryId, outsideJobId, stageChangeFrom } from "../../src/rules/stages";
@@ -19,14 +21,22 @@ const ID = "55555555-aaaa-4bbb-8ccc-000000000001";
 
 describe("the list page's address", () => {
   it("shows software and AI/ML unless it says otherwise", () => {
-    const usual = { section: "main", kinds: ["software", "data"], q: null, preferredOnly: false, page: 1 };
+    const usual = {
+      section: "main",
+      kinds: ["software", "data"],
+      q: null,
+      preferredOnly: false,
+      restOnly: false,
+      page: 1,
+    };
     expect(parseListedQuery({})).toEqual(usual);
-    expect(parseListedQuery({ section: "nonsense", preferred: "yes", page: "-1", q: " " })).toEqual(usual);
-    expect(parseListedQuery({ section: "quant", preferred: "1", page: "3", q: "robot" })).toEqual({
+    expect(parseListedQuery({ section: "nonsense", preferred: "yes", rest: "0", page: "-1", q: " " })).toEqual(usual);
+    expect(parseListedQuery({ section: "quant", preferred: "1", rest: "1", page: "3", q: "robot" })).toEqual({
       section: "quant",
       kinds: ["quant"],
       q: "robot",
       preferredOnly: true,
+      restOnly: true,
       page: 3,
     });
     expect(parseListedQuery({ section: "all" }).kinds).toEqual(Object.keys(KINDS));
@@ -36,6 +46,7 @@ describe("the list page's address", () => {
     expect(listedHref(parseListedQuery({}))).toBe("/listed");
     for (const params of [
       { section: "data", q: "a b&c", preferred: "1", page: "2" },
+      { section: "all", rest: "1", page: "2" },
       { q: "100%" },
     ]) {
       const query = parseListedQuery(params);
@@ -44,6 +55,11 @@ describe("the list page's address", () => {
     }
     // Another section starts at its first page.
     expect(listedHref({ ...parseListedQuery({ page: "4" }), section: "quant" })).toBe("/listed?section=quant");
+  });
+
+  it("has the jobs that Apply next leaves out, and every job with one title", () => {
+    expect(REST_HREF).toBe("/listed?section=all&rest=1");
+    expect(titleHref("C++ & Rust Intern")).toBe("/listed?section=all&q=C%2B%2B+%26+Rust+Intern");
   });
 
   it("has every kind in a section of its own and in the last one", () => {

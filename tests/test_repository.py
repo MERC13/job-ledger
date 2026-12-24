@@ -26,6 +26,7 @@ from job_ledger.claude.budget import (
     BUDGET_VARIABLE,
     PREP_RUN_CAP_VARIABLE,
     RATE_RUN_CAP_VARIABLE,
+    ROUGH_RUN_CAP_VARIABLE,
     RUN_CAP_VARIABLE,
     SHARE_VARIABLE,
 )
@@ -34,6 +35,7 @@ from job_ledger.claude.pricing import PRICES
 from job_ledger.cli import build_parser
 from job_ledger.maintenance import backup
 from job_ledger.matching.rating import rate_settings
+from job_ledger.matching.rough import rough_settings
 from job_ledger.matching.settings import (
     DEFAULT_MODEL,
     MODEL_VARIABLE,
@@ -360,6 +362,7 @@ _DECISION_VARIABLES = (
     PREP_RUN_CAP_VARIABLE,
     APPLY_RUN_CAP_VARIABLE,
     RATE_RUN_CAP_VARIABLE,
+    ROUGH_RUN_CAP_VARIABLE,
     URL_VARIABLE,
 )
 _DISCOVER = re.compile(r"\bjob_ledger\s+discover\b")
@@ -436,6 +439,7 @@ def test_the_daily_run_decides_without_verbose_output_or_names() -> None:
     assert args.prep, "the daily run does not pass --prep"
     assert args.miss_rate, "the daily run does not pass --miss-rate"
     assert args.rate, "the daily run does not pass --rate"
+    assert args.rough, "the daily run does not pass --rough"
     assert not args.dry_run
     assert not args.show_names, "--show-names puts company names in the log"
     assert not args.verbose, "--verbose prints error details that can name the database"
@@ -466,7 +470,7 @@ def test_the_daily_run_removes_old_text_after_reading_the_boards() -> None:
     assert found[0] > steps.index(_discover_step())
     # Also after a failed read, but not after a cancelled run (SPEC.md A32).
     assert step.get("if") == "${{ !cancelled() }}"
-    # A stuck removal or VACUUM is stopped after 20 minutes, inside the job's 45.
+    # A stuck removal or VACUUM is stopped after 20 minutes, inside the job's 110.
     assert step.get("timeout-minutes") == 20
     # Only the database: never the company list, the profile or the key.
     assert step.get("env") == {"DATABASE_URL": "${{ secrets.DATABASE_URL }}"}
@@ -547,6 +551,7 @@ def test_the_names_handed_over_are_the_ones_the_code_reads() -> None:
         PREP_RUN_CAP_VARIABLE: "0.75",
         APPLY_RUN_CAP_VARIABLE: "0.60",
         RATE_RUN_CAP_VARIABLE: "0.40",
+        ROUGH_RUN_CAP_VARIABLE: "0.30",
         URL_VARIABLE: scenario.LIST_URL,
     }
     assert url_from_env(environ) == scenario.LIST_URL
@@ -570,6 +575,9 @@ def test_the_names_handed_over_are_the_ones_the_code_reads() -> None:
     rate = rate_settings(settings, environ)
     assert (rate.limits.run_cap, rate.limits.budget) == (Decimal("0.40"), Decimal("10"))
     assert (rate.model, rate.api_key) == (model, "test-key")
+    rough = rough_settings(settings, environ)
+    assert (rough.limits.run_cap, rough.limits.budget) == (Decimal("0.30"), Decimal("10"))
+    assert (rough.model, rough.api_key) == (model, "test-key")
 
 
 # --- The weekly backup (SPEC.md, A33 and A55 to A59) ----------------------------

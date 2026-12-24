@@ -89,6 +89,7 @@ describe("other formats", () => {
     expect(label("no_api_credit")).toBe("no API credit");
     expect(label("partial")).toBe("partly covered");
     expect(label("some_new_code")).toBe("some new code");
+    expect(["rating", "rough_rating"].map(label)).toEqual(["rating", "rough scores"]);
     expect(causeLabel(null)).toBe("no decision yet");
   });
 });

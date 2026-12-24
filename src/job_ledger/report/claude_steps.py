@@ -1,4 +1,4 @@
-"""The report's other steps that call Claude: prep packets, applications and ratings."""
+"""The report's other steps that call Claude: prep packets, applications, ratings and rough scores."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from job_ledger.applying.drafts import DraftSummary
     from job_ledger.claude.metered import CallSpending
     from job_ledger.matching.rating import RatingSummary
+    from job_ledger.matching.rough import RoughSummary
     from job_ledger.prep.prep import PrepSummary
 
 
@@ -100,8 +101,34 @@ def rating_data(report: RunReport, ratings: RatingSummary | None) -> dict[str, A
     }
 
 
+def rough_data(report: RunReport, roughs: RoughSummary | None) -> dict[str, Any]:
+    """The rough scores of the list's jobs, as counts: never a company, a title or a reason."""
+    if roughs is None:
+        reason: str | None = (
+            "a dry run stores nothing" if report.dry_run else "--rough was not given"
+        )
+    else:
+        reason = roughs.skipped_because
+    if roughs is None or reason is not None or roughs.spending is None:
+        return {"computed": False, "skipped_because": reason}
+    return {
+        "computed": True,
+        "skipped_because": None,
+        # Each company and title once: scored, not scored and waiting add up to it.
+        "jobs_to_score": roughs.requests,
+        "scored": roughs.scored,
+        "fits": roughs.fits,
+        "other": roughs.other,
+        "not_scored": dict(roughs.not_rated),
+        "waiting": dict(roughs.waiting),
+        "experience": {str(score): count for score, count in roughs.experience.items()},
+        "chance": {str(score): count for score, count in roughs.chance.items()},
+        "spending": call_spending("rough_rating", roughs.spending, roughs.api_refused),
+    }
+
+
 def call_spending(purpose: str, receipt: CallSpending, api_refused: bool) -> dict[str, Any]:
-    """What one purpose's calls cost, for prep, applying and rating."""
+    """What one purpose's calls cost, for every purpose but matching."""
     return {
         "purpose": purpose,
         "model": receipt.model,
@@ -202,6 +229,28 @@ def rating_markdown(data: dict[str, Any]) -> list[str]:
     return lines + refused_note(rating["spending"])
 
 
+def rough_markdown(data: dict[str, Any]) -> list[str]:
+    rough = data["rough"]
+    lines = ["### Rough scores of the list's jobs", ""]
+    if not rough["computed"]:
+        return [*lines, f"Not computed: {table_cell(rough['skipped_because'])}.", ""]
+    lines += [
+        "| Rough scores | Value |",
+        "| --- | --- |",
+        f"| Listed jobs to score | {rough['jobs_to_score']} |",
+        f"| Scored | {rough['scored']} |",
+        f"| Of the owner's kinds of role | {rough['fits']} |",
+        f"| Other work | {rough['other']} |",
+        f"| Not scored | {counts_words(rough['not_scored'])} |",
+        f"| Waiting for a later run | {counts_words(rough['waiting'])} |",
+        f"| Experience, by score | {_scores(rough['experience'])} |",
+        f"| Chance of an interview, by score | {_scores(rough['chance'])} |",
+        *call_rows(rough["spending"]),
+        "",
+    ]
+    return lines + refused_note(rough["spending"])
+
+
 def _scores(counts: dict[str, int]) -> str:
     """How many ratings gave each score, the highest first: ``5: 2, 4: 11``."""
     given = [f"{score}: {counts[score]}" for score in sorted(counts, reverse=True) if counts[score]]
@@ -259,6 +308,18 @@ def rating_line(data: dict[str, Any]) -> str:
         f"Rating:   {rating['matches_to_rate']} matches to rate, {rating['rated']} rated, "
         f"not rated: {counts_words(rating['not_rated'])}, waiting: {counts_words(rating['waiting'])}; "
         f"{cost_line(rating['spending'])}"
+    )
+
+
+def rough_line(data: dict[str, Any]) -> str:
+    rough = data["rough"]
+    if not rough["computed"]:
+        return f"Rough:    {NOT_COMPUTED} ({rough['skipped_because']})"
+    return (
+        f"Rough:    {rough['jobs_to_score']} listed jobs to score, {rough['scored']} scored "
+        f"({rough['fits']} of the owner's kinds of role, {rough['other']} other work), not scored: "
+        f"{counts_words(rough['not_scored'])}, waiting: {counts_words(rough['waiting'])}; "
+        f"{cost_line(rough['spending'])}"
     )
 
 

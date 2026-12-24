@@ -8,7 +8,16 @@ from typing import Any
 import pytest
 
 import scenario
-from fakes import CountingClient, FakeClaude, FakeSource, MemoryStore, board, model_reply, posting
+from fakes import (
+    CountingClient,
+    FakeClaude,
+    FakeSource,
+    ListJob,
+    MemoryStore,
+    board,
+    model_reply,
+    posting,
+)
 from job_ledger.boards import Adapter, FetchResult, Validator
 from job_ledger.claude import pricing
 from job_ledger.claude.messages import ApiFailure, ApiFailureKind
@@ -173,7 +182,7 @@ def test_markdown_is_a_valid_table_even_with_odd_names() -> None:
 
 def test_json_report_can_be_written_and_read_back() -> None:
     data = json.loads(json.dumps(report.to_dict(stored_report())))
-    assert data["report_version"] == 9
+    assert data["report_version"] == 10
     assert data["requests"] == {"sent": 2, "cap": 26}
     assert data["started_at"].startswith("2026-01-06T13:17:00")
 
@@ -371,7 +380,7 @@ def test_skipped_decisions_say_why() -> None:
 def test_the_worked_example_of_spec_6_5_in_every_format() -> None:
     result, summary = scenario.worked_example()
     data = report.to_dict(result, decisions=summary)
-    assert data["report_version"] == 9
+    assert data["report_version"] == 10
     decisions = data["decisions"]
     assert decisions["computed"] is True
     assert decisions["candidates"] == 7
@@ -752,6 +761,88 @@ def test_the_ratings_in_every_format() -> None:
     ) in text
     for output in (json.dumps(data), markdown, text):
         for private in ("Story Co", "storyco", "example service", "one language"):
+            assert private not in output
+
+
+# --- Rough scores of the list's jobs --------------------------------------------------
+
+
+def test_without_rough_scores_they_are_not_computed() -> None:
+    from job_ledger.matching.rough import RoughSummary
+
+    unset = "SECOND_SOURCE_URL is not set"
+    for result, roughs, reason in (
+        (stored_report(), None, "--rough was not given"),
+        (dry_report(), None, "a dry run stores nothing"),
+        (stored_report(), RoughSummary.skipped(unset), unset),
+    ):
+        data = report.to_dict(result, roughs=roughs)
+        assert data["rough"] == {"computed": False, "skipped_because": reason}
+        markdown = report.to_markdown(result, roughs=roughs)
+        assert f"### Rough scores of the list's jobs\n\nNot computed: {reason}.\n" in markdown
+        assert f"Rough:    not computed ({reason})" in report.to_text(result, roughs=roughs)
+
+
+def test_the_rough_scores_in_every_format(monkeypatch: pytest.MonkeyPatch) -> None:
+    from job_ledger.matching import rough
+
+    monkeypatch.setattr(rough, "BATCH", 3)
+    store = MemoryStore()
+    claude = FakeClaude(
+        [
+            scenario.rough_reply(1, scenario.rough_item(2, False, 1, 3), 3),
+            scenario.rough_reply(text="not an answer"),
+        ]
+    )
+    jobs = [ListJob(f"entry-{n}", title=f"SENTINEL-TITLE {n}") for n in range(1, 5)]
+    summary = scenario.rough_once(store, claude, jobs)
+    cost = pricing.usd(
+        sum(
+            call["cost_usd"]
+            for call in store.api_calls.values()
+            if call["purpose"] == "rough_rating"
+        )
+    )
+    result = stored_report()
+    data = report.to_dict(result, roughs=summary)
+    found = data["rough"]
+    assert (found["jobs_to_score"], found["scored"]) == (4, 3)
+    assert (found["fits"], found["other"]) == (2, 1)
+    assert found["not_scored"] == {"model_refused": 0, "output_cut_off": 0, "output_invalid": 1}
+    assert not any(found["waiting"].values())
+    assert found["experience"] == {"1": 1, "2": 0, "3": 0, "4": 2, "5": 0}
+    assert found["chance"] == {"1": 0, "2": 0, "3": 3, "4": 0, "5": 0}
+    spending = found["spending"]
+    assert (spending["purpose"], spending["cost_usd"]) == ("rough_rating", cost)
+    assert spending["run_cap_usd"] == "5.00"
+    assert json.loads(json.dumps(data)) == data
+    # After the ratings, and nothing else of the report changes.
+    keys = list(data)
+    assert keys.index("rough") == keys.index("rating") + 1
+    without = report.to_dict(result)
+    assert {key for key in data if data[key] != without[key]} == {"rough"}
+    markdown = report.to_markdown(result, roughs=summary)
+    assert markdown.index("### Ratings of the matches") < markdown.index("### Rough scores")
+    for line in (
+        "| Listed jobs to score | 4 |",
+        "| Scored | 3 |",
+        "| Of the owner's kinds of role | 2 |",
+        "| Other work | 1 |",
+        "| Not scored | output invalid 1 |",
+        "| Waiting for a later run | none |",
+        "| Experience, by score | 4: 2, 1: 1 |",
+        "| Chance of an interview, by score | 3: 3 |",
+        f"| Cost | ${cost} of a $5.00 cap |",
+    ):
+        assert f"\n{line}\n" in markdown
+    text = report.to_text(result, roughs=summary)
+    assert (
+        "Rough:    4 listed jobs to score, 3 scored (2 of the owner's kinds of role, 1 other "
+        "work), not scored: output invalid 1, waiting: none; "
+        f"2 calls, ${cost} of a $5.00 cap\n"
+    ) in text
+    for output in (json.dumps(data), markdown, text):
+        for private in ("Listed Co", "SENTINEL-TITLE", "invented reason"):
             assert private not in output
 
 

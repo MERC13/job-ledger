@@ -3,11 +3,14 @@ import { openSource } from "../data/open";
 import type { TodayData } from "../data/today";
 import { count } from "../rules/format";
 import { causeLabel } from "../rules/labels";
-import { first, type SearchParams } from "../rules/params";
+import { leftText, oneList, pageOf, type Job } from "../rules/one-list";
+import { first, parsePage, type SearchParams } from "../rules/params";
 import {
   inView,
   parseSort,
   parseView,
+  ROUGH_POINTS,
+  scoresOf,
   SORT_LABELS,
   sorted,
   SORTS,
@@ -15,19 +18,17 @@ import {
   VIEW_LABELS,
   VIEWS,
 } from "../rules/priority";
-import { GROUPS, stageLabel } from "../rules/stages";
+import { REST_HREF } from "../rules/public-list";
+import { GROUPS, hasApplyDay, stageLabel } from "../rules/stages";
 import { verdict } from "../rules/verdict";
+import { JobList } from "../ui/job-list";
 import Link from "../ui/link";
-import { MatchList } from "../ui/match-list";
-import { NotReady } from "../ui/parts";
+import { NotReady, Pager } from "../ui/parts";
 import { VerdictBox } from "../ui/verdict";
 
 export const dynamic = "force-dynamic";
 // The layout's template leaves out the page beside it.
 export const metadata = { title: { absolute: "Apply next, job-ledger" } };
-
-/** The matches shown before "more". */
-const SHOWN = 20;
 
 /** The applications named in the line of those that wait for the owner. */
 const NAMED = 3;
@@ -51,6 +52,16 @@ function WaitingOnYou({ tracked }: { tracked: TrackedPosting[] }) {
   );
 }
 
+/** The public list's jobs that are not above, on the page that has them. */
+function LeftOnTheList({ data }: { data: TodayData }) {
+  const left = leftText(data.leftOnList);
+  return left === null ? null : (
+    <p>
+      <Link href={REST_HREF}>Left on the Simplify list</Link>: {left}.
+    </p>
+  );
+}
+
 /** Postings that passed the rules and that Claude has not judged yet. */
 function NotJudged({ data }: { data: TodayData }) {
   const total = data.notJudgedCounts.reduce((sum, item) => sum + item.count, 0);
@@ -62,14 +73,14 @@ function NotJudged({ data }: { data: TodayData }) {
     .join("; ");
   return (
     <p>
-      {count(total)} more postings passed the rules but are not judged yet ({causes}).{" "}
+      {count(total)} postings passed the rules but are not judged yet ({causes}).{" "}
       <Link href="/decisions?outcome=not_decided&current=1&open=1">See them</Link>.
     </p>
   );
 }
 
-function HowTheOrderWorks({ data }: { data: TodayData }) {
-  const unrated = data.matches.filter((match) => match.rating === null).length;
+function HowTheOrderWorks({ data, jobs, repeats }: { data: TodayData; jobs: Job[]; repeats: number }) {
+  const without = jobs.filter((job) => scoresOf(job) === null).length;
   return (
     <details>
       <summary>How the order works</summary>
@@ -80,15 +91,22 @@ function HowTheOrderWorks({ data }: { data: TodayData }) {
         that suits you still ranks high.
       </p>
       <p>
+        A match is a posting that Claude read. The other jobs come from the Simplify list, and
+        nobody has read their postings: a rough score is Claude&apos;s estimate from the company,
+        the title and the list&apos;s section alone. Those jobs give up {ROUGH_POINTS} points, so a
+        match with the same numbers comes first.
+      </p>
+      <p>
         &quot;Catch up&quot; holds jobs posted more than a week ago that are still open, where your
-        chance is 3 or more, or not rated yet.
-        {unrated > 0
-          ? ` Not rated yet: ${count(unrated)}. They count as 3 and 3 until a daily run rates them.`
+        chance is 3 or more, or not scored yet.
+        {without > 0
+          ? ` Without scores yet: ${count(without)}. They count as 3 and 3 until a daily run scores them.`
           : ""}
       </p>
       <p>
-        Left out: {count(data.matchesInProgress)} matches further along in your applications and{" "}
-        {count(data.dismissedMatches)} you marked not interested.
+        Left out: {count(data.matchesInProgress)} matches further along in your applications,{" "}
+        {count(data.dismissedMatches)} you marked not interested, and {count(repeats)} jobs of the
+        Simplify list that repeat a role shown here, or one you applied to or put aside.
       </p>
     </details>
   );
@@ -111,19 +129,22 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
     latestRun: data.latestRun,
     undecided: data.undecided,
   });
-  const matches = sorted(
-    data.matches.filter((match) => inView(match, view, now)),
+  const { jobs, repeats } = oneList(data.matches, data.listed, data.tracked);
+  const chosen = sorted(
+    jobs.filter((job) => inView(job, view, now)),
     sort,
     now,
   );
+  const { rows, page, pages } = pageOf(chosen, parsePage(first(params.page)));
+  const applied = data.tracked.filter((job) => hasApplyDay(job.stage));
 
   return (
     <>
       <h1>Apply next</h1>
-      <WaitingOnYou tracked={data.applied} />
+      <WaitingOnYou tracked={data.tracked} />
 
       <div className="toolbar">
-        <nav className="tabs" aria-label="Which matches">
+        <nav className="tabs" aria-label="Which jobs">
           {VIEWS.map((each) => (
             <Link
               key={each}
@@ -132,7 +153,7 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
             >
               {VIEW_LABELS[each]}{" "}
               <span className="number">
-                {count(data.matches.filter((match) => inView(match, each, now)).length)}
+                {count(jobs.filter((job) => inView(job, each, now)).length)}
               </span>
             </Link>
           ))}
@@ -150,24 +171,12 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
         </nav>
       </div>
 
-      {matches.length > 0 ? (
-        <MatchList matches={matches.slice(0, SHOWN)} applied={data.applied} now={now} />
-      ) : (
-        <p>No matches here.</p>
-      )}
-      {matches.length > SHOWN ? (
-        <details>
-          <summary>Show {count(matches.length - SHOWN)} more</summary>
-          <MatchList matches={matches.slice(SHOWN)} applied={data.applied} now={now} />
-        </details>
-      ) : null}
+      {rows.length > 0 ? <JobList jobs={rows} applied={applied} now={now} /> : <p>No jobs here.</p>}
+      <Pager page={page} pages={pages} hrefFor={(target) => todayHref(view, sort, target)} />
 
-      <p>
-        The <Link href="/listed">Simplify list</Link> has {count(data.listedThisWeek)} more software
-        and AI/ML jobs from this week.
-      </p>
+      <LeftOnTheList data={data} />
       <NotJudged data={data} />
-      <HowTheOrderWorks data={data} />
+      <HowTheOrderWorks data={data} jobs={jobs} repeats={repeats} />
       <VerdictBox result={result} today={now.toISOString().slice(0, 10)} />
     </>
   );

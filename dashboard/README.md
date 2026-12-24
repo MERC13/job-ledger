@@ -1,11 +1,11 @@
 # job-ledger dashboard
 
-A Next.js site that reads the job-ledger database on the server, as the role `job_ledger_dashboard`, and renders every page for each request (SPEC.md, section 2.6, A75 to A89, A123 to A127 and A130 to A138). It stores the jobs the owner tracks and their stages, through the four Server Functions in `src/app/actions.ts`. The role may add rows to `owner_status`, `outside_jobs` and `outside_status` and write nothing else.
+A Next.js site that reads the job-ledger database on the server, as the role `job_ledger_dashboard`, and renders every page for each request (SPEC.md, section 2.6, A75 to A89, A123 to A127, A130 to A138, A140 and A141). It stores the jobs the owner tracks and their stages, through the four Server Functions in `src/app/actions.ts`. The role may add rows to `owner_status`, `outside_jobs` and `outside_status` and write nothing else.
 
 | Page | Shows |
 | --- | --- |
-| Apply next (`/?show=catch-up&sort=chance`) | the open matches to apply to, best first, with the next steps as buttons; then the verdict on today's run with its gaps |
-| Simplify list (`/listed?section=data&preferred=1`) | the public list's jobs that suit the owner and are still to apply to, the newest first |
+| Apply next (`/?show=catch-up&sort=chance`) | the open matches and the public list's jobs to apply to, in one order, best first, 30 a page, with the next steps as buttons; then the verdict on today's run with its gaps |
+| Simplify list (`/listed?section=data&preferred=1&rest=1`) | for looking things up: every job of the public list that suits the owner and is still to apply to, the newest first, with its rough score |
 | Applications (`/applications`) | every job with a stage, found here or elsewhere, in tabs by what it needs, with a search, and a form that adds one |
 | Import (`/applications/import`) | what a Simplify tracker export would add, and a button that saves it |
 | Decisions (`/decisions`) | every decision, newest first, 50 a page, with a search and filters |
@@ -42,13 +42,13 @@ Never give a build or a local server the production address, and never write it 
 | Path | Holds |
 | --- | --- |
 | `src/app/` | the layout, the pages, and `actions.ts`, which saves a stage, an import or a typed job |
-| `src/ui/` | the shared parts. `job-entry.tsx` is one job's row on every list; `stage-control.tsx` sets its stage, `apply-day.tsx` its day, both through `use-save-stage.ts`, and `saved-notice.tsx` undoes it. The files that start with `"use client"` run in the browser, and `tests/unit/static.test.ts` lists them; `link.tsx` keeps a list of links from reading the database once for each |
+| `src/ui/` | the shared parts. `job-entry.tsx` is one job's row on every list, and `job-list.tsx` the rows of Apply next; `stage-control.tsx` sets its stage, `apply-day.tsx` its day, both through `use-save-stage.ts`, and `saved-notice.tsx` undoes it. The files that start with `"use client"` run in the browser, and `tests/unit/static.test.ts` lists them; `link.tsx` keeps a list of links from reading the database once for each |
 | `src/styles/` | the look: `tokens.css` names every colour and size, `base.css` plain HTML, `layout.css` what stands around a page, `controls.css` buttons and fields, `ledger.css` a list of jobs, `records.css` tables and text |
 | `src/data/` | every query, in one file for each page: its types, its queries and one function that reads it. `runs.ts`, `coverage.ts` and `ratings.ts` hold what several pages share |
 | `src/data/writes.ts` | everything the site stores, and the only file with an insert |
 | `src/data/source.ts` | the list of everything a page can read or store, each in one transaction |
 | `src/data/settings.ts`, `db.ts`, `open.ts` | the only code that reads `DASHBOARD_DATABASE_URL`, with the address rules; the connection pool, the read-only transaction and the one that stores rows; and the source, or why there is none |
-| `src/rules/` | what can be worked out without the database or the network: the order of the matches, the stages, whether two jobs are one, the reading of an export, the verdict, the schedule, words and formats, and the page addresses. It takes only types from `src/data/` |
+| `src/rules/` | what can be worked out without the database or the network: the order of the jobs, the one list of them, the stages, whether two jobs are one, the reading of an export, the verdict, the schedule, words and formats, and the page addresses. It takes only types from `src/data/` |
 | `tests/unit/`, `tests/db/` | unit tests, and the data layer's tests against PostgreSQL. `tests/db/site.ts` gives each file a database of the invented rows in `seed.ts` |
 | `scripts/check-build.mjs` | the build check |
 | `vercel.json` | the functions' region, Cleveland (`cle1`) |

@@ -99,6 +99,25 @@ describe.skipIf(NO_DATABASE)("Apply next's one list", () => {
     expect(today.leftOnList).toEqual({ otherRoles: 1, notScored: 1 });
   });
 
+  it("keeps a job the owner is interested in, whatever its score or section", async () => {
+    const before = await leftOnList();
+    for (const [n, left] of [
+      [5, { ...before, notScored: before.notScored - 1 }],
+      [7, { ...before, otherRoles: before.otherRoles - 1 }],
+    ] as const) {
+      const id = `listed:${listId(n)}`;
+      const change = await site.source.setStage({ postingId: id, stage: "interested", appliedOn: null });
+      if (change.state !== "saved") {
+        throw new Error(change.state);
+      }
+      expect((await listed()).titles).toContain(`Listed role ${n}`);
+      expect((await rest()).titles).not.toContain(`Listed role ${n}`);
+      expect(await leftOnList()).toEqual(left);
+      await site.source.undoStage(id, undoSteps(change.before, change.after), change.after);
+      expect(await leftOnList()).toEqual(before);
+    }
+  });
+
   it("holds a posting that waits for its decision, until it is judged", async () => {
     await entry(8);
     await reached(8, P.hardware);

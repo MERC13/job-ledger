@@ -70,14 +70,14 @@ export interface PublicListPage {
 // next or Decisions has it then, and once its own board has closed it. A rough
 // score belongs to a company and a title, as the list writes them. $1 is the
 // stages still to apply to, $2 a search as in DECISION_FILTER, $3 the sections
-// whose jobs are on Apply next before they have a score.
+// whose jobs are on Apply next before they have a score. One the owner marked
+// as interested is there whatever its score.
 const LISTED_JOBS = `
 from (
     select
         j.*, h.posting_id, r.fits, r.experience, r.chance, r.reason,
-        coalesce(r.fits, j.kind = any($3::text[])) as on_apply_next,
-        coalesce(j.posted_at, j.first_listed_at) as posted,
-        coalesce(case when h.posting_id is null then o.status else s.status end, 'cleared') as stage
+        coalesce(j.posted_at, j.first_listed_at) as posted, t.stage,
+        t.stage <> 'cleared' or coalesce(r.fits, j.kind = any($3::text[])) as on_apply_next
     from job_ledger.listed_jobs j
     left join job_ledger.current_rough_ratings r
         on r.company_name = j.company_name and r.title = j.title
@@ -88,6 +88,9 @@ from (
     left join job_ledger.postings h on h.posting_id = coalesce(e.posting_id, k.posting_id)
     left join job_ledger.current_owner_status s on s.posting_id = h.posting_id
     left join job_ledger.current_decisions d on d.posting_id = h.posting_id
+    cross join lateral (select
+        coalesce(case when h.posting_id is null then o.status else s.status end, 'cleared') as stage
+    ) t
     where j.last_run_id = (select max(newest.last_run_id) from job_ledger.listed_jobs newest)
         and coalesce(o.status, 'cleared') = any($1::text[])
         and coalesce(s.status, 'cleared') = any($1::text[])

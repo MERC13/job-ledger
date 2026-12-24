@@ -54,8 +54,8 @@ class Steps:
         # The few postings the owner chose go before the backlog (A94, A107),
         # and the ratings follow it, so that they cover the day's matches (A126).
         # The rough scores go last: a job the run has just judged needs none, and
-        # a guess from a title is the first thing to go without when the month's
-        # budget runs out (A142).
+        # a guess from a title is the first thing to go without when the day's run
+        # meets a limit. The month's budget is shared by all of them (A142).
         # A fault in one step still fails the run, after the steps that follow.
         steps = [
             self._check_against_list,

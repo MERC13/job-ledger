@@ -143,6 +143,37 @@ describe.skipIf(NO_DATABASE)("Apply next's one list", () => {
     expect(repeats).toBe(1);
   });
 
+  it("has a match again as a listed job when its board is no longer read", async () => {
+    const read = (listed: boolean) =>
+      site.admin.query(
+        `update job_ledger.boards set listed = $2, unlisted_at = case when not $2 then now() end
+         where board_id = (select board_id from job_ledger.postings where posting_id = $1)`,
+        [P.hardware, listed],
+      );
+    await read(false);
+    const today = await site.source.today(NOW);
+    expect(today.matches.map((match) => match.postingId)).not.toContain(P.hardware);
+    expect(today.listed.map((job) => job.postingId)).toContain(P.hardware);
+    await read(true);
+    expect((await site.source.today(NOW)).listed.map((job) => job.postingId)).not.toContain(P.hardware);
+  });
+
+  it("keeps a job marked before this tool held it", async () => {
+    const titles = async () => (await site.source.today(NOW)).listed.map((job) => job.title);
+    const mark = (stage: Stage) =>
+      site.admin.query(
+        `insert into job_ledger.outside_status (outside_job_id, status)
+         select outside_job_id, $2 from job_ledger.outside_jobs where source_key like '%' || $1`,
+        [listId(7), stage],
+      );
+    await mark("interested");
+    await reached(7, P.epsilon);
+    expect(await titles()).toContain("Listed role 7");
+    await mark("cleared");
+    expect(await titles()).not.toContain("Listed role 7");
+    await site.admin.query("delete from job_ledger.second_source_entries where entry_id = $1", [listId(7)]);
+  });
+
   it("loses a job with its repeats when it gets a later stage, and has it back after Undo", async () => {
     const before = await listed();
     await site.admin.query(

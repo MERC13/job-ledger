@@ -11,8 +11,9 @@ from job_ledger.storage.connection import PgConnection
 
 # The jobs are those the dashboard lists (LISTED_JOBS in
 # dashboard/src/data/public-list.ts): of the list's newest read, still to apply
-# to, and not held as a posting that is judged or closed. A change to one of the
-# two queries belongs in both.
+# to, and not held as a posting that is judged or closed. A match whose board is
+# no longer read counts again: the site shows only the matches of boards that
+# are. A change to one of the two queries belongs in both.
 #
 # Each company and title is asked for once (A141), under the first section that
 # any of its jobs has, unless its latest answer, usable or not, is from one of
@@ -32,13 +33,15 @@ with jobs as (
         on k.source = 'simplify' and k.source_key = %(tracker)s || j.entry_id
     left join job_ledger.current_outside_status o on o.outside_job_id = k.outside_job_id
     left join job_ledger.postings h on h.posting_id = coalesce(e.posting_id, k.posting_id)
+    left join job_ledger.boards b on b.board_id = h.board_id
     left join job_ledger.current_owner_status s on s.posting_id = h.posting_id
     left join job_ledger.current_decisions d on d.posting_id = h.posting_id
     where j.last_run_id = (select max(newest.last_run_id) from job_ledger.listed_jobs newest)
         and coalesce(o.status, 'cleared') = any(%(stages)s::text[])
         and coalesce(s.status, 'cleared') = any(%(stages)s::text[])
         and (h.posting_id is null
-            or (h.status = 'open' and coalesce(d.outcome, 'not_decided') = 'not_decided'))
+            or (h.status = 'open' and (coalesce(d.outcome, 'not_decided') = 'not_decided'
+                or (d.outcome = 'match' and not b.listed))))
     group by j.company_name, j.title
 ),
 latest as (

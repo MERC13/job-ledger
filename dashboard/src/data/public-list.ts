@@ -67,17 +67,20 @@ export interface PublicListPage {
 
 // The public list's jobs still to apply to (A135), as its newest read has them.
 // A job this tool holds as a posting is left out once it is judged, as Apply
-// next or Decisions has it then, and once its own board has closed it. A rough
+// next or Decisions has it then, and once its own board has closed it; a match
+// comes back when its board is no longer read, as Apply next loses it then. A rough
 // score belongs to a company and a title, as the list writes them. $1 is the
 // stages still to apply to, $2 a search as in DECISION_FILTER, $3 the sections
 // whose jobs are on Apply next before they have a score. One the owner marked
-// as interested is there whatever its score.
+// as interested is there whatever its score, also when that was before this
+// tool held it.
 const LISTED_JOBS = `
 from (
     select
         j.*, h.posting_id, r.fits, r.experience, r.chance, r.reason,
         coalesce(j.posted_at, j.first_listed_at) as posted, t.stage,
-        t.stage <> 'cleared' or coalesce(r.fits, j.kind = any($3::text[])) as on_apply_next
+        t.stage <> 'cleared' or coalesce(o.status, 'cleared') <> 'cleared'
+            or coalesce(r.fits, j.kind = any($3::text[])) as on_apply_next
     from job_ledger.listed_jobs j
     left join job_ledger.current_rough_ratings r
         on r.company_name = j.company_name and r.title = j.title
@@ -86,6 +89,7 @@ from (
         on k.source = 'simplify' and k.source_key = '${TRACKER_LINK}' || j.entry_id
     left join job_ledger.current_outside_status o on o.outside_job_id = k.outside_job_id
     left join job_ledger.postings h on h.posting_id = coalesce(e.posting_id, k.posting_id)
+    left join job_ledger.boards b on b.board_id = h.board_id
     left join job_ledger.current_owner_status s on s.posting_id = h.posting_id
     left join job_ledger.current_decisions d on d.posting_id = h.posting_id
     cross join lateral (select
@@ -95,7 +99,8 @@ from (
         and coalesce(o.status, 'cleared') = any($1::text[])
         and coalesce(s.status, 'cleared') = any($1::text[])
         and (h.posting_id is null
-            or (h.status = 'open' and coalesce(d.outcome, 'not_decided') = 'not_decided'))
+            or (h.status = 'open' and (coalesce(d.outcome, 'not_decided') = 'not_decided'
+                or (d.outcome = 'match' and not b.listed))))
         and ($2::text is null
             or j.title ilike $2 escape '\\'
             or j.company_name ilike $2 escape '\\'

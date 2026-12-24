@@ -834,7 +834,12 @@ class MemoryStore:
             stages = [stage]
             if posting_id is not None:
                 outcome = current.get(posting_id, {}).get("outcome", "not_decided")
-                if self.postings[posting_id]["status"] != "open" or outcome != "not_decided":
+                row = self.postings[posting_id]
+                read = any(
+                    b["board_id"] == row["board_id"] and b["listed"] for b in self.boards.values()
+                )
+                waits = outcome == "not_decided" or (outcome == "match" and not read)
+                if row["status"] != "open" or not waits:
                     continue
                 stages.append(status.get(posting_id, "cleared"))
             key = (job.company, job.title)

@@ -183,6 +183,20 @@ def test_the_longest_texts_of_the_list_can_be_scored(conn: Any) -> None:
     assert rough_once(store, FakeClaude(), jobs, day=1).requests == 0
 
 
+def test_a_match_is_asked_for_only_once_its_board_is_no_longer_read(conn: Any) -> None:
+    jobs = [_job("a", "Match", posting_id=S[1]), _job("b", "No match", posting_id=S[2])]
+    judged = ("match", "no_match")
+    memory = MemoryStore()
+    for store in (store_with_list(conn), memory):
+        rough_once(store, FakeClaude(), jobs, postings=[intern(1), intern(2)], outcomes=judged)
+        assert store.rough_requests([]) == []
+    conn.execute("update job_ledger.boards set listed = false, unlisted_at = now()")
+    for row in memory.boards.values():
+        row["listed"] = False
+    for store in (store_with_list(conn), memory):
+        assert [each.title for each in store.rough_requests([])] == ["Match"]
+
+
 def test_the_scores_of_one_answer_are_stored_together_or_not_at_all(conn: Any) -> None:
     store = store_with_list(conn)
     rough_once(store, FakeClaude([rough_reply(1)]), [_job("a", "First")])

@@ -4,15 +4,16 @@
 // from the owner's own list (A131), and a job the owner types in (A137).
 //
 // A Server Function is a public address of its own, so each call is checked
-// here, whatever page it came from. Who may call it is settled before this
-// code runs: Vercel Authentication stands in front of every request to every
-// address of this project (A29), and Next.js refuses a call whose Origin is
-// not this site. What it can do is settled after: the database role may add
-// rows to owner_status, outside_jobs and outside_status, and write nothing
-// else (migration 0014).
+// here, whatever page it came from. Anyone may open the production address, so
+// the first check is that the call came to the owner's address, which only the
+// owner's Vercel login opens (A144); Next.js refuses a call whose Origin is not
+// the address it came to. What a call can do is settled after: the database
+// role may add rows to owner_status, outside_jobs and outside_status, and
+// write nothing else (migration 0014).
 
 import { refresh } from "next/cache";
 
+import { ownerIsHere } from "../data/access";
 import { openSource } from "../data/open";
 import { addedJobFrom } from "../rules/outside";
 import { outsideJobsFrom, type ImportResult } from "../rules/simplify";
@@ -24,11 +25,16 @@ import {
   type StageResult,
 } from "../rules/stages";
 
+const VIEW_ONLY = "this address is view only.";
+
 function notSaved(message: string): { saved: false; message: string } {
   return { saved: false, message };
 }
 
 export async function saveStage(input: unknown): Promise<StageResult> {
+  if (!(await ownerIsHere())) {
+    return notSaved(`Not saved: ${VIEW_ONLY}`);
+  }
   const change = stageChangeFrom(input, new Date());
   if (change === null) {
     return notSaved("Not saved: that stage or date is not one this site can store.");
@@ -54,6 +60,9 @@ export async function saveStage(input: unknown): Promise<StageResult> {
 
 /** Puts a job back as it was before a change, unless it has changed again since. */
 export async function undoStage(input: unknown): Promise<StageResult> {
+  if (!(await ownerIsHere())) {
+    return notSaved(VIEW_ONLY);
+  }
   const undo = stageUndoFrom(input, new Date());
   if (undo === null) {
     return notSaved("this site cannot store the stage it had.");
@@ -81,6 +90,9 @@ export async function undoStage(input: unknown): Promise<StageResult> {
 /** Says what importing these jobs would store, and stores it when asked to. */
 export async function importJobs(input: unknown, save: unknown): Promise<ImportResult> {
   const refused = (message: string): ImportResult => ({ state: "refused", message });
+  if (!(await ownerIsHere())) {
+    return refused(`Nothing was saved: ${VIEW_ONLY}`);
+  }
   const jobs = outsideJobsFrom(input, new Date());
   if (jobs === null || typeof save !== "boolean") {
     return refused("Nothing was saved: a job in this file is not one this site can store.");
@@ -103,6 +115,9 @@ export async function importJobs(input: unknown, save: unknown): Promise<ImportR
 
 /** Stores a job the owner typed in, or says why not. */
 export async function addJob(input: unknown): Promise<SaveResult> {
+  if (!(await ownerIsHere())) {
+    return notSaved(`Not added: ${VIEW_ONLY}`);
+  }
   const job = addedJobFrom(input, new Date());
   if ("problem" in job) {
     return notSaved(job.problem);

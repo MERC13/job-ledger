@@ -1,3 +1,6 @@
+import { notFound } from "next/navigation";
+
+import { ownerIsHere } from "../../../data/access";
 import { openSource } from "../../../data/open";
 import { ImportForm } from "../../../ui/import-form";
 import Link from "../../../ui/link";
@@ -7,6 +10,9 @@ export const dynamic = "force-dynamic";
 export const metadata = { title: "Import from Simplify" };
 
 export default async function ImportPage() {
+  if (!(await ownerIsHere())) {
+    notFound();
+  }
   const opened = await openSource();
   if (opened.state !== "ready") {
     return <NotReady {...opened} />;

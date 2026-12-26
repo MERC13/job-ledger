@@ -16,12 +16,13 @@ import { appliedAt } from "../rules/same-job";
 import { AppliedHere, JobEntry } from "./job-entry";
 import Link from "./link";
 import { JobTags, Tag } from "./parts";
-import { StageControl } from "./stage-control";
+import { StageOf } from "./stage";
 
-export function Scores({ rating }: { rating: Rating }) {
+/** Why the chance is what it is speaks of the owner's gaps, so only the owner reads it (A144). */
+export function Scores({ rating, owner }: { rating: Rating; owner: boolean }) {
   const scores = [
     { name: "Experience", score: rating.experience, why: rating.experienceReason },
-    { name: "Your chance", score: rating.chance, why: rating.chanceReason },
+    { name: "Your chance", score: rating.chance, why: owner ? rating.chanceReason : null },
   ];
   return (
     <dl className="scores">
@@ -29,15 +30,15 @@ export function Scores({ rating }: { rating: Rating }) {
         <div key={name}>
           <dt>{name}</dt>
           <dd className="score">{score} of 5</dd>
-          <dd className="why">{why}</dd>
+          {why !== null ? <dd className="why">{why}</dd> : null}
         </div>
       ))}
     </dl>
   );
 }
 
-/** The two scores of a job whose posting nobody read, with one reason for both. */
-function RoughScores({ rough }: { rough: RoughScore | null }) {
+/** The two scores of a job whose posting nobody read, with one reason for both, for the owner. */
+function RoughScores({ rough, owner }: { rough: RoughScore | null; owner: boolean }) {
   if (rough === null) {
     return <span className="quiet">Not scored yet</span>;
   }
@@ -54,21 +55,26 @@ function RoughScores({ rough }: { rough: RoughScore | null }) {
         <dt>Your chance</dt>
         <dd className="score">{rough.chance} of 5</dd>
       </div>
-      <div>
-        <dt>Why</dt>
-        <dd className="why">{rough.reason}</dd>
-      </div>
+      {owner ? (
+        <div>
+          <dt>Why</dt>
+          <dd className="why">{rough.reason}</dd>
+        </div>
+      ) : null}
     </dl>
   );
 }
 
 /** A job of the public list, here and on the list's own page. */
 export function ListedEntry({
+  owner,
   job,
   margin,
   tags,
   notes,
 }: {
+  /** False for a visitor, who sees no controls. */
+  owner: boolean;
   job: ListedJob;
   margin: ReactNode;
   tags?: ReactNode;
@@ -95,14 +101,24 @@ export function ListedEntry({
       }
       notes={notes}
       apply={{ href: address(job.url), text: "Apply", main: true }}
-      controls={<StageControl {...toTrack(job)} />}
+      controls={<StageOf owner={owner} job={toTrack(job)} />}
     >
-      <RoughScores rough={job.rough} />
+      <RoughScores rough={job.rough} owner={owner} />
     </JobEntry>
   );
 }
 
-function MatchEntry({ job, margin, notes }: { job: MatchJob; margin: ReactNode; notes: ReactNode }) {
+function MatchEntry({
+  owner,
+  job,
+  margin,
+  notes,
+}: {
+  owner: boolean;
+  job: MatchJob;
+  margin: ReactNode;
+  notes: ReactNode;
+}) {
   return (
     <JobEntry
       margin={margin}
@@ -113,10 +129,10 @@ function MatchEntry({ job, margin, notes }: { job: MatchJob; margin: ReactNode; 
       tags={<JobTags job={job} />}
       notes={notes}
       apply={{ href: job.applyUrl ?? job.url, text: "Apply", main: true }}
-      controls={<StageControl {...toTrack(job)} />}
+      controls={<StageOf owner={owner} job={toTrack(job)} />}
     >
       {job.rating !== null ? (
-        <Scores rating={job.rating} />
+        <Scores rating={job.rating} owner={owner} />
       ) : (
         <span className="quiet">Not rated yet</span>
       )}
@@ -147,10 +163,12 @@ function PointsMargin({ job, now }: { job: Job; now: Date }) {
 }
 
 export function JobList({
+  owner,
   jobs,
   applied,
   now,
 }: {
+  owner: boolean;
   jobs: Job[];
   /** Every job applied to, at any company. */
   applied: TrackedPosting[];
@@ -165,9 +183,10 @@ export function JobList({
         return (
           <li key={job.postingId} className="entry">
             {job.source === "match" ? (
-              <MatchEntry job={job} margin={margin} notes={here} />
+              <MatchEntry owner={owner} job={job} margin={margin} notes={here} />
             ) : (
               <ListedEntry
+                owner={owner}
                 job={job}
                 margin={margin}
                 notes={

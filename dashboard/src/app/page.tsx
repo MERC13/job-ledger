@@ -1,3 +1,4 @@
+import { ownerIsHere } from "../data/access";
 import type { TrackedPosting } from "../data/applications";
 import { openSource } from "../data/open";
 import type { TodayData } from "../data/today";
@@ -137,6 +138,7 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
   );
   const { rows, page, pages } = pageOf(chosen, parsePage(first(params.page)));
   const applied = data.tracked.filter((job) => hasApplyDay(job.stage));
+  const owner = await ownerIsHere();
 
   return (
     <>
@@ -171,7 +173,11 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
         </nav>
       </div>
 
-      {rows.length > 0 ? <JobList jobs={rows} applied={applied} now={now} /> : <p>No jobs here.</p>}
+      {rows.length > 0 ? (
+        <JobList owner={owner} jobs={rows} applied={applied} now={now} />
+      ) : (
+        <p>No jobs here.</p>
+      )}
       <Pager page={page} pages={pages} hrefFor={(target) => todayHref(view, sort, target)} />
 
       <LeftOnTheList data={data} />

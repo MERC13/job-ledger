@@ -60,7 +60,7 @@ Each step that calls Claude has one file that runs it: `matching/decide.py`, `ma
 
 | Folder | Holds |
 | --- | --- |
-| `dashboard/src/app/` | the pages, and `actions.ts`, the only way to store anything |
+| `dashboard/src/app/` | the pages, and `actions.ts`, the only way to store anything, which only the owner's address may use (SPEC.md, A144) |
 | `dashboard/src/ui/` | the parts that pages share |
 | `dashboard/src/data/` | the queries, one file for each page |
 | `dashboard/src/rules/` | what can be worked out without the database |

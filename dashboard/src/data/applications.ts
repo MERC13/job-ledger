@@ -4,6 +4,7 @@ import "server-only";
 
 import { stateOf, type Stage, type StageState } from "../rules/stages";
 import type { Query } from "./db";
+import { readNotes } from "./notes";
 
 /** A job with a stage: a posting this tool found, or one from the owner's own list (A130). */
 export interface TrackedPosting {
@@ -20,7 +21,7 @@ export interface TrackedPosting {
   stage: Stage;
   /** The day of the latest application since the stage was last taken away. */
   appliedOn: string | null;
-  /** The owner's own words for the stage, from their list. */
+  /** The owner's note (A145), or null. Never for a visitor (A144). */
   note: string | null;
   updatedAt: Date;
 }
@@ -50,9 +51,6 @@ select
     exists (
         select 1 from job_ledger.open_postings o where o.posting_id = s.posting_id) as "isOpen",
     s.status as stage, ${APPLIED_ON("s.posting_id")} as "appliedOn",
-    (select j.note from job_ledger.outside_jobs j
-        where j.posting_id = s.posting_id and j.note is not null
-        order by j.outside_job_id desc limit 1) as note,
     s.recorded_at as "updatedAt", s.owner_status_id as change
 from job_ledger.current_owner_status s
 join job_ledger.postings p on p.posting_id = s.posting_id
@@ -60,7 +58,7 @@ join job_ledger.boards b on b.board_id = p.board_id
 union all
 select
     'outside:' || j.outside_job_id, true, j.company, j.title, j.location, j.url, null,
-    true, s.status, ${OUTSIDE_APPLIED_ON("j.outside_job_id")}, j.note, s.recorded_at, s.outside_status_id
+    true, s.status, ${OUTSIDE_APPLIED_ON("j.outside_job_id")}, s.recorded_at, s.outside_status_id
 from job_ledger.current_outside_status s
 join job_ledger.outside_jobs j on j.outside_job_id = s.outside_job_id
 where j.posting_id is null`;
@@ -69,7 +67,7 @@ where j.posting_id is null`;
 const APPLICATIONS = `
 select
     t."postingId", t.outside, t.company, t.title, t.location, t.url, t."applyUrl", t."isOpen",
-    t.stage, t."appliedOn", t.note, t."updatedAt"
+    t.stage, t."appliedOn", t."updatedAt"
 from (${TRACKED}) t
 where t.stage <> 'cleared'
 order by t."updatedAt" desc, t."appliedOn" desc nulls last, t.change desc, t."postingId"`;
@@ -88,8 +86,13 @@ where j.outside_job_id = $1::bigint and j.posting_id is null`;
 
 /** Every job with a stage, the latest change first. */
 export async function readApplications(query: Query): Promise<TrackedPosting[]> {
-  const jobs = await query<TrackedPosting>(APPLICATIONS);
-  return jobs.map((job) => ({ ...job, ...stateOf(job.stage, job.appliedOn) }));
+  const jobs = await query<Omit<TrackedPosting, "note">>(APPLICATIONS);
+  const notes = await readNotes(query);
+  return jobs.map((job) => ({
+    ...job,
+    ...stateOf(job.stage, job.appliedOn),
+    note: notes.get(job.postingId) ?? null,
+  }));
 }
 
 /** Where a job's stages are stored: with its posting, or with the owner's own job. */

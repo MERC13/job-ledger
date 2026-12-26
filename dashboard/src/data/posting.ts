@@ -4,6 +4,7 @@ import "server-only";
 import type { Stage } from "../rules/stages";
 import { stateIn } from "./applications";
 import { strings, type Query } from "./db";
+import { readNotes } from "./notes";
 import { readRating, type Rating } from "./ratings";
 
 export interface PostingRecord {
@@ -91,6 +92,8 @@ export interface PostingData {
   /** As TrackedPosting.appliedOn. */
   appliedOn: string | null;
   rating: Rating | null;
+  /** As TrackedPosting.note. */
+  note: string | null;
 }
 
 const POSTING = `
@@ -188,5 +191,6 @@ export async function readPosting(query: Query, postingId: string): Promise<Post
     ownerStatuses,
     appliedOn: state?.appliedOn ?? null,
     rating: await readRating(query, postingId),
+    note: (await readNotes(query)).get(postingId) ?? null,
   };
 }

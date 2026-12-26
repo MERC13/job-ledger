@@ -174,7 +174,7 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
       </div>
 
       {rows.length > 0 ? (
-        <JobList owner={owner} jobs={rows} applied={applied} now={now} />
+        <JobList owner={owner} jobs={rows} applied={applied} notes={data.notes} now={now} />
       ) : (
         <p>No jobs here.</p>
       )}

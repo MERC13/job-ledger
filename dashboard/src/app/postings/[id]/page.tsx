@@ -10,6 +10,7 @@ import { stageLabel, TO_APPLY } from "../../../rules/stages";
 import { ApplyDay } from "../../../ui/apply-day";
 import { Scores } from "../../../ui/job-list";
 import Link from "../../../ui/link";
+import { NoteOf } from "../../../ui/note";
 import { ExternalLink, NotReady, Tag } from "../../../ui/parts";
 import { StageOf } from "../../../ui/stage";
 
@@ -123,6 +124,7 @@ export default async function PostingPage({ params }: Props) {
         ) : null}
         <StageOf owner={owner} job={tracked} />
       </div>
+      <NoteOf owner={owner} job={{ ...tracked, note: data.note }} />
       {owner && stage === "applied" ? (
         <p>
           Applied: <ApplyDay job={tracked} now={new Date()} />

@@ -55,6 +55,7 @@ button.plain {
 }
 
 select,
+textarea,
 input:not([type="checkbox"], [type="file"]) {
   min-height: 2.5rem;
   max-width: 100%;

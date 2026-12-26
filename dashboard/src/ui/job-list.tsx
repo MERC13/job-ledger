@@ -5,6 +5,7 @@
 import type { ReactNode } from "react";
 
 import type { TrackedPosting } from "../data/applications";
+import type { Notes } from "../data/notes";
 import type { ListedJob, RoughScore } from "../data/public-list";
 import type { Rating } from "../data/ratings";
 import { postingPath, shortDay } from "../rules/format";
@@ -15,6 +16,7 @@ import { placesText, titleHref } from "../rules/public-list";
 import { appliedAt } from "../rules/same-job";
 import { AppliedHere, JobEntry } from "./job-entry";
 import Link from "./link";
+import { NoteOf } from "./note";
 import { JobTags, Tag } from "./parts";
 import { StageOf } from "./stage";
 
@@ -72,6 +74,7 @@ export function ListedEntry({
   margin,
   tags,
   notes,
+  note,
 }: {
   /** False for a visitor, who sees no controls. */
   owner: boolean;
@@ -79,6 +82,8 @@ export function ListedEntry({
   margin: ReactNode;
   tags?: ReactNode;
   notes: ReactNode;
+  /** The owner's own note. */
+  note: string | null;
 }) {
   return (
     <JobEntry
@@ -99,7 +104,12 @@ export function ListedEntry({
           {tags}
         </>
       }
-      notes={notes}
+      notes={
+        <>
+          {notes}
+          <NoteOf owner={owner} job={{ ...job, note }} />
+        </>
+      }
       apply={{ href: address(job.url), text: "Apply", main: true }}
       controls={<StageOf owner={owner} job={toTrack(job)} />}
     >
@@ -113,11 +123,13 @@ function MatchEntry({
   job,
   margin,
   notes,
+  note,
 }: {
   owner: boolean;
   job: MatchJob;
   margin: ReactNode;
   notes: ReactNode;
+  note: string | null;
 }) {
   return (
     <JobEntry
@@ -127,7 +139,12 @@ function MatchEntry({
       company={job.company}
       place={job.location}
       tags={<JobTags job={job} />}
-      notes={notes}
+      notes={
+        <>
+          {notes}
+          <NoteOf owner={owner} job={{ ...job, note }} />
+        </>
+      }
       apply={{ href: job.applyUrl ?? job.url, text: "Apply", main: true }}
       controls={<StageOf owner={owner} job={toTrack(job)} />}
     >
@@ -166,12 +183,15 @@ export function JobList({
   owner,
   jobs,
   applied,
+  notes,
   now,
 }: {
   owner: boolean;
   jobs: Job[];
   /** Every job applied to, at any company. */
   applied: TrackedPosting[];
+  /** The owner's notes, which only the owner sees. */
+  notes: Notes;
   now: Date;
 }) {
   const at = appliedAt(applied);
@@ -180,15 +200,17 @@ export function JobList({
       {jobs.map((job) => {
         const margin = <PointsMargin job={job} now={now} />;
         const here = <AppliedHere applications={at(job.company)} now={now} />;
+        const note = notes.get(job.postingId) ?? null;
         return (
           <li key={job.postingId} className="entry">
             {job.source === "match" ? (
-              <MatchEntry owner={owner} job={job} margin={margin} notes={here} />
+              <MatchEntry owner={owner} job={job} margin={margin} notes={here} note={note} />
             ) : (
               <ListedEntry
                 owner={owner}
                 job={job}
                 margin={margin}
+                note={note}
                 notes={
                   <>
                     {here}

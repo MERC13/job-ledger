@@ -1,20 +1,22 @@
 "use server";
 
 // What this site writes: the stage of an application (SPEC.md, A123), jobs
-// from the owner's own list (A131), and a job the owner types in (A137).
+// from the owner's own list (A131), a job the owner types in (A137), and the
+// owner's note on a job (A145).
 //
 // A Server Function is a public address of its own, so each call is checked
 // here, whatever page it came from. Anyone may open the production address, so
 // the first check is that the call came to the owner's address, which only the
 // owner's Vercel login opens (A144); Next.js refuses a call whose Origin is not
 // the address it came to. What a call can do is settled after: the database
-// role may add rows to owner_status, outside_jobs and outside_status, and
-// write nothing else (migration 0014).
+// role may add rows to owner_status, outside_jobs, outside_status and
+// job_notes, and write nothing else (migration 0018).
 
 import { refresh } from "next/cache";
 
 import { ownerIsHere } from "../data/access";
 import { openSource } from "../data/open";
+import { noteChangeFrom, type NoteResult } from "../rules/notes";
 import { addedJobFrom } from "../rules/outside";
 import { outsideJobsFrom, type ImportResult } from "../rules/simplify";
 import {
@@ -140,4 +142,30 @@ export async function addJob(input: unknown): Promise<SaveResult> {
   }
   refresh();
   return { saved: true, message: `Added: ${job.title} at ${job.company}.` };
+}
+
+/** Stores the owner's note on a job, or takes it away when it is empty. */
+export async function saveNote(input: unknown): Promise<NoteResult> {
+  if (!(await ownerIsHere())) {
+    return notSaved(`Not saved: ${VIEW_ONLY}`);
+  }
+  const change = noteChangeFrom(input);
+  if ("problem" in change) {
+    return notSaved(change.problem);
+  }
+  const opened = await openSource();
+  if (opened.state !== "ready") {
+    return notSaved("Not saved: the database address is not set.");
+  }
+  let result;
+  try {
+    result = await opened.source.setNote(change);
+  } catch {
+    return notSaved("Not saved: the database did not take it. Try again in a minute.");
+  }
+  if (result.state === "unknown_posting") {
+    return notSaved("Not saved: this job is not in the database.");
+  }
+  refresh();
+  return { saved: true };
 }

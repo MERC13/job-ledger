@@ -9,6 +9,7 @@ import "server-only";
 
 import type { DecisionQuery } from "../rules/decisions";
 import type { AddedJob, OutsideJob } from "../rules/outside";
+import type { NoteChange } from "../rules/notes";
 import type { ListedQuery } from "../rules/public-list";
 import type { PlannedJob } from "../rules/same-job";
 import type { StageChange, StageState } from "../rules/stages";
@@ -26,8 +27,10 @@ import {
   addJob,
   importJobs,
   planJobs,
+  storeNote,
   storeStages,
   type AddJobOutcome,
+  type SetNoteOutcome,
   type SetStageOutcome,
 } from "./writes";
 
@@ -108,6 +111,11 @@ export class Source {
   /** Stores a new stage, already checked (A123). */
   setStage({ postingId, stage, appliedOn }: StageChange): Promise<SetStageOutcome> {
     return this.write((query) => storeStages(query, postingId, [{ stage, appliedOn }], null));
+  }
+
+  /** Stores the owner's note on a job, already checked; an empty one takes it away (A145). */
+  setNote({ postingId, note }: NoteChange): Promise<SetNoteOutcome> {
+    return this.write((query) => storeNote(query, postingId, note));
   }
 
   /** Stores these stages in order, all or none, unless the job has changed since (A138). */

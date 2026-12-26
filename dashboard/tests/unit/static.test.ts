@@ -79,6 +79,7 @@ describe("the source", () => {
       "src/ui/apply-day.tsx",
       "src/ui/filter-list.tsx",
       "src/ui/import-form.tsx",
+      "src/ui/note-control.tsx",
       "src/ui/saved-notice.tsx",
       "src/ui/site-nav.tsx",
       "src/ui/stage-control.tsx",
@@ -89,7 +90,7 @@ describe("the source", () => {
     }
   });
 
-  it("writes in one place: four Server Functions, which check who calls and their input before the database", () => {
+  it("writes in one place: five Server Functions, which check who calls and their input before the database", () => {
     const server = SOURCES.filter((file) => /["']use server["']/.test(file.text));
     expect(server.map((file) => file.name)).toEqual(["src/app/actions.ts"]);
     const text = server[0]?.text ?? "";
@@ -99,8 +100,9 @@ describe("the source", () => {
       "undoStage",
       "importJobs",
       "addJob",
+      "saveNote",
     ]);
-    const checks = ["stageChangeFrom(input", "stageUndoFrom(input", "outsideJobsFrom(input", "addedJobFrom(input"];
+    const checks = ["stageChangeFrom(input", "stageUndoFrom(input", "outsideJobsFrom(input", "addedJobFrom(input", "noteChangeFrom(input"];
     for (const [index, check] of checks.entries()) {
       const body = functions[index] ?? "";
       expect(body.indexOf(check), check).toBeGreaterThan(0);
@@ -108,13 +110,14 @@ describe("the source", () => {
       // First of all, that the owner calls (A144).
       expect(body.replace(/^.*\n(  const refused .*\n)?/, ""), check).toMatch(/^  if \(!\(await ownerIsHere\(\)\)\) \{\n    return /);
     }
-    // Only writes.ts writes, and only adds rows to these three tables.
+    // Only writes.ts writes, and only adds rows to these four tables.
     const writes = SOURCES.flatMap((file) =>
       [...file.text.matchAll(/\b(insert into|update|delete from|truncate) (job_ledger\.\w+)/g)].map(
         (found) => `${file.name}: ${found[1]} ${found[2]}`,
       ),
     );
     expect([...new Set(writes)].sort()).toEqual([
+      "src/data/writes.ts: insert into job_ledger.job_notes",
       "src/data/writes.ts: insert into job_ledger.outside_jobs",
       "src/data/writes.ts: insert into job_ledger.outside_status",
       "src/data/writes.ts: insert into job_ledger.owner_status",
@@ -125,13 +128,15 @@ describe("the source", () => {
 
   it("shows a control, a note or a reason for a chance only where it has asked who is looking", () => {
     for (const file of SOURCES.filter((item) => item.name.startsWith("src/app/") && item.name.endsWith(".tsx"))) {
-      if (/<(AddJob|ApplyDay|ImportForm|JobList|ListedEntry|Scores|StageOf)\b|\.note\b/.test(file.text)) {
+      if (/<(AddJob|ApplyDay|ImportForm|JobList|ListedEntry|NoteOf|Scores|StageOf)\b|\.notes?\b/.test(file.text)) {
         expect(file.text, file.name).toMatch(/await ownerIsHere\(\)/);
       }
-      expect(file.text, file.name).not.toMatch(/<StageControl\b/);
     }
-    const users = SOURCES.filter((file) => /<StageControl\b/.test(file.text));
-    expect(users.map((file) => file.name)).toEqual(["src/ui/stage.tsx"]);
+    // Each control has one component around it, which asks for "owner".
+    const users = (control: string) =>
+      SOURCES.filter((file) => file.text.includes(`<${control} `)).map((file) => file.name);
+    expect(users("StageControl")).toEqual(["src/ui/stage.tsx"]);
+    expect(users("NoteControl")).toEqual(["src/ui/note.tsx"]);
   });
 
   it("renders every page and the layout for each request", () => {

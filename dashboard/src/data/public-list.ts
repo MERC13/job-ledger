@@ -13,6 +13,7 @@ import {
 import { hasApplyDay, TO_APPLY, type Stage } from "../rules/stages";
 import { readApplications, type TrackedPosting } from "./applications";
 import type { Query } from "./db";
+import { readNotes, type Notes } from "./notes";
 
 /** Claude's estimate from a job's company, title and section alone: nobody read the posting (A141). */
 export interface RoughScore {
@@ -63,6 +64,8 @@ export interface PublicListPage {
   readAt: Date | null;
   /** Every job applied to, for "you applied here". */
   applied: TrackedPosting[];
+  /** As TodayData.notes. */
+  notes: Notes;
 }
 
 // The public list's jobs still to apply to (A135), as its newest read has them.
@@ -168,6 +171,7 @@ export async function readPublicList(
     counts,
     readAt: read?.at ?? null,
     applied: tracked.filter((each) => hasApplyDay(each.stage)),
+    notes: await readNotes(query),
   };
 }
 

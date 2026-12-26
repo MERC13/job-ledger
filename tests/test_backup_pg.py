@@ -32,7 +32,7 @@ pytestmark = pytest.mark.postgres
 IMAGE = "postgres:17@sha256:" + "cd" * 32
 # Every migration this code holds is applied before the dump.
 APPLIED = f"migrations: {len(load_migrations())} applied, each checksum matches the code"
-APPEND_ONLY = "append-only triggers: in place on 20 of 20 tables"
+APPEND_ONLY = "append-only triggers: in place on 21 of 21 tables"
 TABLES = {
     "schema_migrations",
     "boards",
@@ -62,11 +62,13 @@ TABLES = {
     "rough_ratings",
     "outside_jobs",
     "outside_status",
+    "job_notes",
     "listed_jobs",
 }
 SEQUENCES = {
     "outside_jobs_outside_job_id_seq",
     "outside_status_outside_status_id_seq",
+    "job_notes_job_note_id_seq",
     "ratings_rating_id_seq",
     "rough_ratings_rough_rating_id_seq",
     "api_calls_api_call_id_seq",
@@ -236,6 +238,7 @@ def test_the_facts_cover_every_table_and_sequence(story: Any) -> None:
             "decisions_decision_id_seq": ("decisions", "decision_id"),
             "label_items_label_item_id_seq": ("label_items", "label_item_id"),
             "label_sets_label_set_id_seq": ("label_sets", "label_set_id"),
+            "job_notes_job_note_id_seq": ("job_notes", "job_note_id"),
             "labels_label_id_seq": ("labels", "label_id"),
             "outside_jobs_outside_job_id_seq": ("outside_jobs", "outside_job_id"),
             "outside_status_outside_status_id_seq": ("outside_status", "outside_status_id"),
@@ -515,21 +518,21 @@ def test_a_faithful_restore_matches_line_by_line(story: Any, url: str, tmp_path:
             "drop trigger decisions_no_truncate on job_ledger.decisions",
             [
                 "decisions: {n} rows at dump, {n} restored, triggers differ",
-                "append-only triggers: in place on 19 of 20 tables",
+                "append-only triggers: in place on 20 of 21 tables",
             ],
         ),
         (
             "alter table job_ledger.posting_events disable trigger posting_events_append_only",
             [
                 "posting_events: {n} rows at dump, {n} restored, triggers differ",
-                "append-only triggers: in place on 19 of 20 tables",
+                "append-only triggers: in place on 20 of 21 tables",
             ],
         ),
         (
             "alter table job_ledger.decisions disable trigger decisions_no_truncate",
             [
                 "decisions: {n} rows at dump, {n} restored, triggers differ",
-                "append-only triggers: in place on 19 of 20 tables",
+                "append-only triggers: in place on 20 of 21 tables",
             ],
         ),
         (

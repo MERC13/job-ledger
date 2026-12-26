@@ -8,6 +8,7 @@ import { TO_APPLY, type Stage } from "../rules/stages";
 import { readApplications, type TrackedPosting } from "./applications";
 import { dayRun, type DayRun } from "./coverage";
 import type { Query } from "./db";
+import { readNotes, type Notes } from "./notes";
 import { readForApplyNext, type LeftOnList, type ListedJob } from "./public-list";
 import { RATING, ratingOf, type Rating, type RatingColumns } from "./ratings";
 import { completeRunOn, lastCompleteRun, latestRun, type Run } from "./runs";
@@ -56,6 +57,8 @@ export interface TodayData {
   leftOnList: LeftOnList;
   /** Every job with a stage: for "you applied here", and for the repeats to leave out. */
   tracked: TrackedPosting[];
+  /** The owner's notes on any job. Never for a visitor (A144). */
+  notes: Notes;
   /** Postings that passed the rules but were not judged: counts by cause. */
   notJudgedCounts: UndecidedCount[];
 }
@@ -151,6 +154,7 @@ export async function readToday(query: Query, now: Date): Promise<TodayData> {
   const tracked = await readApplications(query);
   const notJudgedCounts = await query<UndecidedCount>(NOT_JUDGED_COUNTS);
   const { listed, leftOnList } = await readForApplyNext(query);
+  const notes = await readNotes(query);
   return {
     lastComplete,
     previousDay,
@@ -162,6 +166,7 @@ export async function readToday(query: Query, now: Date): Promise<TodayData> {
     listed,
     leftOnList,
     tracked,
+    notes,
     notJudgedCounts,
   };
 }

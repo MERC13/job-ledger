@@ -1,6 +1,8 @@
-// The only module that reads the database address (SPEC.md, A75). It runs on
+// The only module that reads the environment, and so the database address (SPEC.md, A75). It runs on
 // the server only: the address never reaches the browser.
 import "server-only";
+
+import type { Place } from "../rules/access";
 
 export const DATABASE_URL_NAME = "DASHBOARD_DATABASE_URL";
 
@@ -96,6 +98,14 @@ export function settingsFrom(value: string | undefined): Settings {
       database,
       ssl: local ? false : { rejectUnauthorized: false },
     },
+  };
+}
+
+/** Where the site runs, from the names Vercel gives each deployment (A144). */
+export function readPlace(): Place {
+  return {
+    onVercel: process.env.VERCEL !== undefined,
+    ownerHost: process.env.VERCEL_BRANCH_URL || null,
   };
 }
 

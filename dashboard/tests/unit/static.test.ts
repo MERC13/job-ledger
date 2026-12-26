@@ -89,7 +89,7 @@ describe("the source", () => {
     }
   });
 
-  it("writes in one place: four Server Functions, which check their input before the database", () => {
+  it("writes in one place: four Server Functions, which check who calls and their input before the database", () => {
     const server = SOURCES.filter((file) => /["']use server["']/.test(file.text));
     expect(server.map((file) => file.name)).toEqual(["src/app/actions.ts"]);
     const text = server[0]?.text ?? "";
@@ -105,6 +105,8 @@ describe("the source", () => {
       const body = functions[index] ?? "";
       expect(body.indexOf(check), check).toBeGreaterThan(0);
       expect(body.indexOf(check), check).toBeLessThan(body.indexOf("openSource()"));
+      // First of all, that the owner calls (A144).
+      expect(body.replace(/^.*\n(  const refused .*\n)?/, ""), check).toMatch(/^  if \(!\(await ownerIsHere\(\)\)\) \{\n    return /);
     }
     // Only writes.ts writes, and only adds rows to these three tables.
     const writes = SOURCES.flatMap((file) =>
@@ -119,6 +121,17 @@ describe("the source", () => {
     ]);
     const callers = SOURCES.filter((file) => /withWrite\(/.test(file.text) && file.name !== "src/data/db.ts");
     expect(callers.map((file) => file.name)).toEqual(["src/data/source.ts"]);
+  });
+
+  it("shows a control, a note or a reason for a chance only where it has asked who is looking", () => {
+    for (const file of SOURCES.filter((item) => item.name.startsWith("src/app/") && item.name.endsWith(".tsx"))) {
+      if (/<(AddJob|ApplyDay|ImportForm|JobList|ListedEntry|Scores|StageOf)\b|\.note\b/.test(file.text)) {
+        expect(file.text, file.name).toMatch(/await ownerIsHere\(\)/);
+      }
+      expect(file.text, file.name).not.toMatch(/<StageControl\b/);
+    }
+    const users = SOURCES.filter((file) => /<StageControl\b/.test(file.text));
+    expect(users.map((file) => file.name)).toEqual(["src/ui/stage.tsx"]);
   });
 
   it("renders every page and the layout for each request", () => {

@@ -1,5 +1,6 @@
 import Form from "next/form";
 
+import { ownerIsHere } from "../../data/access";
 import { openSource } from "../../data/open";
 import type { ListedJob, PublicListPage } from "../../data/public-list";
 import { agoText, count, shortDay } from "../../rules/format";
@@ -112,11 +113,22 @@ function Filters({ query }: { query: ListedQuery }) {
   );
 }
 
-function Jobs({ data, query, now }: { data: PublicListPage; query: ListedQuery; now: Date }) {
+function Jobs({
+  owner,
+  data,
+  query,
+  now,
+}: {
+  owner: boolean;
+  data: PublicListPage;
+  query: ListedQuery;
+  now: Date;
+}) {
   const at = appliedAt(data.applied);
   const entry = (job: ListedJob) => (
     <li key={job.postingId} className="entry">
       <ListedEntry
+        owner={owner}
         job={job}
         margin={<span title={shortDay(job.postedAt, now)}>{ageText(job.postedAt, now)}</span>}
         tags={query.kinds.length > 1 ? <Tag>{KINDS[job.kind]}</Tag> : null}
@@ -139,6 +151,7 @@ export default async function ListedPage({
   const query = parseListedQuery(await searchParams);
   const now = new Date();
   const data = await opened.source.publicList(query);
+  const owner = await ownerIsHere();
 
   if (data.readAt === null) {
     return (
@@ -159,7 +172,7 @@ export default async function ListedPage({
       <Sections query={query} data={data} />
       <Filters query={query} />
       {data.rows.length > 0 ? (
-        <Jobs data={data} query={query} now={now} />
+        <Jobs owner={owner} data={data} query={query} now={now} />
       ) : (
         <p>
           No jobs here. <Link href="/listed">Show the whole list</Link>.

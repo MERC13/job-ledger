@@ -12,7 +12,7 @@ const ROUGH = { fits: true, experience: 4, chance: 2, reason: "A robotics team."
 const words = (html: string) => html.replace(/<select[\s\S]*?<\/select>/g, "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
 
 function list(...args: Parameters<typeof oneList>): string {
-  return renderToStaticMarkup(<JobList jobs={oneList(...args).jobs} applied={[]} now={NOW} />);
+  return renderToStaticMarkup(<JobList owner jobs={oneList(...args).jobs} applied={[]} now={NOW} />);
 }
 
 describe("a listed job on Apply next", () => {
@@ -66,10 +66,39 @@ describe("a listed job on Apply next", () => {
   });
 });
 
+describe("what a visitor sees (A144)", () => {
+  const rating = {
+    experience: 4,
+    experienceReason: "Real robots.",
+    chance: 3,
+    chanceReason: "The resume shows no Swift.",
+    ratedAt: NOW,
+    isCurrent: true,
+  };
+  const jobs = oneList(
+    [openMatch({ rating, stage: "interested" })],
+    [listedJob({ rough: { ...ROUGH, reason: "The resume shows no robots." } })],
+    [],
+  ).jobs;
+  const html = renderToStaticMarkup(<JobList owner={false} jobs={jobs} applied={[]} now={NOW} />);
+
+  it("is the jobs with their scores, and the stage as words", () => {
+    expect(words(html)).toContain("Experience 4 of 5 Real robots. Your chance 3 of 5");
+    expect(words(html)).toContain("Experience 4 of 5 Your chance 2 of 5");
+    expect(html).toContain(">Interested</span>");
+    expect(html).toContain('aria-label="Apply: Robotics Intern, Example Alpha');
+  });
+
+  it("has no control, and no reason for a chance", () => {
+    expect(html).not.toMatch(/<(button|select|input|form)\b/);
+    expect(html).not.toContain("The resume shows");
+  });
+});
+
 describe("a listed job on the list's own page", () => {
   it("says when the title is not one of the owner's kinds of role, and why, without the scores", () => {
     const rough = { fits: false, experience: 1, chance: 1, reason: "The title names a sales role." };
-    const html = renderToStaticMarkup(<ListedEntry job={listedJob({ rough })} margin="today" notes={null} />);
+    const html = renderToStaticMarkup(<ListedEntry owner job={listedJob({ rough })} margin="today" notes={null} />);
     expect(words(html)).toContain("Not one of your kinds of role: The title names a sales role.");
     expect(html).not.toContain("of 5");
     expect(html).not.toContain("Rough score<");

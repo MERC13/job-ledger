@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { cache } from "react";
 
+import { ownerIsHere } from "../../../data/access";
 import { openSource } from "../../../data/open";
 import { count, postingIdFrom, short, usd, utcDate, utcTime } from "../../../rules/format";
 import { label } from "../../../rules/labels";
@@ -10,7 +11,7 @@ import { ApplyDay } from "../../../ui/apply-day";
 import { Scores } from "../../../ui/job-list";
 import Link from "../../../ui/link";
 import { ExternalLink, NotReady, Tag } from "../../../ui/parts";
-import { StageControl } from "../../../ui/stage-control";
+import { StageOf } from "../../../ui/stage";
 
 export const dynamic = "force-dynamic";
 
@@ -52,6 +53,7 @@ export default async function PostingPage({ params }: Props) {
   }
   const { posting, decisions, events, ownerStatuses, appliedOn, rating } = data;
   const current = decisions[0] ?? null;
+  const owner = await ownerIsHere();
 
   const fields: [string, string][] = [
     ["Posting ID", posting.postingId],
@@ -119,9 +121,9 @@ export default async function PostingPage({ params }: Props) {
             Open the posting
           </ExternalLink>
         ) : null}
-        <StageControl {...tracked} />
+        <StageOf owner={owner} job={tracked} />
       </div>
-      {stage === "applied" ? (
+      {owner && stage === "applied" ? (
         <p>
           Applied: <ApplyDay job={tracked} now={new Date()} />
         </p>
@@ -130,7 +132,7 @@ export default async function PostingPage({ params }: Props) {
       {rating !== null ? (
         <section>
           <h2>Claude&apos;s estimate</h2>
-          <Scores rating={rating} />
+          <Scores rating={rating} owner={owner} />
           <p className="quiet">
             Rated {utcTime(rating.ratedAt)}
             {rating.isCurrent ? "" : ", before the posting last changed"}. An estimate from the
@@ -158,7 +160,7 @@ export default async function PostingPage({ params }: Props) {
               <li key={status.ownerStatusId}>
                 {utcTime(status.recordedAt)}: {stageLabel(status.status)}
                 {status.appliedOn !== null ? ` on ${status.appliedOn}` : ""}
-                {status.reason !== null ? `: ${status.reason}` : ""}
+                {owner && status.reason !== null ? `: ${status.reason}` : ""}
               </li>
             ))}
           </ul>

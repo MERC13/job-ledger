@@ -1,3 +1,4 @@
+import { ownerIsHere } from "../../data/access";
 import type { TrackedPosting } from "../../data/applications";
 import { openSource } from "../../data/open";
 import { postingPath, shortDay } from "../../rules/format";
@@ -8,15 +9,15 @@ import { FilterList } from "../../ui/filter-list";
 import { JobEntry, MarginDay } from "../../ui/job-entry";
 import Link from "../../ui/link";
 import { NotReady, Tag } from "../../ui/parts";
-import { StageControl } from "../../ui/stage-control";
+import { StageOf } from "../../ui/stage";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Applications" };
 
 /** When the job was applied to, or else when its stage was last changed. */
-function Day({ job, now }: { job: TrackedPosting; now: Date }) {
+function Day({ owner, job, now }: { owner: boolean; job: TrackedPosting; now: Date }) {
   const { postingId, title, company, stage, appliedOn } = job;
-  if (stage === "applied") {
+  if (owner && stage === "applied") {
     const control = <ApplyDay job={{ postingId, title, company, stage, appliedOn }} now={now} />;
     return <MarginDay day={control} what="applied" />;
   }
@@ -27,19 +28,19 @@ function Day({ job, now }: { job: TrackedPosting; now: Date }) {
   );
 }
 
-function Tracked({ job, now }: { job: TrackedPosting; now: Date }) {
+function Tracked({ owner, job, now }: { owner: boolean; job: TrackedPosting; now: Date }) {
   const { postingId, title, company, stage, appliedOn } = job;
   return (
     <JobEntry
-      margin={<Day job={job} now={now} />}
+      margin={<Day owner={owner} job={job} now={now} />}
       title={title}
       href={job.outside ? null : postingPath(postingId)}
       company={company}
       place={job.location}
       tags={!job.isOpen ? <Tag>posting closed</Tag> : null}
-      notes={job.note !== null ? <p className="quiet">Your note: {job.note}</p> : null}
+      notes={owner && job.note !== null ? <p className="quiet">Your note: {job.note}</p> : null}
       apply={{ href: job.applyUrl ?? job.url, text: "Open", main: false }}
-      controls={<StageControl {...{ postingId, title, company, stage, appliedOn }} />}
+      controls={<StageOf owner={owner} job={{ postingId, title, company, stage, appliedOn }} />}
     />
   );
 }
@@ -50,6 +51,8 @@ export default async function ApplicationsPage() {
     return <NotReady {...opened} />;
   }
   const now = new Date();
+  // A visitor is sent no note: not in a row, and not in the text its search reads.
+  const owner = await ownerIsHere();
   const tracked = await opened.source.applications();
   const groups = GROUPS.map((group) => ({
     key: group.key,
@@ -58,8 +61,8 @@ export default async function ApplicationsPage() {
       .filter((job) => group.stages.includes(job.stage))
       .map((job) => ({
         id: job.postingId,
-        text: [job.title, job.company, job.location, job.note, stageLabel(job.stage)].join(" "),
-        row: <Tracked job={job} now={now} />,
+        text: [job.title, job.company, job.location, owner ? job.note : null, stageLabel(job.stage)].join(" "),
+        row: <Tracked owner={owner} job={job} now={now} />,
       })),
   }));
 
@@ -67,12 +70,14 @@ export default async function ApplicationsPage() {
     <>
       <div className="page-head">
         <h1>Applications</h1>
-        <Link href="/applications/import">Import from Simplify</Link>
+        {owner ? <Link href="/applications/import">Import from Simplify</Link> : null}
       </div>
-      <details>
-        <summary>Add a job</summary>
-        <AddJob />
-      </details>
+      {owner ? (
+        <details>
+          <summary>Add a job</summary>
+          <AddJob />
+        </details>
+      ) : null}
       {tracked.length > 0 ? (
         <>
           <p className="quiet">Each group shows its latest change first.</p>

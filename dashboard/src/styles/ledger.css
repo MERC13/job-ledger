@@ -97,6 +97,12 @@
   padding: 0.75rem 1rem 0.75rem 0;
 }
 
+/* The stage in words, which a visitor sees in place of the menu. */
+.entry-controls > .tag {
+  align-self: center;
+  white-space: normal;
+}
+
 .entry-more {
   grid-area: more;
   padding: 0 1rem 0.85rem;

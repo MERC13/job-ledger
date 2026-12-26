@@ -1,11 +1,13 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 
+import { ownerAddress, ownerIsHere } from "../data/access";
 import { openSource } from "../data/open";
 import { utcTime } from "../rules/format";
 import { label } from "../rules/labels";
 import { BACKUP_LINE, staleBanner } from "../rules/status";
 import Link from "../ui/link";
+import { ExternalLink } from "../ui/parts";
 import { SavedNotice } from "../ui/saved-notice";
 import { SiteNav } from "../ui/site-nav";
 // The font is served from this site; nothing is fetched from another host.
@@ -24,6 +26,26 @@ export const metadata: Metadata = {
   title: { default: "job-ledger", template: "%s, job-ledger" },
   robots: { index: false, follow: false },
 };
+
+const CODE = "https://github.com/MERC13/job-ledger";
+
+/** What a visitor is looking at, and where the owner goes to edit (A144). */
+function VisitorLine() {
+  const address = ownerAddress();
+  return (
+    <p className="visitor">
+      This is a real job search, open for anyone to read. On these pages, &quot;you&quot; is its
+      owner. <ExternalLink href={CODE}>See the code</ExternalLink>
+      {address !== null ? (
+        <>
+          {" "}
+          or <a href={address}>sign in to edit</a> (owner only)
+        </>
+      ) : null}
+      .
+    </p>
+  );
+}
 
 async function statusLine(): Promise<{ banner: string | null; latest: string | null }> {
   const opened = await openSource();
@@ -48,7 +70,7 @@ async function statusLine(): Promise<{ banner: string | null; latest: string | n
 }
 
 export default async function RootLayout({ children }: { children: ReactNode }) {
-  const status = await statusLine();
+  const [status, owner] = await Promise.all([statusLine(), ownerIsHere()]);
   return (
     <html lang="en">
       <body>
@@ -58,6 +80,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
           </Link>
           <SiteNav />
         </header>
+        {owner ? null : <VisitorLine />}
         {status.banner !== null ? (
           <p className="banner" role="alert">
             {status.banner}

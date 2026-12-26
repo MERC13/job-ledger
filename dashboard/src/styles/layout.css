@@ -47,6 +47,14 @@
   margin-left: auto;
 }
 
+/* Tells a visitor what the site is. */
+.visitor {
+  max-width: 76rem;
+  margin: 0 auto;
+  padding: 0 1.5rem 0.5rem;
+  color: var(--ink-soft);
+}
+
 .banner {
   max-width: 73rem;
   margin: 0 auto 0.5rem;
@@ -104,6 +112,7 @@ main {
 
 @media (max-width: 45rem) {
   .site-header,
+  .visitor,
   main,
   .site-footer {
     padding-right: 0.75rem;

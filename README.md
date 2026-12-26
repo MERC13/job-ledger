@@ -6,7 +6,7 @@ A job-search agent for one person. Its point is trust: it shows what it checked 
 
 ## Status
 
-The tool runs every day in GitHub Actions, and its site is live on Vercel, behind the owner's Vercel login. SPEC.md, section 9, has the milestones and what is still to be checked. What it does:
+The tool runs every day in GitHub Actions, and anyone can read its site: <https://job-ledger-dashboard.vercel.app>. Only the owner, signed in to Vercel, can change what it stores. SPEC.md, section 9, has the milestones and what is still to be checked. What it does:
 
 - **Finds jobs.** It reads the public job boards of the owner's companies on Greenhouse, Lever and Ashby, and says for each run which boards were read and which postings are new, changed, closed or reopened.
 - **Decides.** Every open posting gets a match or a no-match, by a free rule or by Claude, or "not decided" with its cause. Each match gets an estimate of the experience and of the owner's chance. Claude is called only while the monthly budget is above 0.

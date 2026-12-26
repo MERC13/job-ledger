@@ -1,6 +1,10 @@
 # job-ledger
 
-A job-search agent for one person. Its point is trust: it shows what it checked and estimates what it missed.
+A job-search agent that shows what it checked and estimates what it missed. It was built for one person's internship search, and it runs every day.
+
+On December 26, 2026, it checked 486 public job boards. The boards it already knew had 654 jobs in scope, and a public list had 1,147, with 228 in both. An overlap that small puts the total near 3,283, so about 1,710 jobs were probably seen by neither. SPEC.md, section 6.2, explains the estimate and why it is a floor.
+
+**Built with** Python, PostgreSQL (Supabase), GitHub Actions, the Claude API, and Next.js on Vercel. [ARCHITECTURE.md](ARCHITECTURE.md) shows how the parts fit together.
 
 [SPEC.md](SPEC.md) is the source of truth for scope, data model, receipts, milestones and the test plan. Its first section lists the choices that are still to be confirmed.
 

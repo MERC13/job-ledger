@@ -1,6 +1,6 @@
 # job-ledger dashboard
 
-A Next.js site that reads the job-ledger database on the server, as the role `job_ledger_dashboard`, and renders every page for each request (SPEC.md, section 2.6, A75 to A89, A123 to A127, A130 to A138, A140 and A141). It stores the jobs the owner tracks and their stages, through the four Server Functions in `src/app/actions.ts`. Anyone may read the production address; the four work only at the address of the `main` branch, which stays behind Vercel's login (A144). The role may add rows to `owner_status`, `outside_jobs` and `outside_status` and write nothing else.
+A Next.js site that reads the job-ledger database on the server, as the role `job_ledger_dashboard`, and renders every page for each request (SPEC.md, section 2.6, A75 to A89, A123 to A127, A130 to A138, A140 and A141). It stores the jobs the owner tracks and their stages, through the four Server Functions in `src/app/actions.ts`. Anyone may read the production address; the four work only at the running deployment's own address, which stays behind Vercel's login (A144). The role may add rows to `owner_status`, `outside_jobs` and `outside_status` and write nothing else.
 
 | Page | Shows |
 | --- | --- |

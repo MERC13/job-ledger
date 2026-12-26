@@ -1,7 +1,7 @@
 // Who is looking at the site (SPEC.md, A144). Anyone may open the production
-// address and read it. The owner uses the address Vercel gives the main
-// branch, which stays behind Vercel's login: only there are stages changed,
-// and the owner's notes and Claude's reasons for the chances shown.
+// address and read it. The owner uses the address Vercel generates for each
+// deployment, which stays behind Vercel's login: only there are stages
+// changed, and the owner's notes and Claude's reasons for the chances shown.
 
 /** Where this copy of the site runs. */
 export interface Place {

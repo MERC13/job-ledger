@@ -19,7 +19,8 @@ vi.mock("../../src/data/open", () => ({
 
 const { addJob, importJobs, saveStage, undoStage } = await import("../../src/app/actions");
 
-const OWNER = "example-git-main-team.vercel.app";
+const OWNER = "example-abc123-team.vercel.app";
+const BRANCH = "example-git-main-team.vercel.app";
 const PUBLIC = "example.vercel.app";
 const VERCEL = { onVercel: true, ownerHost: OWNER };
 const LAPTOP = { onVercel: false, ownerHost: null };
@@ -32,7 +33,9 @@ describe("the owner's address", () => {
 
   it.each([
     PUBLIC,
-    "example-abc123-team.vercel.app",
+    BRANCH,
+    "example-team.vercel.app",
+    "example-def456-team.vercel.app",
     `${OWNER}.example.com`,
     `x${OWNER}`,
     `${OWNER}:443`,
@@ -78,15 +81,18 @@ describe("a call to a Server Function", () => {
 
   beforeEach(() => {
     vi.stubEnv("VERCEL", "1");
-    vi.stubEnv("VERCEL_BRANCH_URL", OWNER);
+    vi.stubEnv("VERCEL_URL", OWNER);
+    // Vercel leaves these two open to everyone, so neither may be the owner's.
+    vi.stubEnv("VERCEL_BRANCH_URL", BRANCH);
+    vi.stubEnv("VERCEL_PROJECT_PRODUCTION_URL", PUBLIC);
     asked.opened = 0;
   });
   afterEach(() => {
     vi.unstubAllEnvs();
   });
 
-  it.each(Object.entries(calls))("%s is refused at the public address, before the database", async (_name, call) => {
-    for (const host of [PUBLIC, "localhost:3000", null]) {
+  it.each(Object.entries(calls))("%s is refused at the open addresses, before the database", async (_name, call) => {
+    for (const host of [PUBLIC, BRANCH, "localhost:3000", null]) {
       asked.host = host;
       expect(await call()).toMatchObject({ message: expect.stringMatching(/this address is view only\.$/) });
     }

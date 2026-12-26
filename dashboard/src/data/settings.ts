@@ -101,11 +101,15 @@ export function settingsFrom(value: string | undefined): Settings {
   };
 }
 
-/** Where the site runs, from the names Vercel gives each deployment (A144). */
+/**
+ * Where the site runs, from the names Vercel gives each deployment (A144).
+ * VERCEL_URL is the deployment's own generated address. Not VERCEL_BRANCH_URL:
+ * Standard Protection leaves the main branch's address open to everyone.
+ */
 export function readPlace(): Place {
   return {
     onVercel: process.env.VERCEL !== undefined,
-    ownerHost: process.env.VERCEL_BRANCH_URL || null,
+    ownerHost: process.env.VERCEL_URL || null,
   };
 }
 

@@ -30,7 +30,6 @@ from itertools import batched
 from typing import Any, Protocol
 
 from job_ledger.claude.budget import (
-    WINDOW,
     Ledger,
     SpendTotals,
     month_start,
@@ -330,7 +329,8 @@ def run_roughs(
     """Score every listed job that needs it and fits the limits. Without one, nothing is sent."""
     started = now()
     # Read after the other steps, so what they just spent counts here.
-    before = store.spending(since=started - WINDOW, month_start=month_start(started))
+    window_from = settings.limits.window_start(started)
+    before = store.spending(since=window_from, month_start=month_start(started))
     run = _Run(
         purpose=PURPOSE,
         store=store,

@@ -12,6 +12,7 @@ import shlex
 import shutil
 import subprocess
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,7 @@ from job_ledger.claude.budget import (
     ROUGH_RUN_CAP_VARIABLE,
     RUN_CAP_VARIABLE,
     SHARE_VARIABLE,
+    SINCE_VARIABLE,
 )
 from job_ledger.claude.messages import API_KEY_NAME
 from job_ledger.claude.pricing import PRICES
@@ -548,6 +550,7 @@ def test_the_names_handed_over_are_the_ones_the_code_reads() -> None:
         RUN_CAP_VARIABLE: "0.50",
         BUDGET_VARIABLE: "10",
         SHARE_VARIABLE: "5",
+        SINCE_VARIABLE: "2026-01-04T02:37:00Z",
         PREP_RUN_CAP_VARIABLE: "0.75",
         APPLY_RUN_CAP_VARIABLE: "0.60",
         RATE_RUN_CAP_VARIABLE: "0.40",
@@ -566,6 +569,7 @@ def test_the_names_handed_over_are_the_ones_the_code_reads() -> None:
         Decimal("10"),
         Decimal("5"),
     )
+    assert limits.since == datetime(2026, 1, 4, 2, 37, tzinfo=UTC)
     prep = prep_settings(settings, environ)
     assert (prep.limits.run_cap, prep.limits.budget) == (Decimal("0.75"), Decimal("10"))
     assert (prep.model, prep.api_key) == (model, "test-key")

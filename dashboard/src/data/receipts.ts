@@ -118,7 +118,10 @@ export interface ReceiptsData {
   decisionsWritten: { outcome: string; decidedBy: string | null; count: number }[];
   notDecided: { cause: string; count: number }[];
   spending: PurposeSpending[];
-  /** Every purpose's calls started in the 31 days before now, as the daily run counts them (WINDOW). */
+  /**
+   * Every purpose's calls started in the 31 days before now. The daily run counts the same ones
+   * (WINDOW), or fewer after its budget's start date (SPEC A146), which only GitHub holds.
+   */
   window: { allUsd: string; matchingUsd: string; calls: number; since: Date };
   monthToDate: { allUsd: string; since: Date };
   matcherVersions: MatcherVersion[];

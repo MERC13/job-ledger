@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from job_ledger.claude.budget import WINDOW
 from job_ledger.claude.pricing import usd
 from job_ledger.discovery.results import RunReport
 from job_ledger.report.wording import (
@@ -145,6 +147,14 @@ def decisions_markdown(data: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _window_words(window: dict[str, Any]) -> str:
+    """What the budget was counted over: 31 days, or less when a start date was set (A146)."""
+    start, end = window["from"], window["to"]
+    if start and end and datetime.fromisoformat(end) - datetime.fromisoformat(start) < WINDOW:
+        return "Since the budget's start date"
+    return "Last 31 days"
+
+
 def spending_markdown(data: dict[str, Any]) -> list[str]:
     spending = data["spending"]
     if spending is None:
@@ -178,7 +188,7 @@ def spending_markdown(data: dict[str, Any]) -> list[str]:
         f"| API unavailable | {spending['unavailable']} |",
         f"| Over their reserve | {spending['reserve_exceeded']} |",
         f"| Calls stopped | {cause_words(stopped) if stopped else 'no'} |",
-        f"| Last 31 days | ${window['total_usd']} of the ${window['budget_usd']} budget; "
+        f"| {_window_words(window)} | ${window['total_usd']} of the ${window['budget_usd']} budget; "
         f"matching ${window['matching_usd']} of the ${window['share_usd']} share, "
         f"${window['kept_for_new_usd']} of it kept for new postings; "
         f"{window['calls']} calls since {moment_words(window['from'])} |",
@@ -221,7 +231,7 @@ def spending_line(data: dict[str, Any]) -> str | None:
     stopped = spending["stopped"]
     return (
         f"Spending: {spending['calls']} calls, ${spending['cost_usd']} of a "
-        f"${spending['run_cap_usd']} cap; last 31 days ${window['total_usd']} of "
+        f"${spending['run_cap_usd']} cap; {_window_words(window).lower()} ${window['total_usd']} of "
         f"${window['budget_usd']} (matching ${window['matching_usd']} of "
         f"${window['share_usd']}, ${window['kept_for_new_usd']} of it kept for new postings)"
         + (f"; calls stopped: {cause_words(stopped)}" if stopped else "")

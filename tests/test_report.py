@@ -445,6 +445,18 @@ def test_the_worked_example_of_spec_6_5_in_every_format() -> None:
     ) in text
 
 
+def test_a_budget_with_a_start_date_is_not_called_31_days() -> None:
+    settings = scenario.story_settings(CLAUDE_BUDGET_SINCE="2026-01-04T02:37:00Z")
+    result, summary = scenario.decide_once(
+        MemoryStore(), [scenario.intern(1)], settings, FakeClaude([model_reply()])
+    )
+    markdown = report.to_markdown(result, decisions=summary)
+    assert "\n| Since the budget's start date | $" in markdown
+    assert " calls since 2026-01-04 02:37 UTC |" in markdown
+    assert "31 days" not in markdown
+    assert " cap; since the budget's start date $" in report.to_text(result, decisions=summary)
+
+
 def test_a_clamped_share_and_a_refused_call_are_explained() -> None:
     claude = FakeClaude([ApiFailure(ApiFailureKind.NO_API_CREDIT, http_status=402)])
     settings = scenario.story_settings(CLAUDE_MONTHLY_BUDGET_USD="10", MATCH_MONTHLY_CAP_USD="25")

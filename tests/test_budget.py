@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -15,6 +15,7 @@ from job_ledger.claude.budget import (
     PREP_RUN_CAP_VARIABLE,
     RATE_RUN_CAP_VARIABLE,
     ROUGH_RUN_CAP_VARIABLE,
+    SINCE_VARIABLE,
     WINDOW,
     Ledger,
     Limits,
@@ -118,6 +119,39 @@ def test_bad_values_are_refused_naming_the_variable(name: str, value: str, messa
 def test_a_share_above_40_is_allowed_and_lowered_to_the_budget() -> None:
     found = limits(budget="35", share="100")
     assert (found.share, found.share_clamped) == (Decimal("35"), True)
+
+
+AT = datetime(2026, 1, 20, 13, 17, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("since", "start"),
+    [
+        ("", AT - WINDOW),
+        ("2026-01-19T02:37:00Z", datetime(2026, 1, 19, 2, 37, tzinfo=UTC)),
+        ("2026-01-18T18:37:00-08:00", datetime(2026, 1, 19, 2, 37, tzinfo=UTC)),
+        # Longer ago than the window: the 31 days hold again by themselves.
+        ("2025-12-01T00:00:00Z", AT - WINDOW),
+        # Still to come: it would count nothing, so it changes nothing.
+        ("2026-01-20T13:17:01Z", AT - WINDOW),
+    ],
+)
+def test_a_start_date_shortens_the_window(since: str, start: datetime) -> None:
+    found = limits_from_env({"CLAUDE_MONTHLY_BUDGET_USD": "35", SINCE_VARIABLE: since})
+    assert found.window_start(AT) == start
+    # Every other step counts from the same moment, with its own cap and no share.
+    step = found.for_step(Decimal("2.00"))
+    assert (step.window_start(AT), step.run_cap, step.share) == (
+        start,
+        Decimal("2.00"),
+        Decimal(35),
+    )
+
+
+@pytest.mark.parametrize("bad", ["2026-01-19T02:37:00", "2026-01-19", "soon", "1768790220"])
+def test_a_start_date_needs_a_time_and_a_zone(bad: str) -> None:
+    with pytest.raises(ConfigError, match=SINCE_VARIABLE):
+        limits_from_env({SINCE_VARIABLE: bad})
 
 
 def test_the_worked_example_stops_at_the_run_cap() -> None:

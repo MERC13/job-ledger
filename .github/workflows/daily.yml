@@ -20,8 +20,8 @@ name: Daily run
 # (each uploaded as one line of base64: build-profile prints the commands),
 # and ANTHROPIC_API_KEY. Repository variables: CLAUDE_MODEL,
 # CLAUDE_MONTHLY_BUDGET_USD, MATCH_RUN_CAP_USD, MATCH_MONTHLY_CAP_USD,
-# PREP_RUN_CAP_USD, APPLY_RUN_CAP_USD, RATE_RUN_CAP_USD and ROUGH_RUN_CAP_USD;
-# an unset one takes its default.
+# CLAUDE_BUDGET_SINCE, PREP_RUN_CAP_USD, APPLY_RUN_CAP_USD, RATE_RUN_CAP_USD and
+# ROUGH_RUN_CAP_USD; an unset one takes its default.
 # SECOND_SOURCE_URL is the public list's address; while it is unset, nothing is
 # compared, no revealed board is read and no job of the list is scored. While
 # PROFILE_TEXT or PREFERENCES_TOML is empty, the comparison and every step that
@@ -121,6 +121,7 @@ jobs:
           CLAUDE_MONTHLY_BUDGET_USD: ${{ vars.CLAUDE_MONTHLY_BUDGET_USD }}
           MATCH_RUN_CAP_USD: ${{ vars.MATCH_RUN_CAP_USD }}
           MATCH_MONTHLY_CAP_USD: ${{ vars.MATCH_MONTHLY_CAP_USD }}
+          CLAUDE_BUDGET_SINCE: ${{ vars.CLAUDE_BUDGET_SINCE }}
           PREP_RUN_CAP_USD: ${{ vars.PREP_RUN_CAP_USD }}
           APPLY_RUN_CAP_USD: ${{ vars.APPLY_RUN_CAP_USD }}
           RATE_RUN_CAP_USD: ${{ vars.RATE_RUN_CAP_USD }}

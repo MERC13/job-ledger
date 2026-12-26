@@ -33,7 +33,6 @@ from job_ledger.applying.forms import FormSource
 from job_ledger.applying.questions import CATEGORIES, DRAFT, Question, pasted_questions
 from job_ledger.claude import causes
 from job_ledger.claude.budget import (
-    WINDOW,
     Ledger,
     Limits,
     SpendTotals,
@@ -202,10 +201,9 @@ class DraftStore(CallStore, Protocol):
 
 def draft_settings(match: MatchSettings, environ: Mapping[str, str]) -> DraftSettings:
     """Drafting's settings: matching's model, budget, key and profile, with its own run cap."""
-    budget = match.limits.budget
     return DraftSettings(
         model=match.model,
-        limits=Limits(apply_run_cap_from_env(environ), budget, share=budget, share_clamped=False),
+        limits=match.limits.for_step(apply_run_cap_from_env(environ)),
         profile_text=match.profile_text,
         api_key=match.api_key,
     )
@@ -224,7 +222,8 @@ def run_drafts(
 ) -> DraftSummary:
     """Make every application that is asked for and fits. Without one, nothing is read or sent."""
     started = now()
-    before = store.spending(since=started - WINDOW, month_start=month_start(started))
+    window_from = settings.limits.window_start(started)
+    before = store.spending(since=window_from, month_start=month_start(started))
     run = _Run(
         purpose=PURPOSE,
         store=store,

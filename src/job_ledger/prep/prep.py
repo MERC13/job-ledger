@@ -30,7 +30,6 @@ from typing import Any, Protocol
 
 from job_ledger.claude import causes, replies
 from job_ledger.claude.budget import (
-    WINDOW,
     Ledger,
     Limits,
     SpendTotals,
@@ -247,10 +246,9 @@ class PageSource(Protocol):
 
 def prep_settings(match: MatchSettings, environ: Mapping[str, str]) -> PrepSettings:
     """Prep's settings: matching's model, budget, key and profile, with prep's own run cap."""
-    budget = match.limits.budget
     return PrepSettings(
         model=match.model,
-        limits=Limits(prep_run_cap_from_env(environ), budget, share=budget, share_clamped=False),
+        limits=match.limits.for_step(prep_run_cap_from_env(environ)),
         profile_text=match.profile_text,
         api_key=match.api_key,
     )
@@ -269,7 +267,8 @@ def run_prep(
 ) -> PrepSummary:
     """Make every packet that is asked for and fits. Nothing is fetched or sent without one."""
     started = now()
-    before = store.spending(since=started - WINDOW, month_start=month_start(started))
+    window_from = settings.limits.window_start(started)
+    before = store.spending(since=window_from, month_start=month_start(started))
     requests = store.prep_requests()
     run = _Run(
         purpose=PURPOSE,

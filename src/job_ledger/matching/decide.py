@@ -26,7 +26,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Protocol
 
-from job_ledger.claude.budget import WINDOW, Ledger, SpendTotals, month_start
+from job_ledger.claude.budget import Ledger, SpendTotals, month_start
 from job_ledger.claude.causes import (
     API_UNAVAILABLE,
     CAP_REACHED,
@@ -288,7 +288,7 @@ def run_decisions(
     started = now()
     version = matcher_version(settings.model, settings.profile_fp, settings.preferences_fp)
     store.ensure_matcher_version(version, started)
-    window_from = started - WINDOW
+    window_from = settings.limits.window_start(started)
     month_from = month_start(started)
     before = store.spending(since=window_from, month_start=month_from)
     run = _Run(

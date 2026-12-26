@@ -33,7 +33,6 @@ from decimal import Decimal
 from typing import Any, Protocol
 
 from job_ledger.claude.budget import (
-    WINDOW,
     Ledger,
     Limits,
     SpendTotals,
@@ -204,10 +203,9 @@ def rate_settings(match: MatchSettings, environ: Mapping[str, str]) -> RateSetti
 
 
 def settings_with_cap(match: MatchSettings, run_cap: Decimal) -> RateSettings:
-    budget = match.limits.budget
     return RateSettings(
         model=match.model,
-        limits=Limits(run_cap, budget, share=budget, share_clamped=False),
+        limits=match.limits.for_step(run_cap),
         profile_fp=match.profile_fp,
         preferences_fp=match.preferences_fp,
         profile_text=match.profile_text,
@@ -335,7 +333,8 @@ def run_ratings(
     """Rate every open match that needs it and fits. Without one, nothing is sent."""
     started = now()
     # Read after the decisions, so what they just spent counts here.
-    before = store.spending(since=started - WINDOW, month_start=month_start(started))
+    window_from = settings.limits.window_start(started)
+    before = store.spending(since=window_from, month_start=month_start(started))
     run = _Run(
         purpose=PURPOSE,
         store=store,

@@ -361,6 +361,21 @@ def test_the_matching_share_stops_matching_before_the_budget_does() -> None:
     assert (receipt.share, receipt.kept_for_new) == (Decimal("25"), Decimal("8.33"))
 
 
+def test_calls_before_the_budgets_start_date_are_not_counted() -> None:
+    desk = Desk(interns(1))
+    seed_call(desk.store, "34.95")
+    (call,) = desk.store.api_calls.values()
+    # The start itself is not counted, as with the 31 days' own.
+    since = call["started_at"].isoformat()
+    claude = FakeClaude([model_reply()])
+    summary = desk.run(story_settings(CLAUDE_BUDGET_SINCE=since), claude)
+    assert len(claude.create_calls) == 1
+    receipt = summary.spending
+    assert receipt is not None
+    assert (receipt.window_from, receipt.window_calls) == (call["started_at"], 1)
+    assert receipt.window_total == receipt.cost
+
+
 def test_new_postings_are_judged_when_the_backlog_has_used_its_part() -> None:
     desk = Desk(interns(1, 2))
     seed_call(desk.store, "16.60")

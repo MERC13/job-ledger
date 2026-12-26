@@ -15,14 +15,15 @@ list's jobs have their own run caps, ``PREP_RUN_CAP_USD``, ``APPLY_RUN_CAP_USD``
 share does not apply to them (A22, A38, A128, A142).
 
 The 31-day totals are read once, at the start of the run, under the run
-lock; the run's own spending is added as it goes.
+lock; the run's own spending is added as it goes. ``CLAUDE_BUDGET_SINCE`` may start
+the count later than 31 days ago, for the day the plan's credits renew (A146).
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
 
@@ -42,7 +43,8 @@ MAX_BUDGET = Decimal("40")
 RUN_CAP_VARIABLE = "MATCH_RUN_CAP_USD"
 BUDGET_VARIABLE = "CLAUDE_MONTHLY_BUDGET_USD"
 SHARE_VARIABLE = "MATCH_MONTHLY_CAP_USD"
-LIMIT_VARIABLES = (RUN_CAP_VARIABLE, BUDGET_VARIABLE, SHARE_VARIABLE)
+SINCE_VARIABLE = "CLAUDE_BUDGET_SINCE"
+LIMIT_VARIABLES = (RUN_CAP_VARIABLE, BUDGET_VARIABLE, SHARE_VARIABLE, SINCE_VARIABLE)
 PREP_RUN_CAP_VARIABLE = "PREP_RUN_CAP_USD"
 DEFAULT_PREP_RUN_CAP = Decimal("3.00")
 APPLY_RUN_CAP_VARIABLE = "APPLY_RUN_CAP_USD"
@@ -65,6 +67,22 @@ class Limits:
     # True when MATCH_MONTHLY_CAP_USD was set above the budget and was lowered
     # to it. The default share is lowered too, but nobody asked for it.
     share_clamped: bool
+    # Calls before this moment are not counted (A146). None: every one of the 31 days is.
+    since: datetime | None = None
+
+    def window_start(self, at: datetime) -> datetime:
+        """Where the count of what was spent starts, for a run that starts at ``at``.
+
+        A date still to come is left out of account: it would count nothing at all.
+        """
+        start = at - WINDOW
+        if self.since is None or self.since > at:
+            return start
+        return max(start, self.since)
+
+    def for_step(self, run_cap: Decimal) -> Limits:
+        """The limits of a step other than matching: its own run cap, and no share."""
+        return replace(self, run_cap=run_cap, share=self.budget, share_clamped=False)
 
     @property
     def kept_for_new(self) -> Decimal:
@@ -87,6 +105,7 @@ def limits_from_env(environ: Mapping[str, str]) -> Limits:
         budget=budget,
         share=min(share, budget),
         share_clamped=clamped,
+        since=_moment(environ, SINCE_VARIABLE),
     )
 
 
@@ -108,6 +127,19 @@ def rate_run_cap_from_env(environ: Mapping[str, str]) -> Decimal:
 def rough_run_cap_from_env(environ: Mapping[str, str]) -> Decimal:
     """What one run may spend on scoring the public list's jobs: $5.00 when unset (A142)."""
     return _dollars(environ, ROUGH_RUN_CAP_VARIABLE, DEFAULT_ROUGH_RUN_CAP, places=2)
+
+
+def _moment(environ: Mapping[str, str], name: str) -> datetime | None:
+    text = environ.get(name, "").strip()
+    if not text:
+        return None
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        moment = None
+    if moment is None or moment.tzinfo is None:
+        raise ConfigError(f"{name} must be a time with its zone, such as 2026-01-31T00:00:00Z")
+    return moment.astimezone(UTC)
 
 
 def _dollars(
@@ -136,7 +168,7 @@ class Ledger:
     """What may still be spent in this run, and the check made before each call."""
 
     limits: Limits
-    # Spending of every purpose, and of matching, in the 31 days before the run.
+    # Spending of every purpose, and of matching, since ``Limits.window_start``.
     window_all: Decimal
     window_matching: Decimal
     run_spent: Decimal = Decimal(0)
@@ -171,7 +203,7 @@ class Ledger:
 class SpendTotals:
     """What stored calls cost: each counts at its cost, or at its reserve while it is open."""
 
-    # Every purpose, and matching alone, in the 31-day window.
+    # Every purpose, and matching alone, since ``Limits.window_start``.
     window_all: Decimal = Decimal(0)
     window_matching: Decimal = Decimal(0)
     window_calls: int = 0

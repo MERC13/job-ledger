@@ -1,6 +1,6 @@
-// Everything this site stores, and the only file that does: stages, and jobs
-// from the owner's own lists. Each function runs in one transaction that
-// source.ts opens, and only adds rows (SPEC.md, A123, A131, A137 and A138).
+// Everything this site stores, and the only file that does: stages, jobs from
+// the owner's own lists, and notes. Each function runs in one transaction that
+// source.ts opens, and only adds rows (SPEC.md, A123, A131, A137, A138, A145).
 import "server-only";
 
 import type { AddedJob, OutsideJob } from "../rules/outside";
@@ -17,12 +17,16 @@ import {
 import { listEntryId, outsideJobId, stateOf, type Stage, type StageState } from "../rules/stages";
 import { readApplications, stateIn, type Tracked } from "./applications";
 import type { Query } from "./db";
+import { readNotes } from "./notes";
 
 /** The job's state before and after, as stored; "changed_since" is an undo that came too late. */
 export type SetStageOutcome =
   | { state: "saved" | "unchanged"; before: StageState; after: StageState }
   | { state: "changed_since"; now: StageState }
   | { state: "unknown_posting" };
+
+/** What is stored for the job now. */
+export type SetNoteOutcome = { state: "saved" | "unchanged" } | { state: "unknown_posting" };
 
 /** A typed job is stored, or was there already. */
 export type AddJobOutcome =
@@ -69,6 +73,34 @@ function trackedAs(entry: Entry | undefined): Tracked | null {
 }
 
 /**
+ * The job that an ID of a page names, or undefined when there is none. A job
+ * that only the public list has is an entry, without a job of its own yet.
+ */
+async function named(
+  query: Query,
+  postingId: string,
+): Promise<{ job: Tracked | null; entry: Entry | null } | undefined> {
+  const entryId = listEntryId(postingId);
+  if (entryId === null) {
+    const outside = outsideJobId(postingId);
+    const job: Tracked =
+      outside === null ? { kind: "posting", id: postingId } : { kind: "outside", id: outside };
+    return { job, entry: null };
+  }
+  const [entry] = await query<Entry>(LIST_ENTRY, [entryId]);
+  return entry === undefined ? undefined : { job: trackedAs(entry), entry };
+}
+
+/** Stores the list's entry as a job of the owner's, without its stage. */
+async function trackEntry(query: Query, entry: Entry): Promise<Tracked | null> {
+  const id = await addOne(query, jobFromEntry(entry, stateOf("cleared", null)), null, "simplify");
+  return id !== undefined
+    ? { kind: "outside", id }
+    : // Two clicks at once: the other one's row, now that it is there.
+      trackedAs((await query<Entry>(LIST_ENTRY, [entry.entryId]))[0]);
+}
+
+/**
  * Stores stages of one job in order, in the caller's transaction. A job that
  * only the public list has becomes a tracked one with its first stage. With
  * "expected", nothing is stored when the job is no longer in that state.
@@ -79,18 +111,11 @@ export async function storeStages(
   steps: readonly StageState[],
   expected: StageState | null,
 ): Promise<SetStageOutcome> {
-  const outside = outsideJobId(postingId);
-  const entryId = listEntryId(postingId);
-  let job: Tracked | null =
-    outside === null ? { kind: "posting", id: postingId } : { kind: "outside", id: outside };
-  let entry: Entry | undefined;
-  if (entryId !== null) {
-    [entry] = await query<Entry>(LIST_ENTRY, [entryId]);
-    if (entry === undefined) {
-      return { state: "unknown_posting" };
-    }
-    job = trackedAs(entry);
+  const found = await named(query, postingId);
+  if (found === undefined) {
+    return { state: "unknown_posting" };
   }
+  let { job } = found;
   const before = job === null ? stateOf("cleared", null) : await stateIn(query, job);
   if (before === undefined) {
     return { state: "unknown_posting" };
@@ -98,14 +123,8 @@ export async function storeStages(
   if (expected !== null && (before.stage !== expected.stage || before.appliedOn !== expected.appliedOn)) {
     return { state: "changed_since", now: before };
   }
-  const first = steps.find((step) => step.stage !== "cleared");
-  if (job === null && entry !== undefined && entryId !== null && first !== undefined) {
-    const id = await addOne(query, jobFromEntry(entry, first), null, "simplify");
-    job =
-      id !== undefined
-        ? { kind: "outside", id }
-        : // Two clicks at once: the other one's row, now that it is there.
-          trackedAs((await query<Entry>(LIST_ENTRY, [entryId]))[0]);
+  if (job === null && found.entry !== null && steps.some((step) => step.stage !== "cleared")) {
+    job = await trackEntry(query, found.entry);
   }
   if (job === null) {
     return { state: "unchanged", before, after: before };
@@ -119,13 +138,42 @@ export async function storeStages(
   return { state: stored > 0 ? "saved" : "unchanged", before, after };
 }
 
+// ---- The note on a job ----
+
+const ADD_NOTE = `
+insert into job_ledger.job_notes (posting_id, outside_job_id, note)
+values ($1, $2::bigint, $3)`;
+
+/**
+ * Stores the owner's note on a job; an empty one takes the note away. A job
+ * that only the public list has becomes one of the owner's, without a stage,
+ * so it stays where it is on the pages.
+ */
+export async function storeNote(query: Query, postingId: string, note: string): Promise<SetNoteOutcome> {
+  const found = await named(query, postingId);
+  if (found === undefined || (found.job !== null && (await stateIn(query, found.job)) === undefined)) {
+    return { state: "unknown_posting" };
+  }
+  if (((await readNotes(query)).get(postingId) ?? "") === note) {
+    return { state: "unchanged" };
+  }
+  const job = found.job ?? (found.entry === null ? null : await trackEntry(query, found.entry));
+  if (job === null) {
+    return { state: "unknown_posting" };
+  }
+  await query(ADD_NOTE, job.kind === "posting" ? [job.id, null, note] : [null, job.id, note]);
+  return { state: "saved" };
+}
+
 // ---- Jobs from elsewhere ----
 
-// The jobs of earlier imports with these keys, and each one's stage now.
+// The jobs stored with these keys, and each one's stage now. One that has only
+// a note has no stage of its own yet.
 const STORED_JOBS = `
 select
     j.source_key as key, j.outside_job_id::text as id, j.posting_id as "postingId",
-    coalesce(case when j.posting_id is null then s.status else o.status end, 'cleared') as stage
+    coalesce(case when j.posting_id is null then s.status else o.status end, 'cleared') as stage,
+    j.posting_id is null and s.status is null as "onlyNoted"
 from job_ledger.outside_jobs j
 left join job_ledger.current_outside_status s on s.outside_job_id = j.outside_job_id
 left join job_ledger.current_owner_status o on o.posting_id = j.posting_id
@@ -180,7 +228,7 @@ async function planned(
   jobs: readonly OutsideJob[],
   source: JobSource,
 ): Promise<{ plan: PlannedJob[]; ids: Map<string, string> }> {
-  const stored = await query<StoredJob & { id: string }>(STORED_JOBS, [
+  const stored = await query<StoredJob & { id: string; onlyNoted: boolean }>(STORED_JOBS, [
     jobs.map((job) => job.key),
     source,
   ]);
@@ -190,7 +238,7 @@ async function planned(
     .filter((name) => companyKeys(name).some((key) => wanted.has(key)));
   const candidates = await query<Candidate>(CANDIDATES, [names]);
   return {
-    plan: planImport(jobs, stored, candidates),
+    plan: planImport(jobs, stored.filter((job) => !job.onlyNoted), candidates),
     ids: new Map(stored.map((job) => [job.key, job.id])),
   };
 }

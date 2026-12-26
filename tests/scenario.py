@@ -1091,6 +1091,17 @@ def outside_story(conn: Any) -> None:
         " (values (1, 'applied', date '2026-01-05'), (2, 'oa_todo', null), (3, 'rejected', null))"
         " as each (position, status, applied_on) where source = 'simplify' order by each.position"
     )
+    # A note on the first, and one on a posting, taken away again.
+    conn.execute(
+        "insert into job_ledger.job_notes (outside_job_id, note)"
+        " select outside_job_id, 'An invented' || chr(10) || 'note' from job_ledger.outside_jobs"
+        " where source = 'simplify'"
+    )
+    for note in ("Another invented note", ""):
+        conn.execute(
+            "insert into job_ledger.job_notes (posting_id, note) values (%s, %s)",
+            (STORY_ID[4], note),
+        )
 
 
 # --- Hand labels ------------------------------------------------------------

@@ -185,6 +185,35 @@
   font-size: var(--step--1);
 }
 
+/* The owner's note on a job, and the field to write it. */
+.note {
+  max-width: 34rem;
+  margin: 0.25rem 0 0;
+  overflow-wrap: anywhere;
+}
+
+.note-line {
+  display: block;
+}
+
+.note label {
+  display: block;
+  color: var(--ink-soft);
+}
+
+.note textarea {
+  display: block;
+  width: 100%;
+  resize: vertical;
+}
+
+.note-buttons {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  margin-top: 0.4rem;
+}
+
 /* What was just saved, with a way back. */
 .saved {
   position: fixed;

@@ -133,6 +133,7 @@ function Jobs({
         margin={<span title={shortDay(job.postedAt, now)}>{ageText(job.postedAt, now)}</span>}
         tags={query.kinds.length > 1 ? <Tag>{KINDS[job.kind]}</Tag> : null}
         notes={<AppliedHere applications={at(job.company)} now={now} />}
+        note={data.notes.get(job.postingId) ?? null}
       />
     </li>
   );

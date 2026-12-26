@@ -227,6 +227,11 @@ export function isApplyDay(value: string, now: Date): boolean {
   return value >= "2000-01-01" && at.getTime() <= now.getTime() + DAY_MS;
 }
 
+/** Whether a browser sent the ID of a job, as any page writes it. */
+export function isJobId(value: unknown): value is string {
+  return typeof value === "string" && value !== "" && value.length <= MAX_ID && !CONTROL.test(value);
+}
+
 /**
  * The change a browser sent, or null when any part of it is not allowed. A
  * Server Function can be called with anything, so nothing is taken on trust.
@@ -236,12 +241,7 @@ export function stageChangeFrom(input: unknown, now: Date): StageChange | null {
     return null;
   }
   const { postingId, stage, appliedOn } = input as Record<string, unknown>;
-  if (
-    typeof postingId !== "string" ||
-    postingId === "" ||
-    postingId.length > MAX_ID ||
-    CONTROL.test(postingId)
-  ) {
+  if (!isJobId(postingId)) {
     return null;
   }
   const offered = OFFERED.find((code) => code === stage);

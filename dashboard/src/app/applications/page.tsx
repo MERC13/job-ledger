@@ -8,6 +8,7 @@ import { ApplyDay } from "../../ui/apply-day";
 import { FilterList } from "../../ui/filter-list";
 import { JobEntry, MarginDay } from "../../ui/job-entry";
 import Link from "../../ui/link";
+import { NoteOf } from "../../ui/note";
 import { NotReady, Tag } from "../../ui/parts";
 import { StageOf } from "../../ui/stage";
 
@@ -38,7 +39,7 @@ function Tracked({ owner, job, now }: { owner: boolean; job: TrackedPosting; now
       company={company}
       place={job.location}
       tags={!job.isOpen ? <Tag>posting closed</Tag> : null}
-      notes={owner && job.note !== null ? <p className="quiet">Your note: {job.note}</p> : null}
+      notes={<NoteOf owner={owner} job={job} />}
       apply={{ href: job.applyUrl ?? job.url, text: "Open", main: false }}
       controls={<StageOf owner={owner} job={{ postingId, title, company, stage, appliedOn }} />}
     />

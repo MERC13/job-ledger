@@ -80,6 +80,7 @@ TABLES = {
     "rough_ratings",
     "outside_jobs",
     "outside_status",
+    "job_notes",
     "listed_jobs",
 }
 VIEWS = {
@@ -94,6 +95,7 @@ VIEWS = {
     "current_ratings",
     "current_rough_ratings",
     "current_outside_status",
+    "current_job_notes",
 }
 MIGRATIONS = [
     "0001_discovery",
@@ -113,6 +115,7 @@ MIGRATIONS = [
     "0015_listed_jobs",
     "0016_owner_reads_versions",
     "0017_rough_ratings",
+    "0018_job_notes",
 ]
 # Every function the migrations make; none may be run by an API role.
 FUNCTIONS = ("reject_change()", "check_text_removal()", "grant_app_roles()")

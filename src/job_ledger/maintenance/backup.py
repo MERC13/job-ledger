@@ -86,6 +86,7 @@ APPEND_ONLY_TABLES = frozenset(
         "rough_ratings",
         "outside_jobs",
         "outside_status",
+        "job_notes",
     }
 )
 

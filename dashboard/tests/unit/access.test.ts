@@ -17,7 +17,7 @@ vi.mock("../../src/data/open", () => ({
   },
 }));
 
-const { addJob, importJobs, saveStage, undoStage } = await import("../../src/app/actions");
+const { addJob, importJobs, saveNote, saveStage, undoStage } = await import("../../src/app/actions");
 
 const OWNER = "example-abc123-team.vercel.app";
 const BRANCH = "example-git-main-team.vercel.app";
@@ -77,6 +77,7 @@ describe("a call to a Server Function", () => {
     importJobs: () => importJobs([], true),
     planJobs: () => importJobs([], false),
     addJob: () => addJob({ company: "Example", title: "Intern", url: "", note: "", stage: "interested", appliedOn: null }),
+    saveNote: () => saveNote({ postingId: "greenhouse:example:1", note: "An invented note" }),
   };
 
   beforeEach(() => {
@@ -103,6 +104,7 @@ describe("a call to a Server Function", () => {
     asked.host = OWNER;
     expect(await calls.saveStage()).toEqual({ saved: false, message: "Not saved: the database address is not set." });
     expect(await calls.undoStage()).toEqual({ saved: false, message: "the database address is not set." });
-    expect(asked.opened).toBe(2);
+    expect(await calls.saveNote()).toEqual({ saved: false, message: "Not saved: the database address is not set." });
+    expect(asked.opened).toBe(3);
   });
 });

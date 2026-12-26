@@ -1,6 +1,6 @@
 # job-ledger dashboard
 
-A Next.js site that reads the job-ledger database on the server, as the role `job_ledger_dashboard`, and renders every page for each request (SPEC.md, section 2.6, A75 to A89, A123 to A127, A130 to A138, A140 and A141). It stores the jobs the owner tracks and their stages, through the four Server Functions in `src/app/actions.ts`. Anyone may read the production address; the four work only at the running deployment's own address, which stays behind Vercel's login (A144). The role may add rows to `owner_status`, `outside_jobs` and `outside_status` and write nothing else.
+A Next.js site that reads the job-ledger database on the server, as the role `job_ledger_dashboard`, and renders every page for each request (SPEC.md, section 2.6, A75 to A89, A123 to A127, A130 to A138, A140, A141, A144 and A145). It stores the jobs the owner tracks, their stages and the owner's notes, through the five Server Functions in `src/app/actions.ts`. Anyone may read the production address; the five work only at the running deployment's own address, which stays behind Vercel's login (A144). The role may add rows to `owner_status`, `outside_jobs`, `outside_status` and `job_notes` and write nothing else.
 
 | Page | Shows |
 | --- | --- |
@@ -41,15 +41,15 @@ Never give a build or a local server the production address, and never write it 
 
 | Path | Holds |
 | --- | --- |
-| `src/app/` | the layout, the pages, and `actions.ts`, which saves a stage, an import or a typed job |
-| `src/ui/` | the shared parts. `job-entry.tsx` is one job's row on every list, and `job-list.tsx` the rows of Apply next; `stage.tsx` shows a visitor its stage and the owner the menu of `stage-control.tsx`, `apply-day.tsx` its day, both through `use-save-stage.ts`, and `saved-notice.tsx` undoes it. The files that start with `"use client"` run in the browser, and `tests/unit/static.test.ts` lists them; `link.tsx` keeps a list of links from reading the database once for each |
+| `src/app/` | the layout, the pages, and `actions.ts`, which saves a stage, an import, a typed job or a note |
+| `src/ui/` | the shared parts. `job-entry.tsx` is one job's row on every list, and `job-list.tsx` the rows of Apply next; `stage.tsx` shows a visitor its stage and the owner the menu of `stage-control.tsx`, `apply-day.tsx` its day, both through `use-save-stage.ts`, and `saved-notice.tsx` undoes it. `note.tsx` shows the owner the note of `note-control.tsx`, and a visitor nothing. The files that start with `"use client"` run in the browser, and `tests/unit/static.test.ts` lists them; `link.tsx` keeps a list of links from reading the database once for each |
 | `src/styles/` | the look: `tokens.css` names every colour and size, `base.css` plain HTML, `layout.css` what stands around a page, `controls.css` buttons and fields, `ledger.css` a list of jobs, `records.css` tables and text |
-| `src/data/` | every query, in one file for each page: its types, its queries and one function that reads it. `runs.ts`, `coverage.ts` and `ratings.ts` hold what several pages share |
+| `src/data/` | every query, in one file for each page: its types, its queries and one function that reads it. `runs.ts`, `coverage.ts`, `ratings.ts` and `notes.ts` hold what several pages share |
 | `src/data/writes.ts` | everything the site stores, and the only file with an insert |
 | `src/data/source.ts` | the list of everything a page can read or store, each in one transaction |
 | `src/data/access.ts` | whether the owner is looking or a visitor, by the rule in `src/rules/access.ts` |
 | `src/data/settings.ts`, `db.ts`, `open.ts` | the only code that reads `DASHBOARD_DATABASE_URL`, with the address rules; the connection pool, the read-only transaction and the one that stores rows; and the source, or why there is none |
-| `src/rules/` | what can be worked out without the database or the network: the order of the jobs, the one list of them, the stages, whether two jobs are one, the reading of an export, the verdict, the schedule, words and formats, and the page addresses. It takes only types from `src/data/` |
+| `src/rules/` | what can be worked out without the database or the network: the order of the jobs, the one list of them, the stages, whether two jobs are one, the reading of an export, a note and its links, the verdict, the schedule, words and formats, and the page addresses. It takes only types from `src/data/` |
 | `tests/unit/`, `tests/db/` | unit tests, and the data layer's tests against PostgreSQL. `tests/db/site.ts` gives each file a database of the invented rows in `seed.ts` |
 | `scripts/check-build.mjs` | the build check |
 | `vercel.json` | the functions' region, Cleveland (`cle1`) |

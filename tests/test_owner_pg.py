@@ -73,8 +73,8 @@ OWNER_WRITES = {
     "label_items": {"label_set_id", "position", "posting_id", "decision_id", "stratum", "shown"},
     "labels": {"label_item_id", "is_match", "unsure", "rubric_fp"},
 }
-# The columns the dashboard writes: the owner's stages (A123) and jobs from
-# elsewhere (A130). The database says when.
+# The columns the dashboard writes: the owner's stages (A123), jobs from
+# elsewhere (A130) and notes (A145). The database says when.
 DASHBOARD_WRITES = {
     "owner_status": {"posting_id", "status", "applied_on", "reason"},
     "outside_jobs": {
@@ -88,6 +88,7 @@ DASHBOARD_WRITES = {
         "posting_id",
     },
     "outside_status": {"outside_job_id", "status", "applied_on"},
+    "job_notes": {"posting_id", "outside_job_id", "note"},
 }
 PRIVILEGES = ("select", "insert", "update", "delete", "truncate", "references", "trigger")
 S = scenario.STORY_ID
@@ -533,9 +534,13 @@ def test_the_dashboard_logged_in_can_add_the_owners_jobs_and_nothing_else(story:
             " select outside_job_id, 'interested' from job_ledger.outside_jobs"
             " where source_key = 'k'"
         )
+        dashboard.execute(
+            "insert into job_ledger.job_notes (posting_id, note) values (%s, 'one\ntwo')", (S[1],)
+        )
         dashboard.execute("commit")
     assert scalar(story, "select count(*) from job_ledger.owner_status") == 6
     assert scalar(story, "select count(*) from job_ledger.outside_status") == 4
+    assert scalar(story, "select count(*) from job_ledger.job_notes") == 4
 
 
 # --- Jobs from elsewhere -------------------------------------------------------------
@@ -601,6 +606,35 @@ def test_a_stage_from_elsewhere_carries_a_day_only_when_applied(story: Any) -> N
     for status in (*stages.STAGE_LABELS, "dismissed", "cleared"):
         if status != "shortlisted":
             story.execute(insert, (job, status, None))
+
+
+def test_a_note_is_the_latest_row_of_one_job(story: Any) -> None:
+    for statement in (
+        "update job_ledger.job_notes set note = 'x'",
+        "delete from job_ledger.job_notes",
+        "truncate job_ledger.job_notes",
+    ):
+        with pytest.raises(psycopg.errors.RestrictViolation, match="append-only"):
+            story.execute(statement)
+    notes = "select posting_id is null, note from job_ledger.current_job_notes order by 1"
+    assert story.execute(notes).fetchall() == [(False, ""), (True, "An invented\nnote")]
+
+    job = scalar(story, "select min(outside_job_id) from job_ledger.outside_jobs")
+    insert = (
+        "insert into job_ledger.job_notes (posting_id, outside_job_id, note) values (%s, %s, %s)"
+    )
+    for row in (
+        (None, None, "x"),
+        (S[1], job, "x"),
+        (S[1], None, "x" * 2001),
+        (S[1], None, "two\r\nlines"),
+    ):
+        with pytest.raises(psycopg.errors.CheckViolation):
+            story.execute(insert, row)
+    for row in (("greenhouse:none:1", None, "x"), (None, job + 1000, "x")):
+        with pytest.raises(psycopg.errors.ForeignKeyViolation):
+            story.execute(insert, row)
+    story.execute(insert, (S[1], None, "x" * 2000))
 
 
 def test_the_owner_logged_in_records_a_status_and_nothing_else(story: Any) -> None:

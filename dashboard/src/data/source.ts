@@ -127,3 +127,6 @@ export class Source {
     return this.write((query) => storeStages(query, postingId, steps, expected));
   }
 }
+
+/** What a page or a Server Function can ask, of the database or of the demo (demo.ts). */
+export type SourceApi = Pick<Source, keyof Source>;

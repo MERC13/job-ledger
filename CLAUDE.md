@@ -11,7 +11,7 @@ A job-search agent whose point is trust: it shows what it checked and estimates 
 - This is for my own job search. I don't need an interview demo (2026-12-22).
 - Free tiers only, and a spending cap on every Claude API run. My Claude plan ends 1 March 2027, so the finished pipeline must run without Claude Code. Keep the model name configurable.
 - Code that calls the Claude API with my key fails inside Anthropic's cloud sessions on default network settings. It runs in GitHub Actions or on my laptop, and tests mock it.
-- My resume and preferences stay in gitignored profile/. No personal data in commits, logs or fixtures. The repo is public since 2026-12-26, and so are its pull requests and Actions logs; my applications may be read on the site, but only I can edit them (SPEC.md, A144).
+- My resume and preferences stay in gitignored profile/. No personal data in commits, logs or fixtures. The repo is public since 2026-12-26, and so are its pull requests and Actions logs; the public site shows only invented data, and my applications only to me, signed in (SPEC.md, A144 and A147).
 
 ## Standards
 

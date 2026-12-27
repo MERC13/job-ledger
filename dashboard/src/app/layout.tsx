@@ -29,13 +29,14 @@ export const metadata: Metadata = {
 
 const CODE = "https://github.com/MERC13/job-ledger";
 
-/** What a visitor is looking at, and where the owner goes to edit (A144). */
+/** Says that a visitor sees invented data, and where the owner goes for the real one (A144, A147). */
 function VisitorLine() {
   const address = ownerAddress();
   return (
     <p className="visitor">
-      This is a real job search, open for anyone to read. On these pages, &quot;you&quot; is its
-      owner. <ExternalLink href={CODE}>See the code</ExternalLink>
+      <strong>This is a demo: every company, job, score and application here is made up.</strong>{" "}
+      The real tool reads about 21,000 job postings a day for its owner&apos;s own search.{" "}
+      <ExternalLink href={CODE}>See the code</ExternalLink>
       {address !== null ? (
         <>
           {" "}

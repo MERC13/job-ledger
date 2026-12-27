@@ -1,6 +1,6 @@
 # job-ledger dashboard
 
-A Next.js site that reads the job-ledger database on the server, as the role `job_ledger_dashboard`, and renders every page for each request (SPEC.md, section 2.6, A75 to A89, A123 to A127, A130 to A138, A140, A141, A144 and A145). It stores the jobs the owner tracks, their stages and the owner's notes, through the five Server Functions in `src/app/actions.ts`. Anyone may read the production address; the five work only at the running deployment's own address, which stays behind Vercel's login (A144). The role may add rows to `owner_status`, `outside_jobs`, `outside_status` and `job_notes` and write nothing else.
+A Next.js site that reads the job-ledger database on the server, as the role `job_ledger_dashboard`, and renders every page for each request (SPEC.md, section 2.6, A75 to A89, A123 to A127, A130 to A138, A140, A141, A144, A145 and A147). It stores the jobs the owner tracks, their stages and the owner's notes, through the five Server Functions in `src/app/actions.ts`. The real data and the five work only at the running deployment's own address, which stays behind Vercel's login (A144). Anyone may open the production address, where the same pages show invented data and the database is not read (A147). The role may add rows to `owner_status`, `outside_jobs`, `outside_status` and `job_notes` and write nothing else.
 
 | Page | Shows |
 | --- | --- |
@@ -47,6 +47,8 @@ Never give a build or a local server the production address, and never write it 
 | `src/data/` | every query, in one file for each page: its types, its queries and one function that reads it. `runs.ts`, `coverage.ts`, `ratings.ts` and `notes.ts` hold what several pages share |
 | `src/data/writes.ts` | everything the site stores, and the only file with an insert |
 | `src/data/source.ts` | the list of everything a page can read or store, each in one transaction |
+| `src/data/open.ts` | what every page calls first: the database (`source.ts`) for the owner, the demo for anyone else |
+| `src/data/demo.ts`, `demo-jobs.ts` | the demo, and its invented companies and jobs. Never copy anything real into them |
 | `src/data/access.ts` | whether the owner is looking or a visitor, by the rule in `src/rules/access.ts` |
 | `src/data/settings.ts`, `db.ts`, `open.ts` | the only code that reads `DASHBOARD_DATABASE_URL`, with the address rules; the connection pool, the read-only transaction and the one that stores rows; and the source, or why there is none |
 | `src/rules/` | what can be worked out without the database or the network: the order of the jobs, the one list of them, the stages, whether two jobs are one, the reading of an export, a note and its links, the verdict, the schedule, words and formats, and the page addresses. It takes only types from `src/data/` |
@@ -58,6 +60,7 @@ Never give a build or a local server the production address, and never write it 
 
 - **A field on a page.** Add it to the type and the query in that page's file in `src/data/`, then show it in `src/app/`. `npm run typecheck` names every place that has to follow.
 - **A new page.** Add a file in `src/data/` with its types, its queries and its read function; a line in `src/data/source.ts`; a folder in `src/app/`, with its link in `src/ui/site-nav.tsx`; and its place in the lists of pages in `tests/unit/static.test.ts` and `scripts/check-build.mjs`.
-- **A new control, or a new fact that is the owner's alone.** Show it only where `ownerIsHere()` said so, and start a new Server Function with the same question. To try a visitor's view here, start the built site with `VERCEL=1` in front.
+- **A new control, or a new fact that is the owner's alone.** Show it only where `ownerIsHere()` said so, and start a new Server Function with the same question. To see the demo as a visitor does, start the built site with `VERCEL=1` in front.
+- **A new read of the database.** Add it to `Source` and to `DemoSource` in `src/data/demo.ts` with invented data; the type check fails until both have it.
 - **A new stage.** Add it to `src/rules/stages.ts`, to `../src/job_ledger/stages.py`, and, with a migration, to the check on both tables that store stages, `owner_status` and `outside_status`. In `stages.ts` it also needs its place in the menu and in a group. A test fails while the two lists differ.
 - **Something new to store.** A function in `src/data/writes.ts`, a line in `src/data/source.ts`, and a Server Function in `src/app/actions.ts` that first checks what the browser sent, with a check from `src/rules/`. `tests/unit/static.test.ts` lists every one of these on purpose. The role needs the right to add the row, in a migration.

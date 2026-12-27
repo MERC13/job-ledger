@@ -10,7 +10,7 @@ On December 26, 2026, it checked 486 public job boards. The boards it already kn
 
 ## Status
 
-The tool runs every day in GitHub Actions, and anyone can read its site: <https://job-ledger-dashboard.vercel.app>. Only the owner, signed in to Vercel, can change what it stores. SPEC.md, section 9, has the milestones and what is still to be checked. What it does:
+The tool runs every day in GitHub Actions, and its site is open as a demo with made-up data: <https://job-ledger-dashboard.vercel.app>. Only the owner, signed in to Vercel, sees and changes the real data. SPEC.md, section 9, has the milestones and what is still to be checked. What it does:
 
 - **Finds jobs.** It reads the public job boards of the owner's companies on Greenhouse, Lever and Ashby, and says for each run which boards were read and which postings are new, changed, closed or reopened.
 - **Decides.** Every open posting gets a match or a no-match, by a free rule or by Claude, or "not decided" with its cause. Each match gets an estimate of the experience and of the owner's chance. Claude is called only while the monthly budget is above 0.

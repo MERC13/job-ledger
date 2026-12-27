@@ -148,6 +148,26 @@ describe("the source", () => {
     expect(open?.text).toMatch(/await connection\(\);/);
   });
 
+  it("opens the database in one place, after asking who is looking (A147)", () => {
+    const makers = SOURCES.filter((file) => /new Source\(/.test(file.text));
+    expect(makers.map((file) => file.name)).toEqual(["src/data/open.ts"]);
+    const text = makers[0]?.text ?? "";
+    const visitor = text.indexOf("if (!(await ownerIsHere())) {\n    return { state: \"ready\", source: new DemoSource(");
+    expect(visitor).toBeGreaterThan(0);
+    expect(visitor).toBeLessThan(text.indexOf("readSettings();"));
+    // Pages and the shared parts reach data only through openSource().
+    for (const file of SOURCES.filter((item) => /^src\/(app|ui)\//.test(item.name))) {
+      expect(file.text, file.name).not.toMatch(/^import (?!type )[^;]*\/data\/(db|source|settings|writes|today)"/m);
+    }
+    // The demo takes nothing but types from the files that query the database.
+    for (const name of ["src/data/demo.ts", "src/data/demo-jobs.ts"]) {
+      const demo = SOURCES.find((file) => file.name === name)?.text ?? "";
+      const imports = demo.match(/^import (?!type )[^;]*;/gm) ?? [];
+      const from = imports.map((line) => /"([^"]+)";$/.exec(line)?.[1] ?? "");
+      expect(from.filter((path) => !/^(server-only|\.\/demo-jobs|\.\.\/rules\/[a-z-]+)$/.test(path)), name).toEqual([]);
+    }
+  });
+
   it("links to its own pages through ui/link.tsx, which loads none ahead of time", () => {
     const importers = SOURCES.filter((file) => /from "next\/link"/.test(file.text));
     expect(importers.map((file) => file.name)).toEqual(["src/ui/link.tsx"]);

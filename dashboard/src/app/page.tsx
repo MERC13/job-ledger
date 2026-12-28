@@ -6,6 +6,7 @@ import { count } from "../rules/format";
 import { causeLabel } from "../rules/labels";
 import { leftText, oneList, pageOf, type Job } from "../rules/one-list";
 import { first, parsePage, type SearchParams } from "../rules/params";
+import { dollars, paysTooLittle } from "../rules/pay";
 import {
   inView,
   parseSort,
@@ -82,6 +83,7 @@ function NotJudged({ data }: { data: TodayData }) {
 
 function HowTheOrderWorks({ data, jobs, repeats }: { data: TodayData; jobs: Job[]; repeats: number }) {
   const without = jobs.filter((job) => scoresOf(job) === null).length;
+  const { lowestPay } = data;
   return (
     <details>
       <summary>How the order works</summary>
@@ -104,6 +106,14 @@ function HowTheOrderWorks({ data, jobs, repeats }: { data: TodayData; jobs: Job[
           ? ` Without scores yet: ${count(without)}. They count as 3 and 3 until a daily run scores them.`
           : ""}
       </p>
+      {lowestPay !== null ? (
+        <p>
+          &quot;Low pay&quot; holds the {count(jobs.filter((job) => paysTooLittle(job, lowestPay)).length)}{" "}
+          matches whose own posting says they pay less than {dollars(lowestPay)} an hour; the other
+          views leave them out. A range counts by its top, and a salary by 40 hours a week. A job
+          that states no pay stays, and so does one you marked as interested.
+        </p>
+      ) : null}
       <p>
         Left out: {count(data.matchesInProgress)} matches further along in your applications,{" "}
         {count(data.dismissedMatches)} you marked not interested, and {count(repeats)} jobs of the
@@ -132,7 +142,7 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
   });
   const { jobs, repeats } = oneList(data.matches, data.listed, data.tracked);
   const chosen = sorted(
-    jobs.filter((job) => inView(job, view, now)),
+    jobs.filter((job) => inView(job, view, now, data.lowestPay)),
     sort,
     now,
   );
@@ -147,7 +157,7 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
 
       <div className="toolbar">
         <nav className="tabs" aria-label="Which jobs">
-          {VIEWS.map((each) => (
+          {VIEWS.filter((each) => each !== "low-pay" || data.lowestPay !== null).map((each) => (
             <Link
               key={each}
               href={todayHref(each, sort)}
@@ -155,7 +165,7 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
             >
               {VIEW_LABELS[each]}{" "}
               <span className="number">
-                {count(jobs.filter((job) => inView(job, each, now)).length)}
+                {count(jobs.filter((job) => inView(job, each, now, data.lowestPay)).length)}
               </span>
             </Link>
           ))}

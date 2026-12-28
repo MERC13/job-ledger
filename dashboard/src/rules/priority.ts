@@ -7,6 +7,7 @@
 import type { RoughScore } from "../data/public-list";
 import type { Rating } from "../data/ratings";
 import type { OpenMatch } from "../data/today";
+import { paysTooLittle, type Paid } from "./pay";
 import { DAY_MS } from "./schedule";
 
 /** Points for each step of a 1 to 5 score: 40 at most for each score. */
@@ -65,15 +66,21 @@ export function pointsOf(job: Ranked, now: Date): Points {
   return { total, experience, chance, recent, preferred, rough };
 }
 
-export const VIEWS = ["all", "new", "catch-up"] as const;
+/** "low-pay" holds what the other views leave out, and is there only with a lowest pay (A148). */
+export const VIEWS = ["all", "new", "catch-up", "low-pay"] as const;
 export type View = (typeof VIEWS)[number];
 export const VIEW_LABELS: Record<View, string> = {
   all: "All",
   new: "New this week",
   "catch-up": "Catch up",
+  "low-pay": "Low pay",
 };
 
-export function inView(job: Ranked, view: View, now: Date): boolean {
+export function inView(job: Ranked & Paid, view: View, now: Date, lowestPay: number | null): boolean {
+  const tooLow = paysTooLittle(job, lowestPay);
+  if (view === "low-pay" || tooLow) {
+    return view === "low-pay" && tooLow;
+  }
   if (view === "all") {
     return true;
   }

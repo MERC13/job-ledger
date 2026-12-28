@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DemoSource } from "../../src/data/demo";
 import { parseDecisionQuery } from "../../src/rules/decisions";
+import { paysTooLittle, topPay } from "../../src/rules/pay";
 import { parseListedQuery } from "../../src/rules/public-list";
 import { isStale } from "../../src/rules/schedule";
 import { verdict } from "../../src/rules/verdict";
@@ -40,6 +41,7 @@ describe("who gets which data", () => {
   beforeEach(() => {
     vi.stubEnv("VERCEL", "1");
     vi.stubEnv("VERCEL_URL", OWNER);
+    vi.stubEnv("LOWEST_HOURLY_PAY", "77");
     vi.stubEnv(
       "DASHBOARD_DATABASE_URL",
       "postgresql://job_ledger_dashboard.canary:canary0password@canary-host.example.com:6543/postgres",
@@ -60,7 +62,9 @@ describe("who gets which data", () => {
     const { source } = opened;
     const now = new Date();
     expect(source).toBeInstanceOf(DemoSource);
-    const [match] = (await source.today(now)).matches;
+    const { matches: [match], lowestPay } = await source.today(now);
+    // The demo has its own: the owner's is theirs alone (A148).
+    expect(lowestPay).toBe(25);
     const runId = (await source.recentRuns(1))[0]?.runId ?? "";
     await Promise.all([
       source.freshness(),
@@ -160,6 +164,16 @@ describe("the demo", () => {
     expect(await demo.posting("greenhouse:nothing:1")).toBeNull();
     expect(await demo.receipts("999999", now)).toBeNull();
     expect((await demo.companies("2020-01-01")).run).toBeNull();
+  });
+
+  it("has matches that pay enough, too little, and do not say (A148)", async () => {
+    const { matches, lowestPay } = await demo.today();
+    const low = matches.filter((job) => paysTooLittle({ ...job, source: "match" }, lowestPay));
+    expect(low).toHaveLength(2);
+    expect(matches.filter((job) => job.topPay === null).length).toBeGreaterThan(2);
+    for (const job of matches.filter((each) => each.topPay !== null)) {
+      expect(topPay((await demo.posting(job.postingId))?.posting.compensation ?? null, [])).toBe(job.topPay);
+    }
   });
 
   it("has no notes, links only to example.com, and stores nothing", async () => {

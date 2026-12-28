@@ -11,6 +11,7 @@ import {
   SORTS,
   sorted,
   todayHref,
+  type View,
   VIEWS,
 } from "../../src/rules/priority";
 
@@ -20,6 +21,8 @@ function match(postingId: string, days: number, scores: [number, number] | null,
   return {
     source: "match" as const,
     postingId,
+    stage: "cleared" as const,
+    topPay: null as number | null,
     postedAt: new Date(NOW.getTime() - days * 86_400_000),
     preferredLocation,
     rating:
@@ -137,12 +140,32 @@ describe("the views", () => {
     listed("listed-poor", 8, [5, 2]),
     listed("listed-unscored", 8, null),
   ];
-  const seen = (view: "all" | "new" | "catch-up") => ids(list.filter((item) => inView(item, view, NOW)));
+  const seen = (view: View, lowestPay: number | null = null) =>
+    ids(list.filter((item) => inView(item, view, NOW, lowestPay)));
 
   it("show everything, the last week, or older jobs with a decent chance", () => {
     expect(seen("all")).toHaveLength(10);
     expect(seen("new")).toEqual(["today", "six", "listed-new"]);
     expect(seen("catch-up")).toEqual(["seven", "old-good", "old-unrated", "listed-good", "listed-unscored"]);
+  });
+
+  it("keep a match that pays too little apart from every other view", () => {
+    const paid = [
+      { ...match("low-new", 1, [5, 5]), topPay: 29 },
+      { ...match("low-old", 30, [5, 5]), topPay: 29 },
+      { ...match("enough", 1, [5, 5]), topPay: 30 },
+      match("not-stated", 1, [5, 5]),
+      listed("on-the-list", 1, [5, 5]),
+    ];
+    const at = (view: View, lowestPay: number | null) =>
+      ids(paid.filter((item) => inView(item, view, NOW, lowestPay)));
+    expect(at("low-pay", 30)).toEqual(["low-new", "low-old"]);
+    expect(at("all", 30)).toEqual(["enough", "not-stated", "on-the-list"]);
+    expect(at("new", 30)).toEqual(["enough", "not-stated", "on-the-list"]);
+    expect(at("catch-up", 30)).toEqual([]);
+    expect(at("low-pay", null)).toEqual([]);
+    expect(at("all", null)).toHaveLength(5);
+    expect(seen("low-pay", 30)).toEqual([]);
   });
 
   it("are read from the address, and anything else is the usual one", () => {
@@ -153,6 +176,7 @@ describe("the views", () => {
     expect(todayHref("catch-up", "chance")).toBe("/?show=catch-up&sort=chance");
     expect(todayHref("all", "best", 1)).toBe("/");
     expect(todayHref("new", "best", 3)).toBe("/?show=new&page=3");
+    expect(todayHref("low-pay", "best")).toBe("/?show=low-pay");
   });
 });
 

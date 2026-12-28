@@ -45,6 +45,7 @@ export function openMatch(changes: Partial<OpenMatch> = {}): OpenMatch {
     decidedAt: new Date("2027-01-10T00:00:00Z"),
     stage: "cleared",
     rating: null,
+    topPay: null,
     ...changes,
   };
 }

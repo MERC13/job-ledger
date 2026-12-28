@@ -7,6 +7,7 @@ import type { Run } from "../data/runs";
 import type { OpenMatch } from "../data/today";
 import { safeHref, utcTime } from "../rules/format";
 import { label } from "../rules/labels";
+import { dollars } from "../rules/pay";
 import Link from "./link";
 
 /** The message a page shows instead of data when the address is not usable. */
@@ -88,15 +89,20 @@ export function ExternalLink({
   );
 }
 
-/** What to know about a posting before opening it (A12, A15, A36). */
+/** What to know about a posting before opening it (A12, A15, A36, A148). */
 export function JobTags({
   job,
 }: {
-  job: Pick<OpenMatch, "preferredLocation" | "termNotStated" | "notPubliclyListed">;
+  job: Pick<OpenMatch, "preferredLocation" | "termNotStated" | "notPubliclyListed" | "topPay">;
 }) {
   return (
     <>
       {job.preferredLocation ? <Tag kind="good">preferred place</Tag> : null}
+      {job.topPay !== null ? (
+        <Tag title="The most the posting says it pays, with a salary counted at 40 hours a week">
+          up to {dollars(job.topPay)} an hour
+        </Tag>
+      ) : null}
       {job.termNotStated ? <Tag kind="warn">season not stated</Tag> : null}
       {job.notPubliclyListed ? <Tag kind="warn">not publicly listed</Tag> : null}
     </>

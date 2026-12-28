@@ -113,6 +113,15 @@ export function readPlace(): Place {
   };
 }
 
+/**
+ * The owner's lowest pay in dollars an hour (A148), or null for none. It is a
+ * preference of the owner's, so it is a setting and not in the code.
+ */
+export function readLowestPay(): number | null {
+  const pay = Number((process.env.LOWEST_HOURLY_PAY ?? "").trim());
+  return Number.isFinite(pay) && pay > 0 ? pay : null;
+}
+
 /** The settings from this server's environment, read on each request. */
 export function readSettings(): Settings {
   return settingsFrom(process.env[DATABASE_URL_NAME]);

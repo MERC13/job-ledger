@@ -50,8 +50,8 @@ Never give a build or a local server the production address, and never write it 
 | `src/data/open.ts` | what every page calls first: the database (`source.ts`) for the owner, the demo for anyone else |
 | `src/data/demo.ts`, `demo-jobs.ts` | the demo, and its invented companies and jobs. Never copy anything real into them |
 | `src/data/access.ts` | whether the owner is looking or a visitor, by the rule in `src/rules/access.ts` |
-| `src/data/settings.ts`, `db.ts`, `open.ts` | the only code that reads `DASHBOARD_DATABASE_URL`, with the address rules; the connection pool, the read-only transaction and the one that stores rows; and the source, or why there is none |
-| `src/rules/` | what can be worked out without the database or the network: the order of the jobs, the one list of them, the stages, whether two jobs are one, the reading of an export, a note and its links, the verdict, the schedule, words and formats, and the page addresses. It takes only types from `src/data/` |
+| `src/data/settings.ts`, `db.ts`, `open.ts` | the only code that reads `DASHBOARD_DATABASE_URL`, with the address rules, and `LOWEST_HOURLY_PAY` (SPEC.md, A148); the connection pool, the read-only transaction and the one that stores rows; and the source, or why there is none |
+| `src/rules/` | what can be worked out without the database or the network: the order of the jobs, the one list of them, what a posting says it pays, the stages, whether two jobs are one, the reading of an export, a note and its links, the verdict, the schedule, words and formats, and the page addresses. It takes only types from `src/data/` |
 | `tests/unit/`, `tests/db/` | unit tests, and the data layer's tests against PostgreSQL. `tests/db/site.ts` gives each file a database of the invented rows in `seed.ts` |
 | `scripts/check-build.mjs` | the build check |
 | `vercel.json` | the functions' region, Cleveland (`cle1`) |

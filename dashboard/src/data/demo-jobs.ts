@@ -48,6 +48,9 @@ export const COMPANIES: readonly DemoCompany[] = [
 /** The invented student's preferred places. */
 export const PREFERRED = ["Seattle, WA", "Chicago, IL"];
 
+/** The invented student's lowest pay, in dollars an hour. */
+export const LOWEST_PAY = 25;
+
 /** A posting that Claude judged: a match with its scores, or a no-match with its reason. */
 export interface DemoJudged {
   company: string;
@@ -64,6 +67,8 @@ export interface DemoJudged {
   /** Days before the newest run when its board closed it. */
   closed?: number;
   seasonNotStated?: boolean;
+  /** Dollars an hour, where the posting states its pay. */
+  pay?: number;
 }
 
 function match(
@@ -73,7 +78,7 @@ function match(
   age: number,
   [experience, chance]: [number, number],
   why: string,
-  more: Pick<DemoJudged, "stages" | "closed" | "seasonNotStated"> = {},
+  more: Pick<DemoJudged, "stages" | "closed" | "seasonNotStated" | "pay"> = {},
 ): DemoJudged {
   const reason = "A summer internship in one of the wanted roles, open to undergraduates.";
   return { company, title, location, age, reason, scores: { experience, chance, why }, category: "fits", ...more };
@@ -84,21 +89,21 @@ function noMatch(company: string, title: string, location: string, age: number, 
 }
 
 export const JUDGED: readonly DemoJudged[] = [
-  match("Quillmere AI", "Machine Learning Engineer Intern", "Seattle, WA", 1, [5, 4], "Trains and ships small language models with a mentor, on a team of eight."),
-  match("Tessaline Robotics", "Robotics Software Intern", "Chicago, IL", 3, [5, 4], "Writes the code that plans a warehouse arm's grasps and tests it on the real arm."),
+  match("Quillmere AI", "Machine Learning Engineer Intern", "Seattle, WA", 1, [5, 4], "Trains and ships small language models with a mentor, on a team of eight.", { pay: 52 }),
+  match("Tessaline Robotics", "Robotics Software Intern", "Chicago, IL", 3, [5, 4], "Writes the code that plans a warehouse arm's grasps and tests it on the real arm.", { pay: 44 }),
   match("Oakhollow Labs", "Research Engineer Intern", "Seattle, WA", 0, [5, 3], "Builds the evaluation tools for a research group and may co-write a paper."),
-  match("Pemberwick Cloud", "Software Engineer Intern, Storage", "Seattle, WA", 5, [4, 4], "Owns one feature of a storage service, from design to release."),
-  match("Dunmarrow Analytics", "Data Engineering Intern", "Chicago, IL", 2, [4, 5], "Builds data pipelines that customers use every day."),
+  match("Pemberwick Cloud", "Software Engineer Intern, Storage", "Seattle, WA", 5, [4, 4], "Owns one feature of a storage service, from design to release.", { pay: 48 }),
+  match("Dunmarrow Analytics", "Data Engineering Intern", "Chicago, IL", 2, [4, 5], "Builds data pipelines that customers use every day.", { pay: 36.5 }),
   match("Wrenlock Security", "Security Engineering Intern", "Austin, TX", 6, [4, 4], "Finds and fixes weaknesses in the company's own services."),
   match("Novalith Bio", "Computational Biology Intern", "Boston, MA", 9, [5, 3], "Models how proteins fold, next to the laboratory that tests the results."),
   match("Thistledown Maps", "Backend Engineer Intern", "Denver, CO", 12, [4, 4], "Speeds up the search behind a map that millions of hikers use."),
   match("Ivorybrook Software", "Software Engineering Intern", "Chicago, IL", 17, [3, 5], "Regular product work with code review and a small project of one's own.", { stages: [{ stage: "interested", age: 4 }] }),
   match("Starlingquay Data", "Applied Scientist Intern", "New York, NY", 21, [5, 2], "Forecasting research with real customers; most interns there are graduate students."),
   match("Ambergrove Climate", "Machine Learning Intern, Forecasting", "Remote (US)", 26, [4, 4], "Predicts wind and sun for power grids."),
-  match("Mossgate Games", "Gameplay Engineer Intern", "Austin, TX", 33, [3, 4], "Adds features to a game that is already out."),
-  match("Halewick Payments", "Software Engineer Intern, Risk", "Chicago, IL", 38, [4, 3], "Builds the rules that stop fraud.", { seasonNotStated: true }),
+  match("Mossgate Games", "Gameplay Engineer Intern", "Austin, TX", 33, [3, 4], "Adds features to a game that is already out.", { pay: 21 }),
+  match("Halewick Payments", "Software Engineer Intern, Risk", "Chicago, IL", 38, [4, 3], "Builds the rules that stop fraud.", { seasonNotStated: true, pay: 41 }),
   match("Fernwick Health", "Software Engineer Intern, Patient Tools", "Seattle, WA", 47, [4, 4], "Makes the app that patients use to book visits."),
-  match("Elmsworth Audio", "Signal Processing Intern", "Portland, OR", 58, [4, 3], "Cleans up speech for hearing aids."),
+  match("Elmsworth Audio", "Signal Processing Intern", "Portland, OR", 58, [4, 3], "Cleans up speech for hearing aids.", { pay: 23 }),
   match("Copperfen Devices", "Embedded Software Intern", "San Diego, CA", 74, [3, 2], "Firmware for sensors; asks for microcontroller experience.", { seasonNotStated: true }),
   // Further along.
   match("Brackenport Systems", "Platform Engineer Intern", "Seattle, WA", 41, [4, 4], "Runs the tools that every engineer there builds with.", {

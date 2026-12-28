@@ -1,5 +1,5 @@
 // What each page reads, on the rows as seeded and a few runs added to them.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { DECISIONS_PER_PAGE } from "../../src/data/decisions";
 import { parseDecisionQuery, type DecisionQuery } from "../../src/rules/decisions";
@@ -104,6 +104,36 @@ describe.skipIf(NO_DATABASE)("the pages' reads", () => {
     expect(ratings.get(P.firmware)).toBeNull();
     expect((await site.source.posting(P.robotics))?.rating).toEqual(ratings.get(P.robotics));
     expect((await site.source.posting(P.controls))?.rating).toBeNull();
+  });
+
+  it("reads what a match says it pays, from its field and its text, without handing on the text (A148)", async () => {
+    const set = (id: string, field: string | null, text: string) =>
+      site.admin.query(
+        "update job_ledger.postings set compensation = $2, description_text = $3 where posting_id = $1",
+        [id, field, text],
+      );
+    const before = await site.admin.query(
+      "select posting_id, compensation, description_text from job_ledger.postings where posting_id = any($1)",
+      [[P.controls, P.vision, P.robotics]],
+    );
+    await set(P.controls, null, "We raised $90 million.\nInvented work.\n\n- Pay: $28 - $33 per hour\n- A $2,000/month housing stipend");
+    await set(P.vision, "$22 – $27 per hour", "Invented work.");
+    await set(P.robotics, null, "Invented work for good pay.");
+    vi.stubEnv("LOWEST_HOURLY_PAY", "30");
+    const today = await site.source.today(NOW);
+    vi.unstubAllEnvs();
+    expect(today.lowestPay).toBe(30);
+    expect(today.matches.map((item) => [item.postingId, item.topPay])).toEqual([
+      [P.controls, 33],
+      [P.vision, 27],
+      [P.robotics, null],
+      [P.firmware, null],
+    ]);
+    expect(Object.keys(today.matches[0] ?? {})).not.toEqual(expect.arrayContaining(["payLines"]));
+    expect(JSON.stringify(today.matches)).not.toContain("housing stipend");
+    for (const row of before.rows) {
+      await set(row.posting_id, row.compensation, row.description_text);
+    }
   });
 
   it("keeps postings that passed the rules but were not judged apart", async () => {

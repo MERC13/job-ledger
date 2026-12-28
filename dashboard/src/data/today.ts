@@ -3,6 +3,7 @@
 import "server-only";
 
 import { TRACKER_LINK } from "../rules/public-list";
+import { topPay } from "../rules/pay";
 import { addDays, utcDay } from "../rules/schedule";
 import { TO_APPLY, type Stage } from "../rules/stages";
 import { readApplications, type TrackedPosting } from "./applications";
@@ -12,6 +13,7 @@ import { readNotes, type Notes } from "./notes";
 import { readForApplyNext, type LeftOnList, type ListedJob } from "./public-list";
 import { RATING, ratingOf, type Rating, type RatingColumns } from "./ratings";
 import { completeRunOn, lastCompleteRun, latestRun, type Run } from "./runs";
+import { readLowestPay } from "./settings";
 
 /** Open postings without a current match or no-match; a null cause means no decision yet. */
 export interface UndecidedCount {
@@ -38,6 +40,8 @@ export interface OpenMatch {
   /** "cleared" when the owner has set none. */
   stage: Stage;
   rating: Rating | null;
+  /** The most the posting says it pays, in dollars an hour; null when it does not say (A148). */
+  topPay: number | null;
 }
 
 export interface TodayData {
@@ -49,6 +53,8 @@ export interface TodayData {
   undecided: UndecidedCount[];
   /** Open current matches still to apply to, the most recently posted first. */
   matches: OpenMatch[];
+  /** The owner's lowest pay in dollars an hour: matches that say less have a view of their own (A148). */
+  lowestPay: number | null;
   /** Open current matches with a later stage; they are on the Applications page. */
   matchesInProgress: number;
   dismissedMatches: number;
@@ -79,7 +85,10 @@ const MATCH = `
     l.term_not_stated as "termNotStated", l.not_publicly_listed as "notPubliclyListed",
     l.reason, l.first_seen_at as "firstSeenAt",
     least(p.vendor_date, p.first_seen_at) as "postedAt",
-    l.decided_at as "decidedAt", coalesce(s.status, 'cleared') as stage`;
+    l.decided_at as "decidedAt", coalesce(s.status, 'cleared') as stage,
+    p.compensation as "payField",
+    array(select line[1] from regexp_matches(p.description_text, '[^\\n]*[$][^\\n]*', 'g') as found(line))
+        as "payLines"`;
 
 // The stage of a job tracked from the public list, or imported from Simplify
 // under the same ID, next to the posting it turned out to be once its board was
@@ -126,13 +135,20 @@ where l.list = 'passed the rules, not judged'
 group by l.not_decided_cause
 order by count(*) desc, l.not_decided_cause`;
 
-type MatchRow = Omit<OpenMatch, "rating"> & RatingColumns;
+type MatchRow = Omit<OpenMatch, "rating" | "topPay"> &
+  RatingColumns & {
+    payField: string | null;
+    /** The description's lines with a dollar sign; the rest of it stays in the database. */
+    payLines: string[];
+  };
 
 function matchOf(row: MatchRow): OpenMatch {
-  const { experience, experienceReason, chance, chanceReason, ratedAt, ratingIsCurrent, ...rest } =
+  const { experience, experienceReason, chance, chanceReason, ratedAt, ratingIsCurrent, ...job } =
     row;
+  const { payField, payLines, ...rest } = job;
   return {
     ...rest,
+    topPay: topPay(payField, payLines),
     rating: ratingOf({ experience, experienceReason, chance, chanceReason, ratedAt, ratingIsCurrent }),
   };
 }
@@ -161,6 +177,7 @@ export async function readToday(query: Query, now: Date): Promise<TodayData> {
     latestRun: latest,
     undecided,
     matches: matches.map(matchOf),
+    lowestPay: readLowestPay(),
     matchesInProgress: leftOut?.inProgress ?? 0,
     dismissedMatches: leftOut?.dismissed ?? 0,
     listed,

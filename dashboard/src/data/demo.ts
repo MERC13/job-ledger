@@ -15,6 +15,7 @@ import {
   COMPANIES,
   JUDGED,
   LISTED,
+  LOWEST_PAY,
   NOT_JUDGED,
   OUTSIDE,
   PREFERRED,
@@ -64,6 +65,8 @@ interface DemoPosting {
   reason: string | null;
   scores: { experience: number; chance: number; why: string } | null;
   seasonNotStated: boolean;
+  /** Dollars an hour, or null when the posting does not say. */
+  pay: number | null;
   moves: readonly Move[];
 }
 
@@ -107,6 +110,7 @@ function postings(): DemoPosting[] {
         reason: each.reason,
         scores: null,
         seasonNotStated: false,
+        pay: null,
         moves: [],
       });
     });
@@ -120,15 +124,17 @@ function postings(): DemoPosting[] {
     reason: null,
     scores: null,
     seasonNotStated: false,
+    pay: null,
     moves: [],
   });
-  for (const { company, stages, closed, seasonNotStated, ...rest } of JUDGED) {
+  for (const { company, stages, closed, seasonNotStated, pay, ...rest } of JUDGED) {
     add(company, {
       ...rest,
       closed: closed ?? null,
       outcome: rest.scores === null ? "no_match" : "match",
       rule: null,
       seasonNotStated: seasonNotStated ?? false,
+      pay: pay ?? null,
       moves: stages ?? [],
     });
   }
@@ -352,8 +358,10 @@ export class DemoSource implements SourceApi {
             decidedAt: this.at(each.age, 6),
             stage: stage(each),
             rating: this.ratingOf(each),
+            topPay: each.pay,
           }),
         ),
+      lowestPay: LOWEST_PAY,
       matchesInProgress: matches.filter((each) => hasApplyDay(stage(each))).length,
       dismissedMatches: matches.filter((each) => stage(each) === "dismissed").length,
       listed: listed.filter(onApplyNext),
@@ -629,7 +637,7 @@ export class DemoSource implements SourceApi {
         employmentType: /Intern|Co-op/.test(title) ? "Internship" : "Full time",
         department: null,
         team: null,
-        compensation: null,
+        compensation: posting.pay === null ? null : `$${posting.pay} per hour`,
         descriptionText:
           posting.outcome === "not_decided"
             ? ""
